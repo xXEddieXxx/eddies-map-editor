@@ -297,4 +297,24 @@ final class SaveFilesTest {
         .as("nothing differs from the saved map: the plain tool tip")
         .isEqualTo("Writes the map's files (Ctrl+S)");
   }
+
+  @DisplayName("A moved center writes centers.txt and leaves polygons.txt as it is")
+  @Test
+  void movedCenterKeepsTheOutlinesFile() throws Exception {
+    // given
+    final MapProject project = givenSavedMap();
+    final String territory = project.getFiles().polygons().keySet().iterator().next();
+    final Point center = project.getFiles().centers().get(territory);
+    project.setCenter(territory, new Point(center.x + 1, center.y));
+
+    // when
+    final List<Path> told = project.filesToSave();
+    final List<Path> written = project.save();
+
+    // then
+    assertThat(written.stream().map(file -> file.getFileName().toString()))
+        .as("only the centers changed: no outline is written anew")
+        .containsExactly("centers.txt");
+    assertThat(told).as("told before the save").isEqualTo(written);
+  }
 }

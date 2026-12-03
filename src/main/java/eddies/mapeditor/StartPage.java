@@ -5,6 +5,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.FontMetrics;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
@@ -78,8 +79,17 @@ final class StartPage extends JPanel {
             "Make your own map for TripleA, or change one you have. · Version "
                 + EddiesMapEditor.version());
     intro.setForeground(Theme.getSecondaryTextColor());
+    final JButton about = new JButton("About ›");
+    Theme.setTertiaryButtonStyle(about);
+    about.setToolTipText("What the editor is, who is behind it, its licence");
+    about.addActionListener(e -> About.show(this));
+    final JPanel introRow = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+    introRow.setOpaque(false);
+    introRow.add(intro);
+    introRow.add(Box.createHorizontalStrut(Theme.GAP_XS));
+    introRow.add(about);
     c.insets = new Insets(0, 0, Theme.GAP_XXL, 0);
-    column.add(intro, c);
+    column.add(introRow, c);
     c.gridwidth = 1;
     c.gridy = 2;
     c.gridx = GridBagConstraints.RELATIVE;

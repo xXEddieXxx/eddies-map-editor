@@ -2,6 +2,7 @@ package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import games.strategy.triplea.attachments.TerritoryAttachment;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Font;
@@ -23,8 +24,10 @@ import java.util.Set;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.Action;
+import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JMenuItem;
+import javax.swing.JTextField;
 import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
@@ -1296,5 +1299,246 @@ final class MapCanvasTest {
         .as("the capital's marker, a flag's size, drawn once capitals show")
         .isGreaterThan(400);
     assertThat(changed.get(1)).as("the arrow drawn on the other side").isGreaterThan(10);
+  }
+
+  @DisplayName("An arrow key moves the place under the mouse whatever has the focus, but a text")
+  @Test
+  void arrowKeyNudgesFromAnyFocusButAText() throws Exception {
+    // given
+    final MapProject project = MapProject.newEmpty();
+    final List<Boolean> taken = new ArrayList<>();
+    final List<Point> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvasShowingPlaces(project);
+          final double z = canvas.getZoom();
+          final Point unit = project.getFiles().unitPlaces(EFFECT_LAND).getFirst();
+          seen.add(unit);
+          final Point onUnit = new Point((int) (unit.x * z) + 3, (int) (unit.y * z) + 3);
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_MOVED, onUnit));
+          taken.add(canvas.nudgeByKey(pressed(new JTextField(), KeyEvent.VK_RIGHT)));
+          // eg a button in the inspector's scroll pane, which takes the plain arrow keys itself;
+          // asked directly, as a test has no screen for a focused window to send the key through
+          taken.add(canvas.nudgeByKey(pressed(new JButton(), KeyEvent.VK_RIGHT)));
+          taken.add(canvas.nudgeByKey(pressed(new JButton(), KeyEvent.VK_A)));
+          seen.add(project.getFiles().unitPlaces(EFFECT_LAND).getFirst());
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_EXITED, onUnit));
+          taken.add(canvas.nudgeByKey(pressed(new JButton(), KeyEvent.VK_RIGHT)));
+        });
+
+    // then
+    assertThat(taken)
+        .as("not from a text field; from a button; no other key; not once the mouse left the map")
+        .containsExactly(false, true, false, false);
+    assertThat(seen.get(1))
+        .as("one pixel to the right, once")
+        .isEqualTo(new Point(seen.getFirst().x + 1, seen.getFirst().y));
+  }
+
+  private static KeyEvent pressed(final JComponent focused, final int key) {
+    return new KeyEvent(
+        focused, KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, key, KeyEvent.CHAR_UNDEFINED);
+  }
+
+  /** Pixels of the active place's deep orange line. */
+  private static int deepOrangePixels(final BufferedImage image) {
+    int count = 0;
+    for (int y = 0; y < image.getHeight(); y++) {
+      for (int x = 0; x < image.getWidth(); x++) {
+        final Color color = new Color(image.getRGB(x, y));
+        if (color.getRed() > 200
+            && color.getGreen() > 50
+            && color.getGreen() < 90
+            && color.getBlue() < 30) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  @DisplayName("The place under the mouse stands out, also once nudged away, and Delete removes it")
+  @Test
+  void activePlaceStandsOutAndIsTheOneDeleted() throws Exception {
+    // given
+    final MapProject project = MapProject.newEmpty();
+    final List<Integer> deepOrange = new ArrayList<>();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvasShowingPlaces(project);
+          final double z = canvas.getZoom();
+          final List<Point> units = project.getFiles().unitPlaces(EFFECT_LAND);
+          final Point onUnit =
+              new Point((int) (units.getFirst().x * z) + 3, (int) (units.getFirst().y * z) + 3);
+          deepOrange.add(deepOrangePixels(shown(canvas)));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_MOVED, onUnit));
+          deepOrange.add(deepOrangePixels(shown(canvas)));
+          // out from under the mouse: still the one the keys act on
+          final Action far = canvas.getActionMap().get("nudgeDownFar");
+          for (int i = 0; i < 12; i++) {
+            far.actionPerformed(new ActionEvent(canvas, 0, ""));
+          }
+          final Point nudged = project.getFiles().unitPlaces(EFFECT_LAND).getFirst();
+          seen.add(nudged.y - units.getFirst().y);
+          deepOrange.add(deepOrangePixels(shown(canvas)));
+          canvas.getActionMap().get("removePlace").actionPerformed(new ActionEvent(canvas, 0, ""));
+          final List<Point> left = project.getFiles().unitPlaces(EFFECT_LAND);
+          seen.add(units.size() - left.size());
+          seen.add(left.contains(nudged));
+          // the mouse stays: no key acts on the removed place's number again
+          canvas.getActionMap().get("removePlace").actionPerformed(new ActionEvent(canvas, 0, ""));
+          far.actionPerformed(new ActionEvent(canvas, 0, ""));
+          seen.add(project.getFiles().unitPlaces(EFFECT_LAND).equals(left));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_EXITED, onUnit));
+          deepOrange.add(deepOrangePixels(shown(canvas)));
+        });
+
+    // then
+    assertThat(deepOrange.get(0)).as("no place stands out without the mouse").isZero();
+    assertThat(deepOrange.get(1)).as("the place under the mouse").isGreaterThan(50);
+    assertThat(deepOrange.get(2)).as("the nudged place, away from the mouse").isGreaterThan(50);
+    assertThat(deepOrange.get(3)).as("none once the mouse left").isZero();
+    assertThat(seen)
+        .as("nudged 120 px down; Delete removed one place, the nudged one; more keys, no more")
+        .containsExactly(120, 1, false, true);
+  }
+
+  @DisplayName("The right-click menu lays out the unit places of the territory clicked")
+  @Test
+  void rightClickMenuLaysOutTheTerritory() throws Exception {
+    // given
+    final MapProject project = MapProject.newEmpty();
+    final List<String> asked = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvasShowingPlaces(project);
+          canvas.onLayOut((layout, territory) -> asked.add(layout + " in " + territory));
+          final double z = canvas.getZoom();
+          final Point unit = project.getFiles().unitPlaces(EFFECT_LAND).getFirst();
+          final Point onUnit = new Point((int) (unit.x * z) + 3, (int) (unit.y * z) + 3);
+          choose(canvas, onUnit, "Lay out round the center");
+          choose(canvas, onUnit, "Lay out in rows below the center");
+        });
+
+    // then
+    assertThat(asked)
+        .as("each layout for the territory under the click")
+        .containsExactly("SQUEEZE in " + EFFECT_LAND, "GRID in " + EFFECT_LAND);
+  }
+
+  @DisplayName("A flag is grabbed anywhere on it; a zone's flag says that it follows the center"
+      + " until it is dragged")
+  @Test
+  void flagsAreGrabbedAsAWhole() throws Exception {
+    // given: a capital and a kamikaze zone, neither with a place of its own
+    final MapProject project = MapProject.newEmpty();
+    final List<String> tips = new ArrayList<>();
+    final List<Boolean> placed = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvasShowingPlaces(project);
+          project.edit(game -> MapXml.withNation(game, "Red"));
+          project.edit(game -> MapXml.withCapital(game, EFFECT_LAND, "Red"));
+          final String sea =
+              project.getFiles().polygons().keySet().stream()
+                  .filter(t -> MapXml.isWater(project.game(), t))
+                  .findFirst()
+                  .orElseThrow();
+          project.edit(
+              game ->
+                  MapXml.withOption(
+                      game,
+                      new MapXml.AttachmentKey(
+                          "territoryAttachment",
+                          TerritoryAttachment.class.getName(),
+                          "territory",
+                          sea),
+                      "kamikazeZone",
+                      "true"));
+          canvas.showPlaces(
+              MapCanvas.ShownPlaces.NONE
+                  .with(MapFiles.Marker.CAPITAL)
+                  .with(MapFiles.Marker.KAMIKAZE));
+          final double z = canvas.getZoom();
+          final MapFiles files = project.getFiles();
+          // well inside the flag, far from its middle
+          final Point flag =
+              files.markerPlace(project.game(), MapFiles.Marker.CAPITAL, EFFECT_LAND);
+          final Point onFlag = new Point((int) (flag.x * z) + 4, (int) (flag.y * z) + 4);
+          tips.add(canvas.getToolTipText(mouse(canvas, MouseEvent.MOUSE_MOVED, onFlag)));
+          final Point zone =
+              files.markerMiddle(
+                  project.game(),
+                  MapFiles.Marker.KAMIKAZE,
+                  sea,
+                  files.markerPlace(project.game(), MapFiles.Marker.KAMIKAZE, sea));
+          final Point onZone = new Point((int) (zone.x * z), (int) (zone.y * z));
+          tips.add(canvas.getToolTipText(mouse(canvas, MouseEvent.MOUSE_MOVED, onZone)));
+          // the center's mark is above the flag that sits on it
+          canvas.showPlaces(
+              MapCanvas.ShownPlaces.NONE
+                  .with(MapFiles.Marker.KAMIKAZE)
+                  .with(MapCanvas.PlaceKind.CENTERS));
+          final Point center = files.centers().get(sea);
+          tips.add(
+              canvas.getToolTipText(
+                  mouse(
+                      canvas,
+                      MouseEvent.MOUSE_MOVED,
+                      new Point((int) (center.x * z), (int) (center.y * z)))));
+          // a unit place under the capital's flag is still the one grabbed
+          canvas.showPlaces(
+              MapCanvas.ShownPlaces.NONE
+                  .with(MapCanvas.PlaceKind.UNITS)
+                  .with(MapFiles.Marker.CAPITAL));
+          final Rectangle capital =
+              files.markerDrawn(project.game(), MapFiles.Marker.CAPITAL, EFFECT_LAND, flag);
+          final Point underFlag =
+              files.unitPlaces(EFFECT_LAND).stream()
+                  .map(unit -> new Point(unit.x + 3, unit.y + 3))
+                  .filter(capital::contains)
+                  .filter(at -> at.distance(capital.getCenterX(), capital.getCenterY()) > 20)
+                  .findFirst()
+                  .orElseThrow();
+          tips.add(
+              canvas.getToolTipText(
+                  mouse(
+                      canvas,
+                      MouseEvent.MOUSE_MOVED,
+                      new Point((int) (underFlag.x * z), (int) (underFlag.y * z)))));
+          canvas.showPlaces(
+              MapCanvas.ShownPlaces.NONE
+                  .with(MapFiles.Marker.CAPITAL)
+                  .with(MapFiles.Marker.KAMIKAZE));
+          placed.add(files.places().markers(MapFiles.Marker.KAMIKAZE).containsKey(sea));
+          final Point to = new Point(onZone.x + 12, onZone.y);
+          drag(canvas, onZone, to);
+          placed.add(
+              project.getFiles().places().markers(MapFiles.Marker.KAMIKAZE).containsKey(sea));
+          tips.add(canvas.getToolTipText(mouse(canvas, MouseEvent.MOUSE_MOVED, to)));
+        });
+
+    // then
+    assertThat(tips.get(0)).as("the flag's corner is the capital's place").startsWith("Capital · ");
+    assertThat(tips.get(1))
+        .as("without a line in its file the zone's flag is where the center is")
+        .startsWith("Kamikaze · ")
+        .contains("at the center");
+    assertThat(tips.get(2)).as("the center on the flag's corner").startsWith("Center · ");
+    assertThat(tips.get(3)).as("a unit place the flag covers").startsWith("Units ");
+    assertThat(placed).as("the drag gives it a place of its own").containsExactly(false, true);
+    assertThat(tips.get(4))
+        .as("placed, it no longer follows the center")
+        .startsWith("Kamikaze · ")
+        .doesNotContain("at the center");
   }
 }

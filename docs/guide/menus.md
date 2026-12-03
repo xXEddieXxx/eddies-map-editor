@@ -45,6 +45,8 @@ the map's toolbar, and the two above the territories list.
     - **Look for a new version** asks now, whatever was asked or told before. The menu stays
       open and the answer shows beside the words: that this is the newest, or that GitHub gave
       none. A newer version is offered as above.
+    - **About…** says what the editor is, who is behind it and its licence (GPL 3), with links
+      to the project, this guide and the page for feedback and bugs; the start page has it too.
     - **Version** is the editor's version. "dev" for a build from the sources.
 
 ??? task "The map picture menu"
@@ -137,8 +139,13 @@ the map's toolbar, and the two above the territories list.
       again, for a map changed by hand or with another program while it is open.
     - A click in the chosen territory adds a unit place.
     - A right click on a unit place offers **Add a unit place here**, **Remove this unit
-      place**, **Back to its found place**, **Put here** and **Units overflow to the left /
-      right**.
+      place**, **Back to its found place**, **Put here**, **Units overflow to the left /
+      right** and, for the territory clicked, **Lay out round the center** and **Lay out in
+      rows below the center**.
+    - The place under the mouse shows in a deeper orange: the arrow keys move it by a pixel,
+      with Shift by ten.
+    - A convoy, blockade or kamikaze flag sits at the sea zone's center and moves with it until
+      you drag the flag to a place of its own.
 
 ??? task "Sort"
 

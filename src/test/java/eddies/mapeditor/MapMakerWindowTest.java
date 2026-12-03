@@ -179,7 +179,7 @@ final class MapMakerWindowTest {
   }
 
   @DisplayName(
-      "The File menu: open, new, recent, new game, rename, find, export, publish, folder, close, new versions, version")
+      "The File menu: open, new, recent, new game, rename, find, export, publish, folder, close, new versions, about, version")
   @Test
   void fileMenuHoldsTheMapsActions() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
@@ -242,6 +242,7 @@ final class MapMakerWindowTest {
             "Show all options",
             "Tell me of new versions",
             "Look for a new version",
+            "About…",
             "Version dev");
     assertThat(seen).as("Publish… opens the Publish tool").containsExactly(true);
   }

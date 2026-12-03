@@ -287,6 +287,8 @@ final class TerritoriesEditor implements Editor {
     page.add(newTerritoryCard(), TERRITORY);
     page.add(SwingComponents.newJScrollPane(splitForm), SPLIT);
     buildModes();
+    // the map's right-click menu lays out the territory clicked, as the Places menu the chosen one
+    map.onLayOut((layout, territory) -> layOut(layout, List.of(territory)));
     // a number typed counts without Enter: a click on Squeeze closes the menu before focus-lost,
     // and a press on the map takes no focus, so a stroke would paint the value before
     List.of(mostPlaces, moveCentersBy, paintedPus, textureX, textureY)
@@ -722,25 +724,27 @@ final class TerritoriesEditor implements Editor {
         layout == UnitLayout.SQUEEZE
             ? "Places round the center, clockwise from 12:00, 4 px apart"
             : "Places in rows below the center, the first at 6:00, 4 px apart");
-    item.addActionListener(
-        e -> {
-          final Optional<String> refused = project.whyNoPlaces(MapFiles.PLACEMENTS);
-          if (refused.isPresent()) {
-            Dialogs.toast(
-                page, refused.get(), "Files", () -> MapMakerWindow.openTool(page, "Files", null));
-            return;
-          }
-          final int most = (Integer) mostPlaces.getValue();
-          if (moveCenters.isSelected()) {
-            layOutMovingCenters(layout, most, territories, (Integer) moveCentersBy.getValue());
-            return;
-          }
-          project.layOutUnitPlaces(layout, most, territories);
-          shownPlaces = shownPlaces.with(PlaceKind.UNITS);
-          showModeButtons();
-          map.showPlaces(shownPlaces);
-        });
+    item.addActionListener(e -> layOut(layout, territories));
     return item;
+  }
+
+  /** The territories' unit places laid out with the Places menu's settings, as one step. */
+  private void layOut(final UnitLayout layout, final List<String> territories) {
+    final Optional<String> refused = project.whyNoPlaces(MapFiles.PLACEMENTS);
+    if (refused.isPresent()) {
+      Dialogs.toast(
+          page, refused.get(), "Files", () -> MapMakerWindow.openTool(page, "Files", null));
+      return;
+    }
+    final int most = (Integer) mostPlaces.getValue();
+    if (moveCenters.isSelected()) {
+      layOutMovingCenters(layout, most, territories, (Integer) moveCentersBy.getValue());
+      return;
+    }
+    project.layOutUnitPlaces(layout, most, territories);
+    shownPlaces = shownPlaces.with(PlaceKind.UNITS);
+    showModeButtons();
+    map.showPlaces(shownPlaces);
   }
 
   /**

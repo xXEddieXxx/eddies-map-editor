@@ -13,12 +13,15 @@ import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Image;
+import java.awt.KeyEventDispatcher;
+import java.awt.KeyboardFocusManager;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.TexturePaint;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
@@ -52,21 +55,25 @@ import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.imageio.ImageIO;
 import javax.swing.AbstractAction;
+import javax.swing.Action;
 import javax.swing.JComponent;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JViewport;
 import javax.swing.KeyStroke;
+import javax.swing.MenuSelectionManager;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.ToolTipManager;
+import javax.swing.text.JTextComponent;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.map.data.elements.Game;
 import org.triplea.map.data.elements.Initialize.UnitInitialize.UnitPlacement;
@@ -122,6 +129,8 @@ final class MapCanvas extends JComponent {
   // the selected territory's unit places and units, so it shows which belong to it among the
   // places of all territories
   private static final Color SELECTED_PLACE = new Color(0xFF8C00);
+  // the one place the arrow keys, Delete and the drag act on: deeper, to tell it from the others
+  private static final Color ACTIVE_PLACE = new Color(0xD84300);
   private static final Color CAPITAL_STAR_LINE = new Color(0x4D3B00);
   // how many pixels of the map an arrow key with Shift moves a place
   private static final int NUDGE_FAR = 10;
@@ -199,6 +208,8 @@ final class MapCanvas extends JComponent {
   // the selected territory's places shown to move, add and remove
   private boolean editingPlaces;
   private boolean addsUnitPlaces;
+  // lays out a territory's unit places afresh, for the right-click menu
+  private transient Optional<BiConsumer<MapFiles.UnitLayout, String>> onLayOut = Optional.empty();
   // the place being dragged and how far, in pixels of the screen
   private transient @Nullable Place dragged;
   private Point draggedBy = new Point();
@@ -367,7 +378,8 @@ final class MapCanvas extends JComponent {
     addMouseListener(mouse);
     addMouseMotionListener(mouse);
     addMouseWheelListener(mouse);
-    // Delete removes the unit place under the mouse; a focused text field keeps its own Delete
+    // Delete removes the unit place under the mouse, or the one the arrow keys moved last; a
+    // focused text field keeps its own Delete
     getInputMap(WHEN_IN_FOCUSED_WINDOW)
         .put(KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0), "removePlace");
     getActionMap()
@@ -378,10 +390,11 @@ final class MapCanvas extends JComponent {
 
               @Override
               public void actionPerformed(final ActionEvent e) {
-                hovered
-                    .flatMap(MapCanvas.this::placeAt)
+                placeToNudge()
                     .filter(place -> place.marker().isEmpty())
                     .ifPresent(MapCanvas.this::remove);
+                // gone: the next key acts on the place under the mouse, not on its number
+                nudged = null;
               }
             });
     // the arrow keys move the place under the mouse a pixel of the map, with Shift ten, for the
@@ -443,6 +456,48 @@ final class MapCanvas extends JComponent {
                 }
               });
     }
+  }
+
+  // asked before the focus: a scroll pane around the focused component takes the plain arrow keys
+  // before the window's bindings are asked
+  private final transient KeyEventDispatcher nudgeKeys = this::nudgeByKey;
+
+  @Override
+  public void addNotify() {
+    super.addNotify();
+    KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(nudgeKeys);
+  }
+
+  @Override
+  public void removeNotify() {
+    KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(nudgeKeys);
+    super.removeNotify();
+  }
+
+  /**
+   * An arrow key pressed anywhere in the map's window moves the place to nudge, and is used up;
+   * not while a text is typed into or a menu is open, nor without such a place.
+   */
+  boolean nudgeByKey(final KeyEvent e) {
+    final Window window = SwingUtilities.getWindowAncestor(this);
+    if (e.getID() != KeyEvent.KEY_PRESSED
+        || e.getComponent() instanceof JTextComponent
+        || MenuSelectionManager.defaultManager().getSelectedPath().length > 0
+        // in no window, as in a test, the canvas counts as shown
+        || (window != null && !(isShowing() && window.isFocused()))) {
+      return false;
+    }
+    final Object name =
+        getInputMap(WHEN_IN_FOCUSED_WINDOW).get(KeyStroke.getKeyStrokeForEvent(e));
+    if (!(name instanceof String nudge) || !nudge.startsWith("nudge")) {
+      return false;
+    }
+    final Action action = getActionMap().get(name);
+    if (!action.isEnabled()) {
+      return false;
+    }
+    action.actionPerformed(new ActionEvent(this, ActionEvent.ACTION_PERFORMED, nudge));
+    return true;
   }
 
   /** The place the arrow keys move: the one moved last while the mouse stays, else under it. */
@@ -747,6 +802,11 @@ final class MapCanvas extends JComponent {
     addsUnitPlaces = true;
   }
 
+  /** What the right-click menu's two layouts do for the territory clicked. */
+  void onLayOut(final BiConsumer<MapFiles.UnitLayout, String> layOut) {
+    onLayOut = Optional.of(layOut);
+  }
+
   void stopEditingPlaces() {
     editingPlaces = false;
     addsUnitPlaces = false;
@@ -902,7 +962,11 @@ final class MapCanvas extends JComponent {
         .map(
             place ->
                 place.marker().isPresent() || place.center()
-                    ? label(place) + ": drag or arrow keys to move"
+                    ? label(place)
+                        + (followsCenter(place)
+                            ? ": at the center and moved with it, until dragged to a place of its"
+                                + " own"
+                            : ": drag or arrow keys to move")
                     : place
                             .decoration()
                             .orElse("Units " + (place.index() + 1) + " · " + place.territory())
@@ -1208,10 +1272,6 @@ final class MapCanvas extends JComponent {
             new Place(Optional.empty(), Optional.empty(), i, units.get(i), territory, false));
       }
     }
-    if (of.shows(PlaceKind.CENTERS)) {
-      places.add(
-          new Place(Optional.empty(), Optional.empty(), 0, center(territory), territory, true));
-    }
     final Game game = project.game();
     final MapFiles files = project.getFiles();
     for (final Marker marker : Marker.values()) {
@@ -1233,21 +1293,79 @@ final class MapCanvas extends JComponent {
         }
       }
     }
+    // last, so above a flag that sits at the center until it has a place of its own
+    if (of.shows(PlaceKind.CENTERS)) {
+      places.add(
+          new Place(Optional.empty(), Optional.empty(), 0, center(territory), territory, true));
+    }
+  }
+
+  // the markers the game draws as a picture from its top left: grabbed anywhere on the picture
+  private static final Set<Marker> FLAGS =
+      EnumSet.of(
+          Marker.CAPITAL, Marker.VICTORY_CITY, Marker.BLOCKADE, Marker.CONVOY, Marker.KAMIKAZE);
+
+  /**
+   * Whether the game draws the place's marker at the territory's center for want of a line in its
+   * file, so that it follows the center: a sea zone's blockade, convoy or kamikaze flag.
+   */
+  private boolean followsCenter(final Place place) {
+    return place
+        .marker()
+        .filter(m -> m == Marker.BLOCKADE || m == Marker.CONVOY || m == Marker.KAMIKAZE)
+        .filter(
+            m ->
+                project
+                    .getFiles()
+                    .places()
+                    .markers(m)
+                    .getOrDefault(place.territory(), List.of())
+                    .isEmpty())
+        .isPresent();
   }
 
   /**
-   * The place on the screen, moved while it is dragged: a unit's square, a marker's dot or a
-   * decoration's picture.
+   * The place on the screen, moved while it is dragged: a unit's square, a flag's picture, another
+   * marker's dot or a decoration's picture.
    */
   private Rectangle onScreen(final Place place) {
+    final Optional<Rectangle> drawn = drawn(place);
+    final Rectangle grip = grip(place, drawn);
+    return drawn
+        .filter(d -> place.marker().filter(FLAGS::contains).isPresent())
+        .map(
+            d -> {
+              final Rectangle flag = scaled(d);
+              if (place.equals(dragged)) {
+                flag.translate(draggedBy.x, draggedBy.y);
+              }
+              // zoomed far out the dot is the bigger one
+              return flag.union(grip);
+            })
+        .orElse(grip);
+  }
+
+  /** What the game draws at a marker's place, on the map; asked once, as it looks for a file. */
+  private Optional<Rectangle> drawn(final Place place) {
+    return place
+        .marker()
+        .map(
+            m ->
+                project
+                    .getFiles()
+                    .markerDrawn(project.game(), m, place.territory(), place.at()));
+  }
+
+  /** As {@link #onScreen}, but of a flag only the dot on its middle. */
+  private Rectangle grip(final Place place) {
+    return grip(place, drawn(place));
+  }
+
+  private Rectangle grip(final Place place, final Optional<Rectangle> drawn) {
     final Point by = place.equals(dragged) ? draggedBy : new Point();
     // a name or value on the middle of its text, not on its left end, eg over a unit's square
-    final MapFiles files = project.getFiles();
     final Point at =
-        place
-            .marker()
-            .map(m -> files.markerMiddle(project.game(), m, place.territory(), place.at()))
-            .orElse(place.at());
+        drawn.map(d -> new Point(d.x + d.width / 2, d.y + d.height / 2)).orElse(place.at());
     final int x = (int) (at.x * zoom) + by.x;
     final int y = (int) (at.y * zoom) + by.y;
     if (place.marker().isPresent() || place.center()) {
@@ -1399,11 +1517,26 @@ final class MapCanvas extends JComponent {
     return name + " · " + place.territory();
   }
 
-  /** The place at the point on the screen, the markers above the units. */
+  /**
+   * The place at the point on the screen, the markers above the units; a flag's picture only where
+   * no other place is, so a unit place under a big flag is still grabbed.
+   */
   private Optional<Place> placeAt(final Point point) {
+    return placeAt(point, this::grip)
+        .or(
+            () ->
+                placeAt(
+                    point,
+                    place ->
+                        place.marker().filter(FLAGS::contains).isPresent()
+                            ? onScreen(place)
+                            : new Rectangle()));
+  }
+
+  private Optional<Place> placeAt(final Point point, final Function<Place, Rectangle> area) {
     final List<Place> places = places();
     for (int i = places.size() - 1; i >= 0; i--) {
-      if (onScreen(places.get(i)).contains(point)) {
+      if (area.apply(places.get(i)).contains(point)) {
         return Optional.of(places.get(i));
       }
     }
@@ -1491,6 +1624,13 @@ final class MapCanvas extends JComponent {
               + (toLeft ? "left" : "right")
               + ", as the arrow there shows");
       flip.addActionListener(e -> flipOverflow(territory));
+      onLayOut.ifPresent(
+          layOut -> {
+            menu.add("Lay out round the center")
+                .addActionListener(e -> layOut.accept(MapFiles.UnitLayout.SQUEEZE, territory));
+            menu.add("Lay out in rows below the center")
+                .addActionListener(e -> layOut.accept(MapFiles.UnitLayout.GRID, territory));
+          });
     }
     final Game game = project.game();
     for (final Marker marker : Marker.IN_MENUS) {
@@ -1611,16 +1751,20 @@ final class MapCanvas extends JComponent {
   private void paintPlace(final Graphics2D g, final Place place) {
     final Rectangle shown = onScreen(place);
     final Color accent = Theme.getAccentColor();
-    g.setStroke(new BasicStroke(2));
+    final boolean active = isActive(place);
+    g.setStroke(new BasicStroke(active ? 3 : 2));
     if (place.decoration().isPresent()) {
       // the picture itself is drawn with the map
-      g.setColor(accent);
+      g.setColor(active ? ACTIVE_PLACE : accent);
       g.draw(shown);
     } else if (place.marker().isEmpty() && !place.center()) {
       final boolean ofSelected = place.territory().equals(selected);
-      g.setColor(ofSelected ? withAlpha(SELECTED_PLACE, 0x80) : withAlpha(Color.WHITE, 0x66));
+      g.setColor(
+          active
+              ? withAlpha(ACTIVE_PLACE, 0xB0)
+              : ofSelected ? withAlpha(SELECTED_PLACE, 0x80) : withAlpha(Color.WHITE, 0x66));
       g.fill(shown);
-      g.setColor(ofSelected ? SELECTED_PLACE : accent);
+      g.setColor(active ? ACTIVE_PLACE : ofSelected ? SELECTED_PLACE : accent);
       g.draw(shown);
       // in the middle: markers often sit at a square's corner
       if (isNumbered(shown)) {
@@ -1644,15 +1788,19 @@ final class MapCanvas extends JComponent {
       final Rectangle outline = scaled(drawn);
       paintGameMarker(g, marker, place.territory(), at, 0.85f);
       final boolean ofSelected = place.territory().equals(selected);
-      g.setColor(ofSelected ? SELECTED_PLACE : accent);
-      g.setStroke(new BasicStroke(1.5f));
+      g.setColor(active ? ACTIVE_PLACE : ofSelected ? SELECTED_PLACE : accent);
+      g.setStroke(new BasicStroke(active ? 3 : 1.5f));
       g.drawRoundRect(outline.x - 2, outline.y - 2, outline.width + 4, outline.height + 4, 6, 6);
       // the point the file keeps: the text's left end on its baseline, a picture's top left
       final int px = (int) (at.x * zoom);
       final int py = (int) (at.y * zoom);
       g.fillOval(px - 3, py - 3, 6, 6);
       if (hovered.map(shown::contains).orElse(false)) {
-        paintBadge(g, label(place), (int) shown.getCenterX(), shown.y - PLACE_DOT - 6);
+        paintBadge(
+            g,
+            label(place) + (followsCenter(place) ? " · at the center" : ""),
+            (int) shown.getCenterX(),
+            shown.y - PLACE_DOT - 6);
       }
     } else {
       // a letter on the point, the whole name while the mouse is over it
@@ -1668,7 +1816,7 @@ final class MapCanvas extends JComponent {
       final FontMetrics metrics = g.getFontMetrics();
       final int width = Math.max(shown.width, metrics.stringWidth(text) + 8);
       final int x = (int) shown.getCenterX() - width / 2;
-      g.setColor(accent);
+      g.setColor(active ? ACTIVE_PLACE : accent);
       g.fillRoundRect(x, shown.y, width, shown.height, shown.height, shown.height);
       g.setColor(Color.WHITE);
       g.drawRoundRect(x, shown.y, width, shown.height, shown.height, shown.height);
@@ -1677,6 +1825,13 @@ final class MapCanvas extends JComponent {
           x + (width - metrics.stringWidth(text)) / 2,
           shown.y + (shown.height + metrics.getAscent() - metrics.getDescent()) / 2);
     }
+  }
+
+  /** The place the arrow keys, Delete or the drag act on: it stands out. */
+  private boolean isActive(final Place place) {
+    return place.equals(dragged)
+        || place.equals(nudged)
+        || (nudged == null && hoveredPlace.filter(place::equals).isPresent());
   }
 
   /** A marker's letter on the map: an effect's with its number, the PUs' after the value. */
@@ -2739,6 +2894,12 @@ final class MapCanvas extends JComponent {
     @Override
     public void mouseExited(final MouseEvent e) {
       hovered = Optional.empty();
+      // the arrow keys are free again, eg for a list, and no place stands out
+      nudged = null;
+      if (hoveredPlace.isPresent()) {
+        hoveredPlace = Optional.empty();
+        repaint();
+      }
     }
 
     @Override

@@ -1,0 +1,6 @@
+# Who File > About names: one person a line, "part: name".
+# Add a contributor only with their consent, eg "Contributor: Jane Doe".
+Author: Eddie Endisch
+Contributor: The Dog
+Contributor: Vendetta
+Contributor: Ramon

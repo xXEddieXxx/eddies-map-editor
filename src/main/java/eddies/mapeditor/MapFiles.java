@@ -1831,17 +1831,21 @@ record MapFiles(
     return drawn;
   }
 
-  /** Writes the outlines and centers into the map's folder; without a folder or outlines, none. */
-  void writeOutlines() throws IOException {
+  /** Writes the outlines into the map's folder; without a folder or outlines, nothing. */
+  void writePolygons() throws IOException {
     if (folder.isPresent() && hasOutlines()) {
       MapFolder.replace(
           folder.get().resolve(POLYGONS),
           file -> PointFileReaderWriter.writeOneToManyPolygons(file, polygons));
-      if (!centers.isEmpty()) {
-        MapFolder.replace(
-            folder.get().resolve(CENTERS),
-            file -> PointFileReaderWriter.writeOneToOne(file, centers));
-      }
+    }
+  }
+
+  /** Writes the centers into the map's folder; without a folder, outlines or centers, nothing. */
+  void writeCenters() throws IOException {
+    if (folder.isPresent() && hasOutlines() && !centers.isEmpty()) {
+      MapFolder.replace(
+          folder.get().resolve(CENTERS),
+          file -> PointFileReaderWriter.writeOneToOne(file, centers));
     }
   }
 

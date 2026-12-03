@@ -2560,10 +2560,12 @@ final class MapProject {
     final MapFiles files = saving.files().withFolder(mapFolder);
     final boolean firstSave = xmlFile == null;
     // the outlines first: if they fail, the game file still names the territories they hold
-    if (firstSave
-        || saving.files().polygons() != saved.files().polygons()
-        || saving.files().centers() != saved.files().centers()) {
-      files.writeOutlines();
+    // each only when it changed: a moved center leaves polygons.txt as it is
+    if (firstSave || saving.files().polygons() != saved.files().polygons()) {
+      files.writePolygons();
+    }
+    if (firstSave || saving.files().centers() != saved.files().centers()) {
+      files.writeCenters();
     }
     files.writePlaces(saving.game(), saved.files(), saved.game());
     if (firstSave || !saving.files().properties().equals(saved.files().properties())) {

@@ -102,6 +102,11 @@ class Theme {
     return themeColor("Editor.accentText", getAccentColor());
   }
 
+  /** A card's ground, a shade off a dialog's, eg About's. */
+  static Color getCardColor() {
+    return themeColor("TextField.background", Color.WHITE);
+  }
+
   static Color getSeparatorColor() {
     return themeColor("Separator.foreground");
   }

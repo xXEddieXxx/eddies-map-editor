@@ -3,6 +3,35 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
+## 0.2.10
+
+From a map maker's feedback on placing units and flags; each change under its GitHub issue.
+
+### Changed
+
+- **About** (#41). File › *About…*, and *About ›* on the start page, say what the editor is,
+  which version it is and which TripleA it runs with, who is behind it and under which
+  licence it comes (GPL 3), with links to the project, the user guide and the page for
+  feedback. Thanks to the contributors The Dog, Vendetta and Ramon.
+- **Lay out one territory from the map** (#74). With the unit places shown, a right-click on a
+  territory offers *Lay out round the center* and *Lay out in rows below the center* for that
+  territory, with the settings of Places › *Lay out unit places*.
+- **The active place stands out** (#76). The unit place, flag or center under the mouse, the one
+  the arrow keys, Delete and a drag act on, shows in a deeper orange.
+
+### Fixed
+
+- **Arrow keys move a place again** (#75). After a click on the map the plain arrow keys did
+  not move the place under the mouse, only Shift+arrow did. They now work whatever was clicked
+  last, unless you are typing in a text field.
+- **A moved center no longer writes polygons.txt** (#77). A save wrote polygons.txt anew
+  whenever a center had moved, eg dragged or moved by *Lay out unit places*. It is now written
+  only when an outline changed.
+- **Convoy, blockade and kamikaze flags can be placed** (#78). Places › Convoys seemed to do
+  nothing: the flag could be grabbed only at an unmarked spot in its middle. A flag is now
+  grabbed anywhere on it, also a capital's and a victory city's, and its tool tip says that it
+  sits at the sea zone's center, and moves with it, until you drag it to a place of its own.
+
 ## 0.2.9 · 2026-11-24
 
 From a map maker's feedback on 0.2.8, tried with 1911 Theatre of Empires, 11 Rings of Power,

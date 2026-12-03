@@ -1842,6 +1842,7 @@ public final class MapMakerWindow extends JFrame {
         "Asks GitHub for the latest release now; an editor installed by its installer can"
             + " install it from here");
     look.addActionListener(e -> lookForNewVersion(look));
+    menu.add("About…").addActionListener(e -> About.show(this));
     menu.add("Version " + EddiesMapEditor.version()).setEnabled(false);
     return menu;
   }

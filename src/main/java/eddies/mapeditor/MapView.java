@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -1002,6 +1003,11 @@ final class MapView extends JPanel {
   /** As {@link MapCanvas#addUnitPlacesByClick}. */
   void addUnitPlacesByClick() {
     canvas.addUnitPlacesByClick();
+  }
+
+  /** As {@link MapCanvas#onLayOut}. */
+  void onLayOut(final BiConsumer<MapFiles.UnitLayout, String> layOut) {
+    canvas.onLayOut(layOut);
   }
 
   void select(@Nullable final String territory) {
