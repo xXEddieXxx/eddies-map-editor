@@ -3,7 +3,7 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.2.10
+## 0.2.10 · 2026-12-03
 
 From a map maker's feedback on placing units and flags; each change under its GitHub issue.
 
