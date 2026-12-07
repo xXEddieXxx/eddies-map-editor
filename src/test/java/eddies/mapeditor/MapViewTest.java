@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.swing.AbstractButton;
+import javax.swing.DefaultButtonModel;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -515,6 +516,105 @@ final class MapViewTest {
     assertThat(shown)
         .as("only the views and the map's tools, no separator")
         .containsExactly(false);
+  }
+
+  @DisplayName("A tool's controls in two rows, as Draw's Paint and Tool, make the toolbar as high")
+  @Test
+  void twoRowsOfToolsFit() throws Exception {
+    // given
+    final List<Rectangle> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap();
+          final JPanel rows = new JPanel();
+          rows.setLayout(new javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS));
+          final javax.swing.JToggleButton second = new javax.swing.JToggleButton("Second");
+          for (final javax.swing.JToggleButton button :
+              List.of(new javax.swing.JToggleButton("First"), second)) {
+            Theme.setMapToolStyle(button);
+            final JPanel row = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0));
+            row.add(button);
+            if (rows.getComponentCount() > 0) {
+              rows.add(javax.swing.Box.createVerticalStrut(Theme.GAP_XS));
+            }
+            rows.add(row);
+          }
+          map.useFor(MapMode.GAME, rows, territory -> {});
+          map.setSize(1400, 600);
+          layOut(map);
+          layOut(map);
+          final Container toolbar = find(map, MapViewsBar.class).getParent();
+          seen.add(new Rectangle(toolbar.getSize()));
+          seen.add(SwingUtilities.convertRectangle(second.getParent(), second.getBounds(), toolbar));
+        });
+
+    // then
+    assertThat(seen.get(1).y + seen.get(1).height)
+        .as("the second row inside the toolbar, not under the map")
+        .isLessThanOrEqualTo(seen.get(0).height);
+  }
+
+  @DisplayName("Draw's rows with Shape or Points fit the map at 1000 and 1280 px: nothing is cut")
+  @Test
+  void drawToolbarFits() throws Exception {
+    // given the map's width beside a 340 px inspector: at 1000 px with the sidebar's icons, at
+    // 1280 px with its names
+    final List<String> cut = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () ->
+            inEditorsTheme(
+                () -> {
+                  for (final int width : List.of(600, 740)) {
+                    for (final boolean points : List.of(false, true)) {
+                      final MapProject project = MapProject.newEmpty();
+                      final BufferedImage picture = MapPictureTest.givenPicture();
+                      project.loadPicture(picture, MapPicture.detect(picture));
+                      final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+                      final DrawEditor draw =
+                          new DrawEditor(
+                              project,
+                              map,
+                              (r, taken, dropped, failed) -> {},
+                              () -> {},
+                              new DefaultButtonModel());
+                      draw.showing();
+                      if (points) {
+                        draw.choosePoints();
+                      } else {
+                        draw.chooseShape(DrawEditor.BorderShape.HEXAGON, 120, 0);
+                      }
+                      map.setSize(width, 600);
+                      layOut(map);
+                      layOut(map);
+                      final Container toolbar = find(map, MapViewsBar.class).getParent();
+                      all(toolbar)
+                          .filter(
+                              c ->
+                                  (c instanceof AbstractButton
+                                          || c instanceof JLabel
+                                          || c instanceof javax.swing.JSpinner
+                                          || c instanceof javax.swing.JComboBox)
+                                      && shownComponent(map, c))
+                          .forEach(
+                              c -> {
+                                final Rectangle at =
+                                    SwingUtilities.convertRectangle(
+                                        c.getParent(), c.getBounds(), toolbar);
+                                if (at.x + at.width > toolbar.getWidth()
+                                    || at.y + at.height > toolbar.getHeight()) {
+                                  cut.add(width + (points ? " Points: " : " Shape: ") + c);
+                                }
+                              });
+                    }
+                  }
+                }));
+
+    // then
+    assertThat(cut).as("every control inside the toolbar").isEmpty();
   }
 
   @DisplayName("The toolbar stands out: about 46 px high, its controls 32 px")

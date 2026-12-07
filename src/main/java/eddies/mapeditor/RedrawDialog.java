@@ -39,6 +39,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
 import lombok.experimental.UtilityClass;
+import org.triplea.map.data.elements.Game;
 import org.triplea.swing.SwingComponents;
 import eddies.mapeditor.MapFiles.Group;
 import eddies.mapeditor.MapFiles.Redrawn;
@@ -144,7 +145,10 @@ class RedrawDialog {
     final boolean drawnHere = from.picture().equals(redrawn.files().picture());
     final List<Stroke> strokes = drawnHere ? project.drawnStrokes() : List.of();
     final Map<Group, List<String>> whyOff = new LinkedHashMap<>();
-    redrawn.groups().forEach(group -> whyOff.put(group, whyOff(group, strokes, from, redrawn)));
+    redrawn
+        .groups()
+        .forEach(
+            group -> whyOff.put(group, whyOff(group, strokes, from, redrawn, project.game())));
     final String cancel =
         strokes.isEmpty()
             ? " Cancel changes nothing."
@@ -152,7 +156,7 @@ class RedrawDialog {
                 ? " Cancel keeps your lines: close a gap in Draw borders and make territories"
                     + " again."
                 : " Cancel keeps your lines.";
-    final Map<DetectedTerritory, String> names = names(project, redrawn, whyOff);
+    final Map<DetectedTerritory, String> names = names(project, from, redrawn, whyOff);
     final String nothing =
         drawnHere
             ? "The borders stay as they were."
@@ -253,12 +257,16 @@ class RedrawDialog {
 
   /**
    * Why a change starts off after Draw borders: no stroke touched it ({@link Stroke#crosses}); or
-   * land runs where no erased stroke lets it ({@link Stroke#lets}), eg through a gap in a line: a
+   * land runs where no erased or painted stroke lets it ({@link Stroke#lets}), eg through a gap: a
    * territory taking part of another, or territories becoming one. None without strokes, eg from
    * a new picture, where every change starts taken.
    */
   private static List<String> whyOff(
-      final Group group, final List<Stroke> strokes, final MapFiles from, final Redrawn redrawn) {
+      final Group group,
+      final List<Stroke> strokes,
+      final MapFiles from,
+      final Redrawn redrawn,
+      final Game game) {
     if (strokes.isEmpty()) {
       return List.of();
     }
@@ -270,7 +278,7 @@ class RedrawDialog {
     for (final DetectedTerritory area : group.merged()) {
       final List<String> members = redrawn.merged().get(area);
       members.forEach(m -> mergeOf.put(m, members));
-      leaks.addAll(unerased(members, strokes, from));
+      leaks.addAll(unerased(members, strokes, from, game));
     }
     group.moves().stream()
         .filter(
@@ -279,14 +287,15 @@ class RedrawDialog {
                     .noneMatch(
                         into ->
                             strokes.stream()
-                                .anyMatch(s -> s.lets(new MapFiles.Move(into, move.from()), from))))
+                                .anyMatch(
+                                    s -> s.lets(new MapFiles.Move(into, move.from()), from, game))))
         .forEach(
             move ->
                 leaks.add(
                     together(mergeOf.getOrDefault(move.into(), List.of(move.into())))
                         + " would take part of "
                         + move.from()
-                        + " through a gap in the line."));
+                        + how(List.of(move.into(), move.from()), strokes, from)));
     return List.copyOf(leaks);
   }
 
@@ -295,14 +304,18 @@ class RedrawDialog {
    * reaches both of; each set apart from the biggest would join it through a gap.
    */
   private static List<String> unerased(
-      final List<String> members, final List<Stroke> strokes, final MapFiles from) {
+      final List<String> members,
+      final List<Stroke> strokes,
+      final MapFiles from,
+      final Game game) {
     final Map<String, Set<String>> setOf = new LinkedHashMap<>();
     members.forEach(m -> setOf.put(m, new LinkedHashSet<>(List.of(m))));
     for (final String one : members) {
       for (final String other : members) {
         if (!one.equals(other)
             && setOf.get(one) != setOf.get(other)
-            && strokes.stream().anyMatch(s -> s.lets(new MapFiles.Move(one, other), from))) {
+            && strokes.stream()
+                .anyMatch(s -> s.lets(new MapFiles.Move(one, other), from, game))) {
           final Set<String> joined = setOf.get(one);
           joined.addAll(setOf.get(other));
           joined.forEach(m -> setOf.put(m, joined));
@@ -314,7 +327,7 @@ class RedrawDialog {
       return List.of();
     }
     if (sets.size() == members.size()) {
-      return List.of(together(members) + " would become one through a gap in the line.");
+      return List.of(together(members) + " would become one" + how(members, strokes, from));
     }
     final Set<String> biggest =
         sets.stream().max(Comparator.comparingInt(Set::size)).orElseThrow();
@@ -325,8 +338,32 @@ class RedrawDialog {
                 together(List.copyOf(set))
                     + " would join "
                     + together(List.copyOf(biggest))
-                    + " through a gap in the line.")
+                    + how(members, strokes, from))
         .toList();
+  }
+
+  /**
+   * How land runs between the territories though no stroke lets it: past their border, where land
+   * was painted over two of them, else through a gap in a line.
+   */
+  private static String how(
+      final List<String> territories, final List<Stroke> strokes, final MapFiles from) {
+    final boolean painted =
+        territories.stream()
+            .anyMatch(
+                one ->
+                    territories.stream()
+                        .anyMatch(
+                            other ->
+                                !one.equals(other)
+                                    && strokes.stream()
+                                        .anyMatch(
+                                            s ->
+                                                s.paintedOver(
+                                                    new MapFiles.Move(one, other), from))));
+    return painted
+        ? " through land painted past their border."
+        : " through a gap in the line.";
   }
 
   /**
@@ -334,12 +371,16 @@ class RedrawDialog {
    * ones, eg "New territory" before "New territory 2".
    */
   private static Map<DetectedTerritory, String> names(
-      final MapProject project, final Redrawn redrawn, final Map<Group, List<String>> whyOff) {
+      final MapProject project,
+      final MapFiles from,
+      final Redrawn redrawn,
+      final Map<Group, List<String>> whyOff) {
     final Map<DetectedTerritory, String> names = new HashMap<>();
     final List<String> given = new ArrayList<>();
     Stream.concat(
-            redrawn.groups().stream().filter(group -> startsTaken(group, whyOff.get(group))),
-            redrawn.groups().stream().filter(group -> !startsTaken(group, whyOff.get(group))))
+            redrawn.groups().stream().filter(group -> startsTaken(from, group, whyOff.get(group))),
+            redrawn.groups().stream()
+                .filter(group -> !startsTaken(from, group, whyOff.get(group))))
         .flatMap(group -> group.added().stream())
         .forEach(
             area -> {
@@ -351,9 +392,11 @@ class RedrawDialog {
     return names;
   }
 
-  // a new area over no old outline, eg a frame or a legend box, is no territory unless chosen
-  private static boolean startsTaken(final Group group, final List<String> whyOff) {
-    return whyOff.isEmpty() && !group.territories().isEmpty();
+  // a new area over no old outline, eg a frame or a legend box, is no territory unless chosen;
+  // on a map without territories yet, eg a blank sheet drawn on, every area is one
+  private static boolean startsTaken(
+      final MapFiles from, final Group group, final List<String> whyOff) {
+    return whyOff.isEmpty() && (!group.territories().isEmpty() || !from.hasOutlines());
   }
 
   /**
@@ -372,7 +415,7 @@ class RedrawDialog {
       final Map<Group, JCheckBox> takes,
       final Runnable check,
       final List<Runnable> pictures) {
-    final JCheckBox take = new JCheckBox("Take", startsTaken(group, whyOff));
+    final JCheckBox take = new JCheckBox("Take", startsTaken(from, group, whyOff));
     take.getAccessibleContext().setAccessibleName("Take this change");
     takes.put(group, take);
     final List<JComponent> lines = new ArrayList<>();

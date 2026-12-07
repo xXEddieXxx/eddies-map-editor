@@ -12,6 +12,7 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
 import java.awt.Image;
 import java.awt.KeyEventDispatcher;
 import java.awt.KeyboardFocusManager;
@@ -35,6 +36,7 @@ import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.net.URL;
 import java.io.Serial;
@@ -92,6 +94,8 @@ final class MapCanvas extends JComponent {
 
   // shared with the legend below the map
   static final Color SEA = new Color(0x3E6A8A);
+  // a drawn map's land (Draw a map's grid, the Draw tool): black lines stand out on it
+  static final Color LAND = new Color(0xE9DDB5);
   static final Color NEUTRAL = new Color(0xA89F86);
   /** The stripes over an impassable sea zone: dark, as the sea's color stays underneath. */
   static final Color IMPASSABLE_SEA = new Color(0x1B2F40);
@@ -203,6 +207,8 @@ final class MapCanvas extends JComponent {
   // canals in MARKED on a halo; other tools' marks, eg a nation's land, in the calm accent
   private boolean canalMarks;
   private transient Consumer<String> onClick = territory -> {};
+  // where on the map the last click was, for what the territory alone does not say, eg an island
+  private Point lastClick = new Point();
   // what Esc does, while a tool's mode is on
   private transient Optional<Runnable> onEscape = Optional.empty();
   // the selected territory's places shown to move, add and remove
@@ -220,6 +226,14 @@ final class MapCanvas extends JComponent {
   private transient Optional<Place> hoveredPlace = Optional.empty();
   // the misc picture a click places while decorations are edited
   private Optional<String> decorating = Optional.empty();
+  // the Draw tool's labels and pictures over the map; while edited, the mouse and keys act on them
+  private transient Optional<Overlay> overlay = Optional.empty();
+  private boolean editsOverlay;
+  // the item being dragged and how far, in the map's pixels
+  private transient Optional<Integer> overlayDragged = Optional.empty();
+  private Point overlayDraggedBy = new Point();
+  // whether the mouse is over the map, so the arrow keys move the chosen item only then
+  private boolean mouseOver;
   // what a line dragged on the map is for, and the line being dragged, in the map's pixels
   private transient Optional<Consumer<List<Point>>> drawingLine = Optional.empty();
   private transient List<Point> line = new ArrayList<>();
@@ -227,6 +241,14 @@ final class MapCanvas extends JComponent {
   private boolean byPoints;
   // a drag from corner to corner draws an ellipse instead, given as a closed line
   private boolean byCircle;
+  // ... or the rectangle between them
+  private boolean byRect;
+  // a line by points ends closed, at least a triangle; dragged from an empty start, a lasso
+  private boolean closes;
+  // a lasso being dragged
+  private boolean lassoing;
+  // a click draws the shape this gives around the point clicked, shown under the mouse till then
+  private transient Optional<Function<Point, List<Point>>> stamp = Optional.empty();
   // the eraser's width in the map's pixels while its band is dragged, else 0
   private int eraserWidth;
   // the eraser's click: the whole border between two territories, shown while the mouse is on it
@@ -260,6 +282,11 @@ final class MapCanvas extends JComponent {
   // change and drawn into the squares
   private boolean showingTextures;
   private transient @Nullable Map<String, Textures.Fill> textureFills;
+  // the Draw tool's terrain with its textures, made again only when one of them changed
+  private transient @Nullable TerrainKey terrainOf;
+  // the files the key was last made of, so it is made once per change, not per square
+  private transient @Nullable MapFiles terrainFiles;
+  private transient Optional<Textures.Terrain> terrain = Optional.empty();
   // while borders are drawn: the picture without the relief, as lines go into the picture alone
   private boolean hidingRelief;
   // what a left drag paints, while a brush is chosen, and the territories its stroke passed
@@ -390,6 +417,11 @@ final class MapCanvas extends JComponent {
 
               @Override
               public void actionPerformed(final ActionEvent e) {
+                final Optional<Integer> item = overlayChosen();
+                if (item.isPresent()) {
+                  overlay.get().remove(item.get());
+                  return;
+                }
                 placeToNudge()
                     .filter(place -> place.marker().isEmpty())
                     .ifPresent(MapCanvas.this::remove);
@@ -447,12 +479,19 @@ final class MapCanvas extends JComponent {
 
                 @Override
                 public boolean isEnabled() {
-                  return placeToNudge().isPresent();
+                  return placeToNudge().isPresent() || overlayChosen().isPresent();
                 }
 
                 @Override
                 public void actionPerformed(final ActionEvent e) {
-                  placeToNudge().ifPresent(place -> nudge(place, dx * far, dy * far));
+                  final Optional<Place> place = placeToNudge();
+                  if (place.isPresent()) {
+                    nudge(place.get(), dx * far, dy * far);
+                  } else {
+                    overlayChosen()
+                        .ifPresent(
+                            item -> overlay.get().moved(item, new Point(dx * far, dy * far)));
+                  }
                 }
               });
     }
@@ -610,6 +649,11 @@ final class MapCanvas extends JComponent {
     this.onClick = onClick;
   }
 
+  /** The map's point of the last click, in the picture's pixels. */
+  Point clicked() {
+    return new Point(lastClick);
+  }
+
   /** What Esc does from now on, eg end a tool's mode; empty: nothing. */
   void onEscape(final Optional<Runnable> onEscape) {
     this.onEscape = onEscape;
@@ -623,6 +667,56 @@ final class MapCanvas extends JComponent {
     stopEditingPlaces();
     editingPlaces = true;
     repaint();
+  }
+
+  /** Items drawn over the map, eg the Draw tool's labels, that the mouse chooses and moves. */
+  interface Overlay {
+    /**
+     * Draws the items reaching into the region, in the map's pixels; the one dragged moved by so
+     * many of them.
+     */
+    void paint(Graphics2D g, Rectangle region, Optional<Integer> dragged, Point by);
+
+    /** The item at the map's point, by its number. */
+    Optional<Integer> itemAt(Point onMap);
+
+    /** A left click on the map that moved nothing. */
+    void clicked(Point onMap);
+
+    /** The item moved by so many of the map's pixels, eg dragged or by an arrow key. */
+    void moved(int item, Point by);
+
+    /** The item chosen, which Delete removes and the arrow keys move. */
+    Optional<Integer> chosen();
+
+    void remove(int item);
+
+    /** A right click on the map, eg to remove the item there; none by default. */
+    default void rightClicked(final Point onMap) {}
+  }
+
+  /** Draws the overlay over the map, until another editor takes the map. */
+  void showOverlay(final Overlay shown) {
+    overlay = Optional.of(shown);
+    repaint();
+  }
+
+  /** The overlay's items chosen, moved and removed with mouse and keys, until stopEditingPlaces. */
+  void editOverlay() {
+    stopEditingPlaces();
+    editsOverlay = true;
+  }
+
+  void hideOverlay() {
+    overlay = Optional.empty();
+    editsOverlay = false;
+    overlayDragged = Optional.empty();
+    repaint();
+  }
+
+  /** The overlay's item the keys act on: the chosen one, while edited and the mouse is here. */
+  private Optional<Integer> overlayChosen() {
+    return editsOverlay && mouseOver ? overlay.flatMap(Overlay::chosen) : Optional.empty();
   }
 
   /**
@@ -659,6 +753,34 @@ final class MapCanvas extends JComponent {
   void drawCircle(final Consumer<List<Point>> onLine) {
     drawLine(onLine);
     byCircle = true;
+  }
+
+  /**
+   * Like {@link #drawCircle(Consumer)}, the rectangle between the corners; Shift makes it a
+   * square.
+   */
+  void drawRectangle(final Consumer<List<Point>> onLine) {
+    drawLine(onLine);
+    byRect = true;
+  }
+
+  /**
+   * Like {@link #drawLineByPoints(Consumer)}, but the line ends closed, its last point its first,
+   * with at least three corners; a drag from where no point is set yet is a freehand closed line.
+   */
+  void drawPolygon(final Consumer<List<Point>> onLine) {
+    drawLineByPoints(onLine);
+    closes = true;
+  }
+
+  /**
+   * Like {@link #drawLine(Consumer)}, but a click gives the closed line shapeAt makes around the
+   * point clicked, which shows under the mouse until then; a drag moves the map.
+   */
+  void stampShape(
+      final Function<Point, List<Point>> shapeAt, final Consumer<List<Point>> onLine) {
+    drawLine(onLine);
+    stamp = Optional.of(shapeAt);
   }
 
   /**
@@ -748,9 +870,9 @@ final class MapCanvas extends JComponent {
 
   /** The line set point by point goes to onLine, if it has two points. */
   private void finishLine() {
-    final List<Point> drawn = List.copyOf(line);
+    final List<Point> drawn = closes ? closed(line) : List.copyOf(line);
     dropLine();
-    if (drawn.size() >= 2) {
+    if (drawn.size() >= (closes ? 4 : 2)) {
       drawingLine.ifPresent(onLine -> onLine.accept(drawn));
     }
   }
@@ -811,10 +933,16 @@ final class MapCanvas extends JComponent {
     editingPlaces = false;
     addsUnitPlaces = false;
     decorating = Optional.empty();
+    editsOverlay = false;
+    overlayDragged = Optional.empty();
     drawingLine = Optional.empty();
     line = new ArrayList<>();
     byPoints = false;
     byCircle = false;
+    byRect = false;
+    closes = false;
+    lassoing = false;
+    stamp = Optional.empty();
     eraserWidth = 0;
     onBorder = Optional.empty();
     hoveredBorder = Optional.empty();
@@ -1030,13 +1158,20 @@ final class MapCanvas extends JComponent {
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
     g.setRenderingHint(
         RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-    final List<String> shown =
-        shownIn(
-            new Rectangle(
-                (int) (visible.x / zoom),
-                (int) (visible.y / zoom),
-                (int) Math.ceil(visible.width / zoom),
-                (int) Math.ceil(visible.height / zoom)));
+    final Rectangle visibleOnMap =
+        new Rectangle(
+            (int) (visible.x / zoom),
+            (int) (visible.y / zoom),
+            (int) Math.ceil(visible.width / zoom),
+            (int) Math.ceil(visible.height / zoom));
+    final List<String> shown = shownIn(visibleOnMap);
+    overlay.ifPresent(
+        o -> {
+          final Graphics2D onMap = (Graphics2D) g.create();
+          onMap.scale(zoom, zoom);
+          o.paint(onMap, visibleOnMap, overlayDragged, overlayDraggedBy);
+          onMap.dispose();
+        });
     shown.forEach(territory -> paintBadges(g, territory));
     if (mode == MapMode.GAME) {
       shown.forEach(territory -> paintGameMarkers(g, territory));
@@ -1053,6 +1188,7 @@ final class MapCanvas extends JComponent {
     paintCut(g);
     paintHoveredBorder(g);
     paintLine(g);
+    paintStamp(g);
     g.dispose();
   }
 
@@ -1101,14 +1237,15 @@ final class MapCanvas extends JComponent {
    */
   private void paintLine(final Graphics2D g) {
     // a line set by clicks: its points marked, the segment to the pointer thinner, still to come
-    final Optional<Point> loose = byPoints && !line.isEmpty() ? pointer : Optional.empty();
+    final Optional<Point> loose =
+        byPoints && !lassoing && !line.isEmpty() ? pointer : Optional.empty();
     final List<Point> shown = new ArrayList<>(line);
     loose.ifPresent(shown::add);
     if (shown.size() < 2) {
       return;
     }
     final Path2D path = new Path2D.Double();
-    final List<Point> drawnLine = byCircle ? ellipse(line.getFirst(), line.getLast()) : line;
+    final List<Point> drawnLine = outlined(line);
     path.moveTo(drawnLine.get(0).x * zoom, drawnLine.get(0).y * zoom);
     drawnLine.stream().skip(1).forEach(p -> path.lineTo(p.x * zoom, p.y * zoom));
     final Color tint =
@@ -1129,17 +1266,7 @@ final class MapCanvas extends JComponent {
       g.draw(path);
       return;
     }
-    g.setColor(halo);
-    g.setStroke(new BasicStroke(8, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-    g.draw(path);
-    g.setColor(Color.WHITE);
-    g.setStroke(new BasicStroke(4, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-    g.draw(path);
-    g.setColor(tint);
-    g.setStroke(
-        new BasicStroke(
-            4, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10, new float[] {10, 6}, 0));
-    g.draw(path);
+    paintDashed(g, path, tint);
     loose.ifPresent(
         to -> {
           final Line2D segment =
@@ -1155,7 +1282,8 @@ final class MapCanvas extends JComponent {
           g.draw(segment);
         });
     g.setStroke(new BasicStroke(2));
-    for (final Point end : byPoints ? line : List.of(line.getFirst(), line.getLast())) {
+    for (final Point end :
+        byPoints && !lassoing ? line : List.of(line.getFirst(), line.getLast())) {
       final Ellipse2D handle = new Ellipse2D.Double(end.x * zoom - 6, end.y * zoom - 6, 12, 12);
       g.setColor(tint);
       g.fill(handle);
@@ -1170,6 +1298,67 @@ final class MapCanvas extends JComponent {
           (int) (end.x * zoom),
           (int) (end.y * zoom) - 20);
     }
+  }
+
+  /** A dashed core on a dark halo with round ends, as a line being drawn shows. */
+  private static void paintDashed(final Graphics2D g, final Path2D path, final Color tint) {
+    g.setColor(new Color(0, 0, 0, 0xC0));
+    g.setStroke(new BasicStroke(8, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+    g.draw(path);
+    g.setColor(Color.WHITE);
+    g.setStroke(new BasicStroke(4, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+    g.draw(path);
+    g.setColor(tint);
+    g.setStroke(
+        new BasicStroke(
+            4, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10, new float[] {10, 6}, 0));
+    g.draw(path);
+  }
+
+  /** The shape a click would stamp, under the mouse. */
+  private void paintStamp(final Graphics2D g) {
+    stampUnderMouse().ifPresent(shape -> paintDashed(g, onScreen(shape), Color.DARK_GRAY));
+  }
+
+  private Optional<List<Point>> stampUnderMouse() {
+    return stamp.flatMap(shapeAt -> pointer.map(shapeAt));
+  }
+
+  private Point onMap(final Point onScreen) {
+    return new Point((int) Math.round(onScreen.x / zoom), (int) Math.round(onScreen.y / zoom));
+  }
+
+  /** The stamp's preview where the mouse is now, as a zoom moved the map under it. */
+  private void followMouse() {
+    if (stamp.isPresent() && !GraphicsEnvironment.isHeadless()) {
+      Optional.ofNullable(getMousePosition()).ifPresent(this::followMouse);
+    }
+  }
+
+  /** The stamp's preview at the mouse, eg after a zoom moved the map under it. */
+  private void followMouse(final Point onScreen) {
+    if (stamp.isPresent()) {
+      final Rectangle changed = stampOnScreen();
+      pointer = Optional.of(onMap(onScreen));
+      changed.add(stampOnScreen());
+      repaint(changed);
+    }
+  }
+
+  /** The closed line in screen pixels. */
+  private Path2D onScreen(final List<Point> shape) {
+    final Path2D path = new Path2D.Double();
+    path.moveTo(shape.getFirst().x * zoom, shape.getFirst().y * zoom);
+    shape.stream().skip(1).forEach(p -> path.lineTo(p.x * zoom, p.y * zoom));
+    return path;
+  }
+
+  /** Where the stamp under the mouse shows on the screen, with its halo; empty without one. */
+  private Rectangle stampOnScreen() {
+    final Rectangle shown =
+        stampUnderMouse().map(s -> onScreen(s).getBounds()).orElseGet(Rectangle::new);
+    shown.grow(6, 6);
+    return shown;
   }
 
   /** The ellipse between two corners as a closed line, in the map's pixels. */
@@ -1192,6 +1381,36 @@ final class MapCanvas extends JComponent {
       points.add(points.getFirst());
     }
     return points;
+  }
+
+  /** The line dragged as the tool gives it: an ellipse or rectangle by its corners, or as is. */
+  private List<Point> outlined(final List<Point> dragged) {
+    if (byCircle) {
+      return ellipse(dragged.getFirst(), dragged.getLast());
+    }
+    return byRect ? rectangle(dragged.getFirst(), dragged.getLast()) : dragged;
+  }
+
+  /** The rectangle between two corners as a closed line, in the map's pixels. */
+  static List<Point> rectangle(final Point from, final Point to) {
+    final Rectangle box = new Rectangle(from);
+    box.add(to);
+    final Point first = box.getLocation();
+    return List.of(
+        first,
+        new Point(box.x + box.width, box.y),
+        new Point(box.x + box.width, box.y + box.height),
+        new Point(box.x, box.y + box.height),
+        first);
+  }
+
+  /** The line with its first point again at its end. */
+  private static List<Point> closed(final List<Point> open) {
+    final List<Point> line = new ArrayList<>(open);
+    if (!line.isEmpty() && !line.getLast().equals(line.getFirst())) {
+      line.add(line.getFirst());
+    }
+    return List.copyOf(line);
   }
 
   /** The corner that makes the box from the first one a square, for a round circle. */
@@ -1900,6 +2119,9 @@ final class MapCanvas extends JComponent {
     final Map<String, List<Polygon>> polygons = project.getFiles().polygons();
     shownIn(g.getClipBounds())
         .forEach(territory -> paintTerritory(g, territory, polygons.get(territory), picture));
+    if (showingTextures) {
+      paintTerrain(g, screenScale);
+    }
     if (picture) {
       paintDecorations(g);
     }
@@ -1908,6 +2130,57 @@ final class MapCanvas extends JComponent {
     }
     g.dispose();
     return drawn;
+  }
+
+  /**
+   * The terrain painted in Draw, over the territories' textures as in the relief: only the
+   * square's part, a pixel per screen pixel, so no picture of the whole map is held.
+   */
+  private void paintTerrain(final Graphics2D g, final double screenScale) {
+    final MapFiles files = project.getFiles();
+    if (terrainFiles != files) {
+      terrainFiles = files;
+      final TerrainKey key = TerrainKey.of(files);
+      if (!key.equals(terrainOf)) {
+        terrainOf = key;
+        terrain = Textures.terrain(files);
+      }
+    }
+    if (terrain.isEmpty()) {
+      return;
+    }
+    final Rectangle area = g.getClipBounds().intersection(new Rectangle(files.size()));
+    if (area.isEmpty()) {
+      return;
+    }
+    final double step = Math.max(1, 1 / (zoom * screenScale));
+    final int width = (int) Math.ceil(area.width / step);
+    final int height = (int) Math.ceil(area.height / step);
+    final BufferedImage shown = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+    final int[] out = ((DataBufferInt) shown.getRaster().getDataBuffer()).getData();
+    boolean any = false;
+    for (int y = 0; y < height; y++) {
+      for (int x = 0; x < width; x++) {
+        final int texel =
+            terrain.get().shownTexel(area.x + (int) (x * step), area.y + (int) (y * step));
+        out[y * width + x] = texel;
+        any |= texel != 0;
+      }
+    }
+    if (any) {
+      g.drawImage(shown, area.x, area.y, area.width, area.height, null);
+    }
+  }
+
+  /** What the terrain shown depends on: its raster, the textures' names and their offsets. */
+  private record TerrainKey(
+      Optional<BufferedImage> raster, Map<Integer, String> names, Map<String, Point> offsets) {
+    static TerrainKey of(final MapFiles files) {
+      final Map<Integer, String> names = files.terrainNames();
+      final Map<String, Point> offsets = new HashMap<>();
+      names.values().forEach(t -> offsets.put(t, files.textureOffset(t)));
+      return new TerrainKey(files.terrain(), names, offsets);
+    }
   }
 
   /** The misc pictures that decorations.txt places, as the game draws them over the map. */
@@ -2722,6 +2995,7 @@ final class MapCanvas extends JComponent {
     }
     repaint();
     firePropertyChange("zoom", before, zoom);
+    followMouse();
   }
 
   /** Zooms so that the whole map fits into the view, as the Fit button does. */
@@ -2747,6 +3021,7 @@ final class MapCanvas extends JComponent {
         revalidate();
         repaint();
         firePropertyChange("zoom", before, zoom);
+        followMouse();
       }
     }
   }
@@ -2773,21 +3048,42 @@ final class MapCanvas extends JComponent {
           onStroke.isPresent() && SwingUtilities.isLeftMouseButton(e) ? e.getPoint() : null;
       strokeFrom = e.getPoint();
       strokeMoved = false;
-      lineDrag = drawingLine.isPresent() && !byPoints && SwingUtilities.isLeftMouseButton(e);
+      lassoing =
+          drawingLine.isPresent()
+              && closes
+              && line.isEmpty()
+              && SwingUtilities.isLeftMouseButton(e);
+      lineDrag =
+          lassoing
+              || drawingLine.isPresent()
+                  && !byPoints
+                  && stamp.isEmpty()
+                  && SwingUtilities.isLeftMouseButton(e);
+      overlayDragged =
+          editsOverlay && SwingUtilities.isLeftMouseButton(e)
+              ? overlay.flatMap(o -> o.itemAt(onMap(e.getPoint())))
+              : Optional.empty();
+      overlayDraggedBy = new Point();
       if (lineDrag) {
         line = new ArrayList<>(List.of(onMap(e.getPoint())));
         lineCuts = false;
       }
     }
 
-    private Point onMap(final Point onScreen) {
-      return new Point((int) Math.round(onScreen.x / zoom), (int) Math.round(onScreen.y / zoom));
-    }
-
     @Override
     public void mouseReleased(final MouseEvent e) {
       if (dragged != null && !draggedBy.equals(new Point())) {
         move(dragged, draggedBy);
+      }
+      if (overlayDragged.isPresent()) {
+        final int item = overlayDragged.get();
+        final Point by = overlayDraggedBy;
+        overlayDragged = Optional.empty();
+        overlayDraggedBy = new Point();
+        if (!by.equals(new Point())) {
+          overlay.ifPresent(o -> o.moved(item, by));
+        }
+        repaint();
       }
       // a point on release, not on click: AWT sends no click when the hand shook a pixel
       final boolean shortMove =
@@ -2804,6 +3100,24 @@ final class MapCanvas extends JComponent {
         // back to where it began is still a stroke, as AWT sends no click after it
         if (strokeMoved && !painted.isEmpty()) {
           onStroke.ifPresent(paint -> paint.accept(painted));
+        }
+      } else if (stamp.isPresent()) {
+        if (shortMove && SwingUtilities.isLeftMouseButton(e)) {
+          final List<Point> shape = stamp.get().apply(onMap(e.getPoint()));
+          drawingLine.ifPresent(onLine -> onLine.accept(shape));
+        }
+        setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
+      } else if (lassoing) {
+        lassoing = false;
+        // a lasso closed near its start went far before: only one that never did is a click
+        if (!strokeMoved) {
+          // a click after all: the polygon's first corner
+          line = new ArrayList<>();
+          setPoint(onMap(e.getPoint()));
+        } else if (line.size() >= 3) {
+          finishLine();
+        } else {
+          dropLine();
         }
       } else if (drawingLine.isPresent() && byPoints) {
         if (shortMove && SwingUtilities.isLeftMouseButton(e)) {
@@ -2835,7 +3149,7 @@ final class MapCanvas extends JComponent {
                       MapCanvas.this,
                       "! No border between two territories here: drag to erase a line."));
         } else if (drawn.size() >= 2 && SwingUtilities.isLeftMouseButton(e)) {
-          drawingLine.get().accept(byCircle ? ellipse(drawn.getFirst(), drawn.getLast()) : drawn);
+          drawingLine.get().accept(outlined(drawn));
         }
       } else {
         setCursor(Cursor.getDefaultCursor());
@@ -2844,11 +3158,21 @@ final class MapCanvas extends JComponent {
 
     @Override
     public void mouseClicked(final MouseEvent e) {
-      if (drawingLine.isPresent() && byPoints) {
+      if (drawingLine.isPresent() && (byPoints || stamp.isPresent())) {
+        return;
+      }
+      if (editsOverlay && overlay.isPresent()) {
+        if (SwingUtilities.isLeftMouseButton(e)) {
+          lastClick = onMap(e.getPoint());
+          overlay.get().clicked(onMap(e.getPoint()));
+        } else if (SwingUtilities.isRightMouseButton(e)) {
+          overlay.get().rightClicked(onMap(e.getPoint()));
+        }
         return;
       }
       final Optional<Place> place = placeAt(e.getPoint());
       final Optional<String> territory = territoryAt(e.getPoint());
+      lastClick = new Point((int) (e.getX() / zoom), (int) (e.getY() / zoom));
       final Optional<JPopupMenu> menu =
           SwingUtilities.isRightMouseButton(e) ? placesMenu(e.getPoint()) : Optional.empty();
       if (menu.isPresent()) {
@@ -2894,6 +3218,11 @@ final class MapCanvas extends JComponent {
     @Override
     public void mouseExited(final MouseEvent e) {
       hovered = Optional.empty();
+      mouseOver = false;
+      if (stamp.isPresent()) {
+        repaint(stampOnScreen());
+        pointer = Optional.empty();
+      }
       // the arrow keys are free again, eg for a list, and no place stands out
       nudged = null;
       if (hoveredPlace.isPresent()) {
@@ -2905,10 +3234,19 @@ final class MapCanvas extends JComponent {
     @Override
     public void mouseMoved(final MouseEvent e) {
       hovered = Optional.of(e.getPoint());
+      mouseOver = true;
       nudged = null;
+      if (editsOverlay && overlay.isPresent()) {
+        setCursor(
+            overlay.get().itemAt(onMap(e.getPoint())).isPresent()
+                ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                : Cursor.getDefaultCursor());
+      }
       if (onBorder.isPresent()) {
         hoverBorder(onMap(e.getPoint()));
       }
+      // only where the shape was and is: big maps repaint just that
+      followMouse(e.getPoint());
       if (settingPoints()) {
         // only the last segment moves: big maps repaint just its part
         final Rectangle changed = lastSegment();
@@ -2933,13 +3271,18 @@ final class MapCanvas extends JComponent {
     @Override
     public void mouseDragged(final MouseEvent e) {
       hovered = Optional.empty();
+      mouseOver = true;
+      followMouse(e.getPoint());
       if (strokeAt != null) {
         strokeAlong(strokeAt, e.getPoint());
         strokeAt = e.getPoint();
         strokeMoved |= strokeFrom.distance(e.getPoint()) > CLICK_SLOP;
-      } else if (!line.isEmpty() && !byPoints && SwingUtilities.isLeftMouseButton(e)) {
+      } else if (!line.isEmpty()
+          && (!byPoints || lassoing)
+          && SwingUtilities.isLeftMouseButton(e)) {
         final Point at = onMap(e.getPoint());
-        if (byCircle) {
+        strokeMoved |= lassoing && strokeFrom.distance(e.getPoint()) > CLICK_SLOP;
+        if (byCircle || byRect) {
           final Point from = line.getFirst();
           final Point corner = e.isShiftDown() ? squared(from, at) : at;
           line = new ArrayList<>(List.of(from, corner));
@@ -2955,6 +3298,13 @@ final class MapCanvas extends JComponent {
       } else if (lineDrag) {
         // Esc dropped the line being dragged: the map stays where it is
         return;
+      } else if (overlayDragged.isPresent() && dragFrom != null) {
+        final Point now = e.getLocationOnScreen();
+        overlayDraggedBy =
+            new Point(
+                (int) Math.round((now.x - dragFrom.x) / zoom),
+                (int) Math.round((now.y - dragFrom.y) / zoom));
+        repaint();
       } else if (dragged != null && dragFrom != null) {
         final Point now = e.getLocationOnScreen();
         draggedBy = new Point(now.x - dragFrom.x, now.y - dragFrom.y);

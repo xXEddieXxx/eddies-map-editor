@@ -380,6 +380,21 @@ class Theme {
     setNamedMapToolStyle(button, glyph);
   }
 
+  /**
+   * Shows a tool made with {@link #setNamedMapToolStyle} with the icon beside its name, eg the
+   * texture a brush paints, and alone short of room; without one as made, with the glyph.
+   */
+  static void setMapToolIcon(
+      final AbstractButton button, final Optional<Icon> icon, final Glyph glyph) {
+    button.putClientProperty(
+        MAP_TOOL_GLYPH_KEY, icon.orElseGet(() -> new MakerIcon(glyph, MAP_TOOL_ICON)));
+    button.putClientProperty(MAP_TOOL_KEEPS_GLYPH_KEY, icon.isPresent() ? Boolean.TRUE : null);
+    final boolean byName = mapToolName(button).filter(button.getText()::equals).isPresent();
+    button.setIcon(byName ? icon.orElse(null) : mapToolGlyph(button).orElseThrow());
+    fitMapTool(button);
+    button.revalidate();
+  }
+
   /** Whether the tool was made with {@link #setGlyphAndNameMapToolStyle}. */
   static boolean mapToolKeepsGlyph(final AbstractButton button) {
     return button.getClientProperty(MAP_TOOL_KEEPS_GLYPH_KEY) != null;

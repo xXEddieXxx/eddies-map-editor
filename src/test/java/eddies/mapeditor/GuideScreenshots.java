@@ -174,6 +174,9 @@ final class GuideScreenshots {
               "Before you upload", "✓ No backup files in the folder"),
           shot("publish-version", On.ISLANDS, "Publish", NOTHING,
               "Map details", "Map name", "Game version"),
+          shot("draw", On.ISLANDS, "Territories", List.of(GuideScreenshots::startDrawing),
+              "Paint:", "Tool:", "1   Paint land and sea", "Choose Land or Sea above the map",
+              "Coast", "2   Divide into territories"),
           shot("getting-started-game", On.ISLANDS, "Territories",
               List.of(GuideScreenshots::startTheIslands, show("Territories", "Territory 1")),
               "Units at the start", "Remove factory", "+ Add units"),
@@ -602,6 +605,16 @@ final class GuideScreenshots {
           read.setAccessible(true);
           read.invoke(wizard, IMAGES.resolve("first-map.png"));
         });
+  }
+
+  /** Drawing mode, as Draw a map opens it, on a map that has territories, eg a grid. */
+  private static void startDrawing() throws Exception {
+    onSwing(
+        () ->
+            Stream.of(Window.getWindows())
+                .filter(MapMakerWindow.class::isInstance)
+                .map(MapMakerWindow.class::cast)
+                .forEach(MapMakerWindow::startDrawing));
   }
 
   /** Getting started's game: Red's first land is its capital, with infantry and a factory. */

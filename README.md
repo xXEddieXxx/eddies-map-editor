@@ -18,8 +18,9 @@
   <a href="https://buymeacoffee.com/xeddie">☕ Buy me a coffee</a>
 </p>
 
-An editor for TripleA map makers: start a new map from a picture or open an existing map
-folder, then shape its territories, nations, units and rules with forms and clicks on the map.
+An editor for TripleA map makers: start a new map from a picture, draw one on a blank sheet or
+a grid of territories, or open an existing map folder, then shape its territories, nations,
+units and rules with forms and clicks on the map.
 It runs with your installed TripleA, and the maps it saves still load and play there.
 
 ![Home: the next step to a playable map, the map in its owners' colours and a tile per tool](docs/screenshot-overview.png)
@@ -49,8 +50,8 @@ It runs with your installed TripleA, and the maps it saves still load and play t
 3. **Linux and Macs with Intel:** download `eddies-map-editor-<version>.zip` from the
    [latest release](https://github.com/xXEddieXxx/eddies-map-editor/releases/latest), install
    [Java 25](https://adoptium.net/) and TripleA, and start `bin/eddies-map-editor`.
-4. On the start page, open a map folder (or a recent map), or make a new one. Maps are kept in
-   TripleA's maps folder, where TripleA finds them.
+4. On the start page, open a map folder (or a recent map), make a new one, or draw one. Maps
+   are kept in TripleA's maps folder, where TripleA finds them.
 5. **Play (F7)** tries the map in your installed TripleA, the version your players use;
    *File → Play with…* picks another.
 
@@ -69,6 +70,12 @@ editor's Backups folder.
 
 **Territories & map**
 - Find territories and sea zones in a picture; draw and erase borders, split and merge territories.
+- Draw a new map: paint land and sea with a brush, the coasts come with it, part the land with
+  shapes (hexagons, squares, …) clicked as borders or into cells around points, the sea into
+  sea zones at a click, then Done makes the territories (later changes in Territories).
+  Paint terrain (forest, mountains, …) across borders, and place names, pictures and stamps
+  (cities, ports, mountains, a compass rose, …), into the relief; copy them from another map.
+  Set the coast's waves and strength there too.
 - Set owners, PUs, capitals and starting units, one territory at a time or with a paint brush.
 - Neighbours, canals and terrain effects, with a check that finds missing connections.
 - Place units, names, flags and markers by dragging them, or right-click a territory to add or

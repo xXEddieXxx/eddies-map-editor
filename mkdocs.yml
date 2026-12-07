@@ -72,6 +72,7 @@ nav:
   - Basics:
       - Menus: menus.md
       - New map: new-map.md
+      - Draw a new map: draw.md
       - Home: home.md
   - Map:
       - Territories: territories.md

@@ -374,6 +374,25 @@ final class MapProjectTest {
         .isEqualTo(2);
   }
 
+  @DisplayName("Undo counts a picture's bytes per pixel: terrain 1, a BGR picture 3, ARGB 4")
+  @Test
+  void undoCountsBytesPerPixel() {
+    // given: 10x10 of a byte per pixel (100 bytes), of 3 (300) and of 4 (400)
+    final BufferedImage terrain = MapFiles.newTerrain(10, 10);
+    final BufferedImage bgr = new BufferedImage(10, 10, BufferedImage.TYPE_3BYTE_BGR);
+    final BufferedImage argb = new BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB);
+    final List<List<BufferedImage>> steps =
+        List.of(List.of(terrain), List.of(bgr), List.of(argb));
+
+    // when
+    final int kept = MapProject.keptSteps(steps, List.of(), 400);
+
+    // then
+    assertThat(kept)
+        .as("100 and 300 bytes fit 400, at 4 bytes each only one would; with the ARGB one not")
+        .isEqualTo(2);
+  }
+
   @DisplayName("A unit type kept in its own colors is not tinted; tinted again, the entry goes")
   @Test
   void unitTypeKeepsItsColors() throws Exception {
@@ -1700,6 +1719,84 @@ final class MapProjectTest {
         .asString()
         .contains("Red");
     assertThat(project.game()).as("nothing changed").isSameAs(game);
+  }
+
+  @DisplayName("An islet left in its sea zone becomes one more outline of land, as one step")
+  @Test
+  void addsIsland() throws Exception {
+    // given: an islet drawn into the sea after the territories were made
+    final MapProject project = givenSavedMapWithRed();
+    final BufferedImage picture = givenPictureWithIslet();
+    final Game game = project.game();
+    final MapFiles files = project.getFiles();
+
+    // when
+    final Optional<Polygon> island = files.islandAt(picture, new Point(300, 260), "Sea Zone 1");
+    project.addIsland(TOP_LEFT, "Sea Zone 1", island.orElseThrow());
+
+    // then
+    assertThat(project.getFiles().polygons().get(TOP_LEFT))
+        .as("its own outline, then one around the islet")
+        .hasSize(2)
+        .first()
+        .isEqualTo(files.polygons().get(TOP_LEFT).getFirst());
+    assertThat(project.getFiles().polygons().get(TOP_LEFT).getLast().getBounds())
+        .as("around the islet")
+        .matches(b -> b.contains(new Rectangle(292, 252, 16, 16)) && b.width < 30);
+    assertThat(MapXml.neighbors(project.game(), TOP_LEFT))
+        .as("connected to the sea zone the islet lies in")
+        .contains("Sea Zone 1");
+    project.undo();
+    assertThat(project.game()).as("one undo brings the game back").isSameAs(game);
+    assertThat(project.getFiles()).as("and the files").isSameAs(files);
+  }
+
+  @DisplayName("Open sea and a territory's own outline are no island")
+  @Test
+  void findsNoIslandInOpenSea() throws Exception {
+    // given
+    final MapFiles files = givenSavedMapWithRed().getFiles();
+    final BufferedImage picture = givenPictureWithIslet();
+
+    // when
+    final Optional<Polygon> sea = files.islandAt(picture, new Point(100, 260), "Sea Zone 1");
+    final Optional<Polygon> land = files.islandAt(picture, new Point(100, 50), "Sea Zone 1");
+
+    // then
+    assertThat(sea).as("open sea").isEmpty();
+    assertThat(land).as("land that is a territory already").isEmpty();
+  }
+
+  @DisplayName("Land in the sea that reaches beyond the sea zone, eg through the coast, is refused")
+  @Test
+  void refusesLandReachingBeyondTheSea() throws Exception {
+    // given: a ring of land from the sea across the coast line into the bottom right land
+    final MapFiles files = givenSavedMapWithRed().getFiles();
+    final BufferedImage picture = MapPictureTest.givenPicture();
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(Color.BLACK);
+    g.fillRect(290, 190, 40, 70);
+    g.setColor(new Color(240, 230, 150));
+    g.fillRect(292, 192, 36, 66);
+    g.dispose();
+
+    // when
+    final Optional<Polygon> island = files.islandAt(picture, new Point(310, 245), "Sea Zone 1");
+
+    // then
+    assertThat(island).as("not inside the sea zone").isEmpty();
+  }
+
+  /** MapPictureTest.givenPicture with an islet in a black ring in the sea, 300, 260. */
+  static BufferedImage givenPictureWithIslet() {
+    final BufferedImage picture = MapPictureTest.givenPicture();
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(Color.BLACK);
+    g.fillRect(290, 250, 20, 20);
+    g.setColor(new Color(240, 230, 150));
+    g.fillRect(292, 252, 16, 16);
+    g.dispose();
+    return picture;
   }
 
   @DisplayName("Many territories are removed as one step; one still named stays and is told")

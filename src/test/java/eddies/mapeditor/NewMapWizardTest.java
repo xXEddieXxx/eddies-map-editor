@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
+import java.awt.Point;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -193,5 +194,120 @@ final class NewMapWizardTest {
     assertThat(MapXml.territories(made.game()))
         .as("the territories of what was found and shown")
         .containsExactly(found.territories().getFirst().name());
+  }
+
+  /** Draw a map's wizard, named, on its start step. */
+  private NewMapWizard givenDrawWizard() {
+    final NewMapWizard wizard = NewMapWizard.toDraw(maps, made -> {});
+    wizard.name.setText("Sketch");
+    wizard.next.doClick();
+    return wizard;
+  }
+
+  @DisplayName("Draw a map's blank sheet makes a map of the size typed, all sea, no territories")
+  @Test
+  void blankSheet() throws Exception {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.sheetWidth.setText("800");
+    wizard.sheetHeight.setText("500");
+
+    // when
+    final MapProject made = wizard.making().call().project();
+
+    // then
+    assertThat(wizard.skip.isVisible())
+        .as("the blank sheet is the way without a picture")
+        .isFalse();
+    assertThat(made.getFiles().picture().map(p -> p.getWidth() + "x" + p.getHeight()))
+        .as("a picture of that size, held to draw into")
+        .contains("800x500");
+    assertThat(new Color(made.getFiles().picture().orElseThrow().getRGB(400, 250)))
+        .as("all sea")
+        .isEqualTo(MapCanvas.SEA);
+    assertThat(MapXml.territories(made.game())).as("no territories yet").isEmpty();
+    assertThat(wizard.next.getText())
+        .as("the start is the last step: nations come later, in Nations")
+        .isEqualTo("Create map");
+    assertThat(MapXml.nations(made.game())).as("no nations yet").isEmpty();
+  }
+
+  @DisplayName("A sheet's size is checked as typed: out of range says why and stops Next")
+  @Test
+  void checksSheetSize() {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+    final boolean nextWithDefault = wizard.next.isEnabled();
+
+    // when
+    wizard.sheetWidth.setText("50");
+
+    // then
+    assertThat(nextWithDefault).as("the size it starts with is fine").isTrue();
+    assertThat(wizard.next.isEnabled()).as("no Next with a sheet too narrow").isFalse();
+    assertThat(wizard.widthError.getText()).as("says the range").contains("200 to 7000");
+  }
+
+  @DisplayName("Draw a map's grid makes the grid's territories, named A1, with their neighbours")
+  @Test
+  void gridOfTerritories() throws Exception {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.sheetWidth.setText("400");
+    wizard.sheetHeight.setText("200");
+    wizard.grid.doClick();
+    wizard.gridChoice.setCellWidth(100);
+
+    // when
+    final MapProject made = wizard.making().call().project();
+
+    // then
+    assertThat(MapXml.territories(made.game()))
+        .as("4 columns of 2 rows")
+        .containsExactly("A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4");
+    assertThat(MapXml.territories(made.game()))
+        .as("all land")
+        .noneMatch(territory -> MapXml.isWater(made.game(), territory));
+    assertThat(MapXml.connections(made.game())).as("4 neighbours inside").hasSize(10);
+    assertThat(new Color(made.getFiles().picture().orElseThrow().getRGB(100, 50)))
+        .as("the borders drawn into the picture")
+        .isEqualTo(Color.BLACK);
+    assertThat(MapChecks.all(made.game(), made.getFiles()))
+        .as("a grid without nations yet is no problem: nations are the guide's step")
+        .isEmpty();
+  }
+
+  @DisplayName("On a blank sheet a closed line makes two territories, both ticked to take")
+  @Test
+  void blankSheetTakesDrawnBorders() throws Exception {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.sheetWidth.setText("600");
+    wizard.sheetHeight.setText("400");
+    final MapProject made = wizard.making().call().project();
+
+    // when
+    made.drawBorder(
+        new MapProject.BorderLine(
+            List.of(
+                new Point(200, 100),
+                new Point(400, 100),
+                new Point(400, 300),
+                new Point(200, 300),
+                new Point(200, 100)),
+            3,
+            Color.BLACK));
+    final MapFiles drawn = made.getFiles();
+    final MapFiles.Redrawn redrawn =
+        drawn.withBordersFrom(drawn.picture().orElseThrow(), made.drawnRegion().orElseThrow());
+
+    final MapProject.RedrawChoices taken =
+        RedrawDialog.content(made, drawn, redrawn).choices().get();
+
+    // then
+    assertThat(redrawn.added()).as("the area inside the line and the sea around it").hasSize(2);
+    assertThat(taken.added())
+        .as("on a map without territories yet every new area starts taken")
+        .hasSize(2);
   }
 }

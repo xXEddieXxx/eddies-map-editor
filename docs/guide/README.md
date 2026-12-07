@@ -37,6 +37,11 @@ guide: a page for every tool, with pictures.
 
     The wizard that starts a map from a picture in three steps.
 
+- [**Draw a new map**](draw.md)
+
+    Paint land and sea, terrain and labels on a blank sheet, a grid or a picture, then make the
+    territories.
+
 - [**Home**](home.md)
 
     What to do next, the problems, the overview and a tile per tool.

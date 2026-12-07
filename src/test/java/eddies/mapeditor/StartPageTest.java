@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import javax.swing.JButton;
+import javax.swing.JPanel;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -31,13 +32,42 @@ final class StartPageTest {
   @Test
   void offersAbout() {
     // given
-    final StartPage page = new StartPage(() -> {}, () -> {}, game -> {}, List.of());
+    final StartPage page = new StartPage(() -> {}, () -> {}, () -> {}, game -> {}, List.of());
 
     // when
     final List<String> buttons = buttonTexts(page);
 
     // then
     assertThat(buttons).as("the way to About before a map is open").contains("About ›");
+  }
+
+  @DisplayName("The start page has three cards side by side: Open, New and Draw a map")
+  @Test
+  void threeCards() {
+    // given
+    final StartPage page = new StartPage(() -> {}, () -> {}, () -> {}, game -> {}, List.of());
+
+    // when
+    final List<Component> cards = cards(page);
+
+    // then
+    assertThat(cards.stream().map(card -> card.getAccessibleContext().getAccessibleName()))
+        .as("the three ways to start")
+        .containsExactly("Open a map…", "New map…", "Draw a map…");
+  }
+
+  /** The panels that act as buttons, named for screen readers. */
+  private static List<Component> cards(final Container container) {
+    final List<Component> cards = new ArrayList<>();
+    for (final Component child : container.getComponents()) {
+      if (child instanceof JPanel panel
+          && panel.getAccessibleContext().getAccessibleName() != null) {
+        cards.add(panel);
+      } else if (child instanceof Container inner) {
+        cards.addAll(cards(inner));
+      }
+    }
+    return cards;
   }
 
   private static List<String> buttonTexts(final Container container) {
@@ -54,7 +84,7 @@ final class StartPageTest {
 
   /** The page's one column, laid out in a 1440 x 900 window. */
   private static Component givenColumnLaidOut(final List<Path> recentGames) {
-    final StartPage page = new StartPage(() -> {}, () -> {}, game -> {}, recentGames);
+    final StartPage page = new StartPage(() -> {}, () -> {}, () -> {}, game -> {}, recentGames);
     page.setSize(1424, 861);
     page.doLayout();
     return page.getComponent(0);

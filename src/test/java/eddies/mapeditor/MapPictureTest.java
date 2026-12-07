@@ -538,6 +538,103 @@ final class MapPictureTest {
     assertThat(MapPicture.detect(erased).territories()).as("one area through the gap").hasSize(1);
   }
 
+  @DisplayName("A one-pixel gap in a line parts two areas the map knows apart, as 1911's"
+      + " Alsace and Champagne; without known points the area stays one")
+  @Test
+  void closesGapBetweenKnownAreas() {
+    // given: a line with a one-pixel step that leaves a row open, as at 1911's (1868,934)
+    final BufferedImage image = givenTwoChambersWithGap();
+    final List<Point> known = List.of(new Point(50, 60), new Point(150, 60));
+
+    // when
+    final DetectedMap plain = MapPicture.detect(image);
+    final DetectedMap knowing = MapPicture.detect(image, known);
+    final DetectedMap boxed = MapPicture.detect(image, new Rectangle(0, 0, 200, 120), known);
+
+    // then
+    assertThat(plain.territories()).as("nothing tells the gap is no neck").hasSize(1);
+    assertThat(knowing.territories())
+        .as("each known point in an area of its own")
+        .hasSize(2)
+        .allMatch(
+            t -> known.stream().filter(p -> t.outlines().getFirst().contains(p)).count() == 1);
+    assertThat(knowing.connections()).as("the two are neighbours").hasSize(1);
+    assertThat(boxed.territories()).as("also within a box, eg after drawing borders").hasSize(2);
+  }
+
+  @DisplayName("A gap erased on purpose, wider than one pixel, stays open between known areas")
+  @Test
+  void erasedGapStaysOpen() {
+    // given: a 1 px line with 3 px erased, as the eraser's narrowest band leaves it
+    final BufferedImage image = givenTwoChambersWithGap();
+    final Graphics2D g = image.createGraphics();
+    g.setColor(Color.WHITE);
+    g.fillRect(99, 0, 3, 120);
+    g.setColor(Color.BLACK);
+    g.fillRect(0, 0, 200, 2);
+    g.fillRect(0, 118, 200, 2);
+    g.fillRect(100, 0, 1, 58);
+    g.fillRect(100, 61, 1, 59);
+    g.dispose();
+
+    // when
+    final DetectedMap found =
+        MapPicture.detect(image, List.of(new Point(50, 60), new Point(150, 60)));
+
+    // then
+    assertThat(found.territories()).as("one area through the erased gap").hasSize(1);
+  }
+
+  @DisplayName("An island whose coast line was partly erased stays apart from its sea zone where"
+      + " the map knows both; a river or a lake on land is no sea zone")
+  @Test
+  void erasedCoastKeepsIslandApart() {
+    // given: a sea with an island, its east coast line erased as the eraser does, into white
+    final BufferedImage image = new BufferedImage(200, 120, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = image.createGraphics();
+    g.setColor(new Color(110, 160, 220));
+    g.fillRect(0, 0, 200, 120);
+    g.setColor(Color.BLACK);
+    g.drawRect(0, 0, 199, 119);
+    g.drawRect(40, 30, 60, 60);
+    g.setColor(Color.WHITE);
+    g.fillRect(41, 31, 60, 59);
+    // and a river across the island, and a lake without a line in it
+    g.setColor(new Color(110, 160, 220));
+    g.fillRect(41, 60, 60, 2);
+    g.fillRect(75, 35, 10, 10);
+    g.dispose();
+    final Point island = new Point(60, 45);
+    final Point sea = new Point(160, 60);
+
+    // when
+    final DetectedMap found = MapPicture.detect(image, List.of(island, sea));
+
+    // then
+    assertThat(found.territories())
+        .as("the island, whole across its river and round its lake, and the sea")
+        .hasSize(2)
+        .anyMatch(t -> !t.water() && t.outlines().getFirst().contains(new Point(60, 75)))
+        .anyMatch(t -> t.water() && t.outlines().getFirst().contains(sea));
+  }
+
+  private static BufferedImage givenTwoChambersWithGap() {
+    final BufferedImage image = new BufferedImage(200, 120, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = image.createGraphics();
+    g.setColor(Color.WHITE);
+    g.fillRect(0, 0, 200, 120);
+    g.setColor(Color.BLACK);
+    g.fillRect(0, 0, 200, 2);
+    g.fillRect(0, 118, 200, 2);
+    g.fillRect(0, 0, 2, 120);
+    g.fillRect(198, 0, 2, 120);
+    // the line steps one pixel left, and its row 60 is left white
+    g.fillRect(100, 0, 2, 60);
+    g.fillRect(99, 61, 2, 59);
+    g.dispose();
+    return image;
+  }
+
   @DisplayName("An eraser stroke over no line changes nothing")
   @Test
   void eraserOffTheLinesErasesNothing() {
@@ -550,5 +647,97 @@ final class MapPictureTest {
 
     // then
     assertThat(erased).as("no line under the stroke").isEmpty();
+  }
+
+  @DisplayName("A line between land and sea is the land's: its coast")
+  @Test
+  void coastLineIsLand() {
+    // given land left of x 100, sea right of it, a 3 px line between
+    final BufferedImage picture = givenCoast();
+
+    // when
+    final BufferedImage land = MapPicture.landOf(picture);
+
+    // then
+    assertThat(land.getRaster().getSample(50, 20, 0)).as("land").isEqualTo(1);
+    assertThat(land.getRaster().getSample(101, 20, 0)).as("the line's outer pixel").isEqualTo(1);
+    assertThat(land.getRaster().getSample(110, 20, 0)).as("the sea").isZero();
+  }
+
+  /** Land 0..99, a 3 px black line 99..101, sea from 102, 200 x 40. */
+  private static BufferedImage givenCoast() {
+    final BufferedImage picture = new BufferedImage(200, 40, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(MapCanvas.LAND);
+    g.fillRect(0, 0, 100, 40);
+    g.setColor(MapCanvas.SEA);
+    g.fillRect(100, 0, 100, 40);
+    g.setColor(Color.BLACK);
+    g.fillRect(99, 0, 3, 40);
+    g.dispose();
+    return picture;
+  }
+
+  @DisplayName("Sea painted over an island with a 3 px coast leaves no dark pixel")
+  @Test
+  void seaOverIslandLeavesNoCoast() {
+    // given an island with a 3 px coast line in the sea
+    final BufferedImage picture = new BufferedImage(120, 120, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(MapCanvas.SEA);
+    g.fillRect(0, 0, 120, 120);
+    g.setColor(MapCanvas.LAND);
+    g.fillOval(30, 30, 60, 60);
+    g.setColor(Color.BLACK);
+    g.setStroke(new BasicStroke(3));
+    g.drawOval(30, 30, 60, 60);
+    g.dispose();
+    final BufferedImage before = MapPicture.landOf(picture);
+
+    // when all of it is painted sea
+    final Rectangle all = new Rectangle(0, 0, 120, 120);
+    final BufferedImage after = MapPicture.withPainted(before, all, MapPicture.Surface.SEA);
+    MapPicture.paintSurface(
+        picture, new Point(), before, after, all, new MapPicture.LineStyle(2, Color.BLACK));
+
+    // then
+    final long dark =
+        java.util.stream.IntStream.range(0, 120 * 120)
+            .filter(p -> MapPicture.isBorder(picture.getRGB(p % 120, p / 120)))
+            .count();
+    assertThat(dark).as("no ring of the old coast in the sea").isZero();
+  }
+
+  @DisplayName("Land painted past a coast takes its line, not a border's end nor a line inland")
+  @Test
+  void paintedPastCoastKeepsOtherLines() {
+    // given land above a 3 px coast (rows 50 to 52), sea below; a border down to the coast at
+    // x 99 to 101; a line along the coast inland, rows 47 and 48, land between it and the coast
+    final BufferedImage picture = new BufferedImage(200, 100, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(MapCanvas.LAND);
+    g.fillRect(0, 0, 200, 50);
+    g.setColor(MapCanvas.SEA);
+    g.fillRect(0, 53, 200, 47);
+    g.setColor(Color.BLACK);
+    g.fillRect(0, 50, 200, 3);
+    g.fillRect(99, 0, 3, 53);
+    g.fillRect(140, 47, 50, 2);
+    g.dispose();
+    final BufferedImage before = MapPicture.landOf(picture);
+
+    // when land is painted below the coast
+    final Rectangle brush = new Rectangle(0, 53, 200, 30);
+    final BufferedImage after = MapPicture.withPainted(before, brush, MapPicture.Surface.LAND);
+    MapPicture.paintSurface(
+        picture, new Point(), before, after, brush, new MapPicture.LineStyle(2, Color.BLACK));
+
+    // then
+    assertThat(picture.getRGB(50, 51)).as("the old coast is land now").isEqualTo(
+        MapCanvas.LAND.getRGB());
+    assertThat(picture.getRGB(100, 48)).as("the border keeps its end").isEqualTo(
+        Color.BLACK.getRGB());
+    assertThat(picture.getRGB(160, 48)).as("the line along the coast stays").isEqualTo(
+        Color.BLACK.getRGB());
   }
 }

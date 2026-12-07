@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
@@ -56,6 +57,79 @@ final class TerritoriesEditorTest {
     final BufferedImage picture = MapPictureTest.givenPicture();
     project.loadPicture(picture, MapPicture.detect(picture));
     return project;
+  }
+
+  /** Draw a map's blank sheet, made and saved: a picture, no territories. */
+  private MapProject givenBlankSheet() throws Exception {
+    final NewMapWizard wizard = NewMapWizard.toDraw(folder, made -> {});
+    wizard.name.setText("Sketch");
+    return wizard.making().call().project();
+  }
+
+  @DisplayName("Draw a map's blank sheet opens drawing: the map and the edit badge, no empty state")
+  @Test
+  void drawsOnBlankSheet() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.drawBorders();
+          seen.add(all(map).anyMatch(c -> c instanceof JLabel l && BADGE.equals(l.getText())));
+          seen.add(
+              all(map)
+                  .anyMatch(c -> c instanceof JLabel l && "Picture loaded".equals(l.getText())));
+        });
+
+    // then
+    assertThat(seen)
+        .as("the Draw borders badge over the map, not Picture loaded")
+        .containsExactly(true, false);
+  }
+
+  @DisplayName("A blank sheet closed before drawing shows again as the map, with Draw borders")
+  @Test
+  void reopenedBlankSheetIsTheMap() throws Exception {
+    // given
+    final MapProject reopened = MapProject.open(givenBlankSheet().getXmlFile().orElseThrow());
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(reopened);
+          new TerritoriesEditor(reopened, map).showing();
+          seen.add(
+              all(map)
+                  .anyMatch(
+                      c -> c instanceof JLabel l && "No map picture yet".equals(l.getText())));
+          final AbstractButton draw =
+              find(map, AbstractButton.class, b -> "Draw borders".equals(b.getText()));
+          seen.add(shownIn(map, draw));
+        });
+
+    // then
+    assertThat(reopened.getFiles().picture()).as("only tiles, as opened").isEmpty();
+    assertThat(reopened.getFiles().size())
+        .as("its map.properties read, though it has no polygons.txt")
+        .isEqualTo(new Dimension(1600, 1000));
+    assertThat(seen)
+        .as("no empty state, the Draw borders button there")
+        .containsExactly(false, true);
+  }
+
+  /** Whether the component and every panel up to the map is visible. */
+  private static boolean shownIn(final MapView map, final Component component) {
+    for (Component c = component; c != null && c != map; c = c.getParent()) {
+      if (!c.isVisible()) {
+        return false;
+      }
+    }
+    return SwingUtilities.isDescendingFrom(component, map);
   }
 
   private static MapView givenMap(final MapProject project) {
@@ -1275,34 +1349,42 @@ final class TerritoriesEditorTest {
   void mergeModeMergesClicked() throws Exception {
     // given
     final MapProject project = givenPictureMap();
+    final JRootPane window = new JRootPane();
     final List<Object> seen = new ArrayList<>();
+    final List<MapView> maps = new ArrayList<>();
 
-    // when
+    // when: land clicked, then open sea
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenMap(project);
+          maps.add(map);
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          window.getContentPane().add(editor.page());
           editor.show("Territory 1");
           find(editor.page(), AbstractButton.class, b -> "Merge into this…".equals(b.getText()))
               .doClick();
           seen.add(map.bannerText());
           editor.clickOnMap("Territory 2");
-          editor.clickOnMap("Sea Zone 1");
+          editor.clickOnMap("Sea Zone 1", new Point(100, 260));
           seen.add(map.bannerText().isPresent());
           seen.add(
               all(editor.page())
                   .anyMatch(c -> c instanceof JTextField f && "Territory 1".equals(f.getText())));
         });
+    awaitSearch(maps.getFirst());
 
     // then
     assertThat(seen)
         .as("the banner; still merging after the clicks; the keeper still shown")
         .containsExactly(
             Optional.of(
-                "Merging into Territory 1: click each territory that belongs to it."
-                    + " Esc or Done ends."),
+                "Merging into Territory 1: click each territory that belongs to it,"
+                    + " or an island in the sea. Esc or Done ends."),
             true,
             true);
+    assertThat(toastIn(window))
+        .as("open sea is refused")
+        .startsWith("! Not merged: Territory 1 is land and Sea Zone 1 is a sea zone");
     assertThat(MapXml.territories(project.game()))
         .as("the land clicked is part of it now; the sea zone, refused, stays")
         .doesNotContain("Territory 2")
@@ -1310,6 +1392,67 @@ final class TerritoriesEditorTest {
     assertThat(project.getFiles().polygons().get("Territory 1")).as("two outlines").hasSize(2);
     project.undo();
     assertThat(MapXml.territories(project.game())).as("one step per click").contains("Territory 2");
+  }
+
+  @DisplayName("Merge into this: a click on an islet in the sea adds it to the land, one step")
+  @Test
+  void mergeModeAddsIsland() throws Exception {
+    // given: an islet in the sea that is no territory of its own
+    final MapProject project = MapProject.newEmpty();
+    project.loadPicture(
+        MapProjectTest.givenPictureWithIslet(), MapPicture.detect(MapPictureTest.givenPicture()));
+    final JRootPane window = new JRootPane();
+    final List<MapView> maps = new ArrayList<>();
+    final Game game = project.game();
+    final MapFiles files = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          maps.add(map);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          window.getContentPane().add(editor.page());
+          editor.show("Territory 1");
+          find(editor.page(), AbstractButton.class, b -> "Merge into this…".equals(b.getText()))
+              .doClick();
+          editor.clickOnMap("Sea Zone 1", new Point(300, 260));
+        });
+    awaitSearch(maps.getFirst());
+
+    // then
+    assertThat(toastIn(window)).as("told, with Undo").startsWith("✓ Added an island to Territory 1");
+    assertThat(project.getFiles().polygons().get("Territory 1"))
+        .as("its own outline and the islet's")
+        .hasSize(2);
+    assertThat(MapXml.neighbors(project.game(), "Territory 1"))
+        .as("connected to the sea zone")
+        .contains("Sea Zone 1");
+    project.undo();
+    assertThat(project.game()).as("one undo takes the connection back").isSameAs(game);
+    assertThat(project.getFiles().polygons())
+        .as("and the outline")
+        .isEqualTo(files.polygons());
+  }
+
+  /** Waits until the map's progress bar, eg of the island search, has ended. */
+  private static void awaitSearch(final MapView map) throws Exception {
+    for (int tries = 0; tries < 200 && !map.progressText().isEmpty(); tries++) {
+      Thread.sleep(20);
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static String toastIn(final JRootPane window) throws Exception {
+    final List<String> told = new ArrayList<>();
+    SwingUtilities.invokeAndWait(
+        () ->
+            told.add(
+                Toast.shown(window.getLayeredPane())
+                    .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+                    .orElse("")));
+    return told.getFirst();
   }
 
   @DisplayName("Remove territories lists the smallest first, each with its area")

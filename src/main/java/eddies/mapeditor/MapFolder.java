@@ -462,6 +462,18 @@ class MapFolder {
     removeStale(tiles, written);
   }
 
+  /** A layer of the Draw tool as a PNG, eg the land black and white, its folder made. */
+  static void writeDrawLayer(final Path file, final BufferedImage layer) throws IOException {
+    made(file.getParent());
+    replace(file, to -> ImageIO.write(layer, "png", to.toFile()));
+  }
+
+  /** A text file of the Draw tool, eg its labels, its folder made. */
+  static void writeDrawText(final Path file, final String text) throws IOException {
+    made(file.getParent());
+    replaceText(file, text);
+  }
+
   /** Removes the tiles there that the save did not write, eg of a bigger picture before. */
   private static void removeStale(final Path tiles, final Set<Path> written) throws IOException {
     final List<Path> before;
@@ -1619,6 +1631,25 @@ class MapFolder {
     }
   }
 
+  /**
+   * A file in the Draw tool's draw/ folder beside the map's files ({@link MapFiles#LAND_FILE}),
+   * also in a folder of it, eg its pictures.
+   */
+  private static boolean isDrawLayer(final Path folder, final Path file) {
+    for (Path parent = file.getParent();
+        parent != null && parent.startsWith(folder) && !parent.equals(folder);
+        parent = parent.getParent()) {
+      final Path map = parent.getParent();
+      if (parent.getFileName() != null
+          && parent.getFileName().toString().equals("draw")
+          && map != null
+          && (map.equals(folder) || Files.isRegularFile(map.resolve("map.properties")))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Packs the folder into a zip, as the map server takes a map; returns the number of files. */
   static int zip(final Path folder, final Path zipFile) throws IOException {
     final List<Path> files;
@@ -1627,6 +1658,8 @@ class MapFolder {
           walk.filter(Files::isRegularFile)
               // a file's first version, and what a save that failed left
               .filter(f -> !isLeftover(f))
+              // the Draw tool's layers, kept to paint on, which the game does not read
+              .filter(f -> !isDrawLayer(folder, f))
               .filter(f -> !f.toAbsolutePath().equals(zipFile.toAbsolutePath()))
               // a clone's .git, .github, .gitignore: no part of the map
               .filter(

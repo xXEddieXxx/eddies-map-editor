@@ -16,10 +16,13 @@ import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
+import java.awt.image.AffineTransformOp;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
+import java.awt.image.IndexColorModel;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
@@ -87,6 +90,12 @@ import eddies.mapeditor.MapPicture.DetectedTerritory;
  * @param relief a relief picture loaded since the last save, cut into reliefTiles on the next
  * @param places where the game draws units, names, values and markers, read from the folder when
  *     the map opened and changed since; {@link Places}
+ * @param land the Draw tool's land and sea, a bit per pixel (land set), saved as {@value
+ *     #LAND_FILE}, which the game does not read; empty until read or first painted
+ * @param terrain the Draw tool's terrain, a byte per pixel: 0 none, else the number of its texture
+ *     in {@link #terrainNames}; saved as {@value #TERRAIN_FILE}; empty until read or first painted
+ * @param labels the Draw tool's labels and pictures, saved as {@value Labels#FILE}; empty without
+ *     that file, or for one that does not read, until the first is added
  */
 @Slf4j
 record MapFiles(
@@ -99,7 +108,10 @@ record MapFiles(
     Map<NationUnit, BufferedImage> nationUnitPictures,
     Optional<BufferedImage> relief,
     Places places,
-    Optional<Path> tiles) {
+    Optional<Path> tiles,
+    Optional<BufferedImage> land,
+    Optional<BufferedImage> terrain,
+    Optional<List<Labels.Item>> labels) {
 
   /**
    * The map's files with their tiles in the map's folder; {@code tiles} is a folder holding
@@ -126,6 +138,9 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
         Optional.empty());
   }
 
@@ -164,6 +179,11 @@ record MapFiles(
           "units.transform.brightness.",
           "units.transform.flip.");
   static final String POLYGONS = "polygons.txt";
+  // the Draw tool's land and sea, in a folder of the editor's own that the game does not read
+  static final String LAND_FILE = "draw/land.png";
+  static final String TERRAIN_FILE = "draw/terrain.png";
+  // the texture of each number in the terrain, eg draw.terrain.1=Forest; the game does not read it
+  static final String TERRAIN_NAME = "draw.terrain.";
   static final String CENTERS = "centers.txt";
   static final String PLACEMENTS = "place.txt";
   static final String DECORATIONS = "decorations.txt";
@@ -185,6 +205,8 @@ record MapFiles(
   private static final int MOST_OFF_GRID = 4000;
   // pixels around the territories redrawn where borders were drawn, for the lines around them
   private static final int REDRAW_MARGIN = 10;
+  // the part of the picture first searched for an island clicked, grown while it is cut
+  private static final int ISLAND_BOX = 256;
   // found effects side by side, about as wide as the game's effect pictures
   private static final int EFFECT_SPACING = 32;
   private static final String MAP_PROPERTIES = "map.properties";
@@ -208,8 +230,15 @@ record MapFiles(
 
   /** The files of the map that the game XML belongs to, found in the folders above it. */
   static MapFiles of(final Path gameXml) {
+    // a map without territories yet, eg Draw a map's blank sheet, has no polygons.txt
     final Optional<Path> folder =
-        FileUtils.findFileInParentFolders(gameXml, POLYGONS).map(Path::getParent);
+        FileUtils.findFileInParentFolders(gameXml, POLYGONS)
+            .or(
+                () ->
+                    Optional.ofNullable(gameXml.toAbsolutePath().getParent())
+                        .map(games -> MapFolder.rootOf(games).resolve(MAP_PROPERTIES))
+                        .filter(Files::isRegularFile))
+            .map(Path::getParent);
     return folder.map(MapFiles::read).orElseGet(MapFiles::none);
   }
 
@@ -225,26 +254,125 @@ record MapFiles(
         Map.of(),
         Optional.empty(),
         Places.none(),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
         Optional.empty());
   }
 
   private static MapFiles read(final Path folder) {
     try {
       final Path centers = folder.resolve(CENTERS);
+      final Properties properties = readProperties(folder.resolve(MAP_PROPERTIES));
       return new MapFiles(
           Optional.of(folder),
-          PointFileReaderWriter.readOneToManyPolygons(folder.resolve(POLYGONS)),
+          Files.exists(folder.resolve(POLYGONS))
+              ? PointFileReaderWriter.readOneToManyPolygons(folder.resolve(POLYGONS))
+              : Map.of(),
           Files.exists(centers) ? PointFileReaderWriter.readOneToOne(centers) : Map.of(),
-          readProperties(folder.resolve(MAP_PROPERTIES)),
+          properties,
           Optional.empty(),
           Map.of(),
           Map.of(),
           Optional.empty(),
           Places.read(folder),
-          Optional.empty());
+          Optional.empty(),
+          readLand(folder),
+          readTerrain(folder, properties),
+          Labels.read(folder));
     } catch (final IOException e) {
       log.warn("Could not read the outlines of the map in {}", folder, e);
       return none();
+    }
+  }
+
+  /** The Draw tool's land as saved; empty without the file, or for one that does not read. */
+  private static Optional<BufferedImage> readLand(final Path folder) {
+    final Path file = folder.resolve(LAND_FILE);
+    if (!Files.isRegularFile(file)) {
+      return Optional.empty();
+    }
+    try {
+      // a land that does not read is made from the picture again at the first stroke
+      return Optional.ofNullable(ImageIO.read(file.toFile())).map(MapFiles::asLand);
+    } catch (final IOException e) {
+      log.warn("Could not read {}", file, e);
+      return Optional.empty();
+    }
+  }
+
+  /** A bit per pixel, land set, as the Draw tool holds it, eg from a land.png saved elsewhere. */
+  private static BufferedImage asLand(final BufferedImage read) {
+    if (read.getType() == BufferedImage.TYPE_BYTE_BINARY) {
+      return read;
+    }
+    final BufferedImage land =
+        new BufferedImage(read.getWidth(), read.getHeight(), BufferedImage.TYPE_BYTE_BINARY);
+    final Graphics2D g = land.createGraphics();
+    g.drawImage(read, 0, 0, null);
+    g.dispose();
+    return land;
+  }
+
+  /** The Draw tool's terrain as saved; empty without the file, or for one that does not read. */
+  private static Optional<BufferedImage> readTerrain(
+      final Path folder, final Properties properties) {
+    final Path file = folder.resolve(TERRAIN_FILE);
+    if (!Files.isRegularFile(file)) {
+      return Optional.empty();
+    }
+    try {
+      final Optional<BufferedImage> read = Optional.ofNullable(ImageIO.read(file.toFile()));
+      final String width = properties.getProperty(WIDTH, "").strip();
+      final String height = properties.getProperty(HEIGHT, "").strip();
+      if (read.isEmpty()
+          || !width.isEmpty() && !width.equals(String.valueOf(read.get().getWidth()))
+          || !height.isEmpty() && !height.equals(String.valueOf(read.get().getHeight()))) {
+        // not read, so Draw paints no terrain that would replace it (MapProject#whyNoTerrain)
+        log.warn("{} does not read, or is not of the map's size", file);
+        return Optional.empty();
+      }
+      // the numbers as written in the first band, whatever kind of picture the file reads as
+      final int w = read.get().getWidth();
+      final int h = read.get().getHeight();
+      final BufferedImage terrain = newTerrain(w, h);
+      final int[] numbers = read.get().getRaster().getSamples(0, 0, w, h, 0, (int[]) null);
+      terrain.getRaster().setSamples(0, 0, w, h, 0, numbers);
+      return Optional.of(terrain);
+    } catch (final IOException e) {
+      log.warn("Could not read {}", file, e);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * An empty terrain: its palette's entry n is the gray (n, n, n), so a fill in that color writes
+   * n, and the file is written as 8-bit gray.
+   */
+  static BufferedImage newTerrain(final int width, final int height) {
+    final byte[] gray = new byte[256];
+    for (int i = 0; i < gray.length; i++) {
+      gray[i] = (byte) i;
+    }
+    return new BufferedImage(
+        width,
+        height,
+        BufferedImage.TYPE_BYTE_INDEXED,
+        new IndexColorModel(8, gray.length, gray, gray, gray));
+  }
+
+  /** The size the map.properties in the folder gives its map; empty when it gives none. */
+  static Optional<Dimension> sizeIn(final Path folder) {
+    try {
+      final Properties properties = readProperties(folder.resolve(MAP_PROPERTIES));
+      return Optional.of(
+          new Dimension(
+              Integer.parseInt(properties.getProperty(WIDTH, "").strip()),
+              Integer.parseInt(properties.getProperty(HEIGHT, "").strip())))
+          .filter(d -> d.width > 0 && d.height > 0);
+      // also a number or an escape in the file that does not read
+    } catch (final IOException | IllegalArgumentException e) {
+      return Optional.empty();
     }
   }
 
@@ -272,7 +400,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places.renamed(old, renamed),
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -294,7 +425,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places.without(List.of(territory)),
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -324,7 +458,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places.without(List.of(territory)),
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -381,7 +518,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** Whether the map maker marked the problem "Fine as it is": it then counts nowhere. */
@@ -449,7 +589,10 @@ record MapFiles(
                 key.nation().equals(old) ? new NationUnit(renamed, key.unit()) : key, image));
     return new MapFiles(
         folder, polygons, centers, moved, picture, unitPictures, pictures, relief, places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -500,7 +643,10 @@ record MapFiles(
             nationUnitPictures,
             relief,
             places,
-            tiles);
+            tiles,
+            land,
+            terrain,
+            labels);
   }
 
   /** The nations that have no capital on purpose, so the guide asks for none. */
@@ -544,7 +690,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** The files with the picture and the outlines and centers found in it, the map of its size. */
@@ -567,7 +716,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -648,6 +800,61 @@ record MapFiles(
 
   private Optional<String> territoryAt(final Point point) {
     return territoryAt(point.x, point.y);
+  }
+
+  /**
+   * The outline of the land area the picture shows at the point in the sea zone, when it is an
+   * island of it: inside its outlines, under half its size, on no territory's outline, eg an islet
+   * the search left in the sea zone; else empty, eg on water, a sea the search does not take for
+   * water or land reaching in through a gap in the coast.
+   */
+  Optional<Polygon> islandAt(final BufferedImage image, final Point point, final String sea) {
+    final Rectangle seaBounds = boundsOf(polygons.getOrDefault(sea, List.of()));
+    seaBounds.grow(REDRAW_MARGIN, REDRAW_MARGIN);
+    final Rectangle whole = new Rectangle(image.getWidth(), image.getHeight());
+    Rectangle within =
+        new Rectangle(point.x - ISLAND_BOX / 2, point.y - ISLAND_BOX / 2, ISLAND_BOX, ISLAND_BOX)
+            .intersection(whole);
+    while (true) {
+      final Optional<DetectedTerritory> land =
+          MapPicture.detect(image, within, List.of(point)).territories().stream()
+              .filter(t -> !t.water() && t.outlines().stream().anyMatch(o -> o.contains(point)))
+              .findFirst();
+      final Optional<Polygon> area =
+          land.flatMap(t -> t.outlines().stream().filter(o -> o.contains(point)).findFirst());
+      // land beyond the sea zone is no island of it however far it reaches, so the search stops
+      if (area.isEmpty()
+          || !seaBounds.contains(area.get().getBounds())
+          || !endsOnEdge(land.get(), within, whole)
+          || within.equals(whole)) {
+        return area.filter(island -> isIslandOf(sea, island));
+      }
+      within = new Rectangle(within);
+      within.grow(within.width, within.height);
+      within = within.intersection(whole);
+    }
+  }
+
+  private boolean isIslandOf(final String sea, final Polygon island) {
+    final Rectangle bounds = island.getBounds();
+    final Area outside = new Area(island);
+    outside.subtract(areaOf(polygons.getOrDefault(sea, List.of())));
+    return !isThick(outside, 1)
+        && (long) bounds.width * bounds.height * 2 < area(sea)
+        && polygons.entrySet().stream()
+            .flatMap(e -> e.getValue().stream().map(o -> Map.entry(e.getKey(), o)))
+            .filter(e -> e.getValue().getBounds().intersects(bounds))
+            .noneMatch(
+                e ->
+                    !reallyDiffers(List.of(e.getValue()), List.of(island))
+                        || (!e.getKey().equals(sea) && overlaps(e.getValue(), island)));
+  }
+
+  /** Whether the two overlap by more than the line between them. */
+  private static boolean overlaps(final Polygon one, final Polygon other) {
+    final Area both = new Area(one);
+    both.intersect(new Area(other));
+    return isThick(both, 1);
   }
 
   /**
@@ -911,7 +1118,10 @@ record MapFiles(
             relief,
             // places the old border held may lie outside the new one: found again in it
             places.without(changed),
-            tiles),
+            tiles,
+            land,
+            terrain,
+            labels),
         changed,
         List.copyOf(kept),
         detected,
@@ -1143,7 +1353,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places.withPlacesOf(other.places, territory),
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -1282,7 +1495,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** The files in this folder, eg once a new map is saved. */
@@ -1297,7 +1513,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   MapFiles withNationColor(final String nation, final Color color) {
@@ -1315,7 +1534,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   MapFiles withRelief(final BufferedImage image) {
@@ -1329,7 +1551,64 @@ record MapFiles(
         nationUnitPictures,
         Optional.of(image),
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
+  }
+
+  /** The files with the Draw tool's land and sea, or none, eg for a new picture. */
+  MapFiles withLand(final Optional<BufferedImage> painted) {
+    return new MapFiles(
+        folder,
+        polygons,
+        centers,
+        properties,
+        picture,
+        unitPictures,
+        nationUnitPictures,
+        relief,
+        places,
+        tiles,
+        painted,
+        terrain,
+        labels);
+  }
+
+  /** The files with the Draw tool's terrain, or none. */
+  MapFiles withTerrain(final Optional<BufferedImage> painted) {
+    return new MapFiles(
+        folder,
+        polygons,
+        centers,
+        properties,
+        picture,
+        unitPictures,
+        nationUnitPictures,
+        relief,
+        places,
+        tiles,
+        land,
+        painted,
+        labels);
+  }
+
+  /** The files with the Draw tool's labels and pictures. */
+  MapFiles withLabels(final List<Labels.Item> items) {
+    return new MapFiles(
+        folder,
+        polygons,
+        centers,
+        properties,
+        picture,
+        unitPictures,
+        nationUnitPictures,
+        relief,
+        places,
+        tiles,
+        land,
+        terrain,
+        Optional.of(List.copyOf(items)));
   }
 
   /** With the map.properties entry set, or removed for an empty value, eg units.scale. */
@@ -1350,7 +1629,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** The files with the territory's texture, or with none. */
@@ -1376,7 +1658,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   MapFiles withUnitPicture(final String unitType, final UnitPicture unitPicture) {
@@ -1392,7 +1677,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** The files without the unit type's uploaded picture: its units look as the game draws them. */
@@ -1409,7 +1697,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -1432,7 +1723,10 @@ record MapFiles(
         pictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** A unit type as one nation's units show it. */
@@ -1577,6 +1871,29 @@ record MapFiles(
         picture.map(p -> scaled(p, width, height, factor > 1 && isFlat(p))),
         relief.map(r -> scaled(r, width, height, false)),
         Optional.of(staging));
+  }
+
+  /** The land at another size, pixel by pixel, as it has only land and sea. */
+  private static BufferedImage scaledLand(
+      final BufferedImage land, final int width, final int height) {
+    final BufferedImage scaled =
+        new BufferedImage(width, height, BufferedImage.TYPE_BYTE_BINARY);
+    final Graphics2D g = scaled.createGraphics();
+    g.drawImage(land, 0, 0, width, height, null);
+    g.dispose();
+    return scaled;
+  }
+
+  /** The terrain at another size, pixel by pixel, as its pixels are numbers. */
+  private static BufferedImage scaledTerrain(
+      final BufferedImage terrain, final int width, final int height) {
+    final BufferedImage scaled = newTerrain(width, height);
+    new AffineTransformOp(
+            AffineTransform.getScaleInstance(
+                width / (double) terrain.getWidth(), height / (double) terrain.getHeight()),
+            AffineTransformOp.TYPE_NEAREST_NEIGHBOR)
+        .filter(terrain.getRaster(), scaled.getRaster());
+    return scaled;
   }
 
   /** Whether the picture in tiles is flat, by its first tiles: most are, where one is. */
@@ -1725,7 +2042,10 @@ record MapFiles(
             markers.isEmpty() ? Map.of() : Map.copyOf(markers),
             Collections.unmodifiableMap(decorations),
             places.unread()),
-        readFrom);
+        readFrom,
+        land.map(l -> scaledLand(l, width, height)),
+        terrain.map(t -> scaledTerrain(t, width, height)),
+        labels.map(l -> Labels.scaled(l, fx, fy)));
   }
 
   /**
@@ -2480,7 +2800,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         laidOut,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -3065,7 +3388,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         changed,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** The size of a unit on the map as the game draws it: units.width and height by units.scale. */
@@ -3622,6 +3948,23 @@ record MapFiles(
     return Map.copyOf(textures);
   }
 
+  /** The texture of each number in the Draw tool's terrain, {@link #terrain}. */
+  Map<Integer, String> terrainNames() {
+    final Map<Integer, String> names = new HashMap<>();
+    for (final String key : properties.stringPropertyNames()) {
+      if (key.startsWith(TERRAIN_NAME)) {
+        try {
+          names.put(
+              Integer.parseInt(key.substring(TERRAIN_NAME.length())),
+              properties.getProperty(key).strip());
+        } catch (final NumberFormatException e) {
+          // not the editor's: ignored
+        }
+      }
+    }
+    return Map.copyOf(names);
+  }
+
   /** Where the texture's pictures start on the map, "x,y" in map.properties; 0,0 if unset. */
   Point textureOffset(final String texture) {
     final String[] parts = properties.getProperty(TEXTURE_OFFSET + texture, "").split(",");
@@ -3740,7 +4083,7 @@ record MapFiles(
   }
 
   /** The bytes Java may still take: its most, less what it uses now. */
-  private static long freeMemory() {
+  static long freeMemory() {
     final Runtime runtime = Runtime.getRuntime();
     return runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory();
   }
@@ -3780,7 +4123,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -3807,6 +4153,83 @@ record MapFiles(
                 + " MB are missing. Save, open the map again and make "
                 + what
                 + " before drawing borders.");
+  }
+
+  /**
+   * Why a stroke of terrain, which copies the Draw tool's terrain (a byte per pixel), finds no room
+   * beside a picture held to draw into in place; empty when there is room, or the picture is of
+   * usual size.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  Optional<String> whyNoRoomForTerrain(final long freeBytes) {
+    if (!drawsInPlace()) {
+      return Optional.empty();
+    }
+    final Dimension size = size();
+    final long missing =
+        Math.max(0, (long) size.width * size.height + BESIDE_PICTURE_BYTES - freeBytes);
+    return missing == 0
+        ? Optional.empty()
+        : Optional.of(
+            "Not enough memory to paint terrain on a map this big beside its picture: about "
+                + (missing + 999_999) / 1_000_000
+                + " MB are missing. Save and open the map again, or start the editor's Java"
+                + " with more (-Xmx).");
+  }
+
+  /**
+   * Why an area filled with land or sea finds no room beside a picture held to draw into in place:
+   * the part around it is cut out and compared, about 16 bytes a pixel, and the land, a bit a
+   * pixel, found when not held yet and copied ({@link MapProject#paintArea}), with a bit a pixel
+   * for the lines a bucket fill reads ({@link MapProject#fillSurface}); empty when there is room,
+   * or the picture is of usual size.
+   *
+   * @param bounds the area's bounds in the picture's pixels
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  Optional<String> whyNoRoomForFill(final Rectangle bounds, final long freeBytes) {
+    if (!drawsInPlace()) {
+      return Optional.empty();
+    }
+    final Dimension size = size();
+    final Rectangle part = bounds.intersection(new Rectangle(size));
+    final long partPixels = part.isEmpty() ? 0 : (long) part.width * part.height;
+    final long missing =
+        Math.max(
+            0,
+            16 * partPixels
+                + 3 * ((long) size.width * size.height / 8)
+                + BESIDE_PICTURE_BYTES
+                - freeBytes);
+    return missing == 0
+        ? Optional.empty()
+        : Optional.of(
+            "Not enough memory to fill an area this big on a map this big: about "
+                + (missing + 999_999) / 1_000_000
+                + " MB are missing. Fill a smaller area, save and open the map again, or start"
+                + " the editor's Java with more (-Xmx).");
+  }
+
+  /**
+   * Why Draw these borders has no room to find and draw points' cells, if so: about 11 bytes a
+   * pixel to find them ({@link PointCells#borders}), then a copy of the picture to draw into, 4
+   * bytes a pixel, or drawn in place a part of it as big as the lines' bounds, at most the
+   * picture, 12 bytes a pixel ({@link MapProject#drawCellBorders}).
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  Optional<String> whyNoRoomForCells(final long freeBytes) {
+    final Dimension size = size();
+    final long pixels = (long) size.width * size.height;
+    final long missing = Math.max(0, pixels * (drawsInPlace() ? 11 + 12 : 11 + 4) - freeBytes);
+    return missing == 0
+        ? Optional.empty()
+        : Optional.of(
+            "Not enough memory to draw the cells' borders on a map this big: about "
+                + (missing + 999_999) / 1_000_000
+                + " MB are missing. Save and open the map again, or start the editor's Java"
+                + " with more (-Xmx).");
   }
 
   /**
@@ -4001,7 +4424,10 @@ record MapFiles(
         nationUnitPictures,
         relief,
         places,
-        staged);
+        staged,
+        land,
+        terrain,
+        labels);
   }
 
   /**
@@ -4019,7 +4445,10 @@ record MapFiles(
         nationUnitPictures,
         Optional.empty(),
         places,
-        tiles);
+        tiles,
+        land,
+        terrain,
+        labels);
   }
 
   /** Whether the game draws the relief, as map.properties says; it does unless told not to. */
@@ -4036,6 +4465,17 @@ record MapFiles(
     return showsRelief()
         && (relief.isPresent() || reliefTile(0, 0).isPresent())
         && (ReliefMaker.Look.of(properties).isEmpty() || drawsInPlace());
+  }
+
+  /**
+   * Whether a part of the relief can be made anew ({@link ReliefMaker#remade}): one shows, made by
+   * Create relief, over a picture not drawn in place.
+   */
+  boolean remakesRelief() {
+    return showsRelief()
+        && (relief.isPresent() || reliefTile(0, 0).isPresent())
+        && !drawsInPlace()
+        && ReliefMaker.Look.of(properties).isPresent();
   }
 
   /** Whether the game's map goes on at the other side, left and right: so unless set to false. */

@@ -45,6 +45,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -106,6 +107,7 @@ public final class MapMakerWindow extends JFrame {
   private static final String DRAGGED_KEY = "eddies.draggedDivider";
   private static final int NAME_MIN_WIDTH = 160;
   private static final String SAVE = "Save";
+  private static final String FINISH_DRAWING = "! Finish drawing first with Done: make territories";
   private static final String SAVE_TIP = "Writes the map's files (Ctrl+S)";
 
   /** How far Check is with the map as it is now. */
@@ -167,6 +169,13 @@ public final class MapMakerWindow extends JFrame {
   private transient @Nullable MapView map;
   private transient @Nullable TerritoriesEditor territories;
   private transient @Nullable Sidebar sidebar;
+  // the sidebar of every tool, shown when drawing mode ends
+  private transient @Nullable Sidebar allTools;
+  // Draw, only while a new map is drawn (drawing mode), which ends with its territories made
+  private transient Optional<DrawEditor> drawing = Optional.empty();
+  // off while its Make territories runs, so it runs once
+  private final JButton doneButton = new JButton("Done: make territories");
+  private final JPanel drawingBar = newDrawingBar();
   // the game's name after the map's, when the map has more than one
   private transient Optional<String> gameName = Optional.empty();
   private Check check = Check.NOT_YET;
@@ -523,7 +532,7 @@ public final class MapMakerWindow extends JFrame {
     final JPanel page = new JPanel(new BorderLayout());
     page.add(top, BorderLayout.NORTH);
     page.add(
-        new StartPage(this::chooseAndOpen, this::createMap, this::openProject),
+        new StartPage(this::chooseAndOpen, this::createMap, this::drawMap, this::openProject),
         BorderLayout.CENTER);
     setContentPane(page);
     revalidate();
@@ -551,8 +560,18 @@ public final class MapMakerWindow extends JFrame {
 
   /** The new-map wizard; the map it makes opens on Home, with what was found in its picture. */
   private void createMap() {
+    createMap(NewMapWizard::show, () -> {});
+  }
+
+  /** Draw a map's wizard; the map it makes opens in drawing mode, painting land and sea. */
+  private void drawMap() {
+    createMap(NewMapWizard::showToDraw, this::startDrawing);
+  }
+
+  private void createMap(
+      final BiConsumer<Frame, Consumer<NewMap>> wizard, final Runnable afterOpening) {
     if (mayLeaveProject()) {
-      NewMapWizard.show(
+      wizard.accept(
           this,
           made -> {
             opened(made);
@@ -561,6 +580,7 @@ public final class MapMakerWindow extends JFrame {
             if (made.project().getFiles().hasOutlines()) {
               check(problems -> {});
             }
+            afterOpening.run();
           });
     }
   }
@@ -871,11 +891,21 @@ public final class MapMakerWindow extends JFrame {
    * Makes a relief made here anew in the region borders were drawn in, in the background, into
    * the step that made the territories, so an erased line leaves no shadow. Not for a relief
    * made elsewhere or for a picture drawn in place; a toast offers Create relief for those.
+   *
+   * @param taken runs once the relief is taken
+   * @param dropped runs when the map changed meanwhile, so the relief was not taken
+   * @param failed runs when no relief could be made: none to make anew, or the work failed
    */
-  private void remakeRelief(final MapProject remaking, final Rectangle region) {
+  private void remakeRelief(
+      final MapProject remaking,
+      final Rectangle region,
+      final Runnable taken,
+      final Runnable dropped,
+      final Runnable failed) {
     final MapFiles files = remaking.getFiles();
     final Optional<ReliefMaker.Look> look = ReliefMaker.Look.of(files.properties());
-    if (look.isEmpty() || !files.showsRelief() || files.drawsInPlace()) {
+    if (look.isEmpty() || !files.remakesRelief()) {
+      failed.run();
       return;
     }
     final Game game = remaking.game();
@@ -897,12 +927,22 @@ public final class MapMakerWindow extends JFrame {
                             files.polygons(),
                             water,
                             look.get(),
-                            Textures.fills(files))),
-        remade ->
-            remade
-                .filter(relief -> remaking == project)
-                .filter(relief -> !remaking.takeRemadeRelief(files, relief))
-                .ifPresent(relief -> offerCreateRelief("The map changed meanwhile")));
+                            Textures.fills(files),
+                            Textures.terrain(files),
+                            Labels.Layer.of(files))),
+        remade -> {
+          if (remade.isEmpty()) {
+            // the relief's tiles could not be put together
+            failed.run();
+          } else if (remaking == project) {
+            if (remaking.takeRemadeRelief(files, remade.get())) {
+              taken.run();
+            } else {
+              dropped.run();
+            }
+          }
+        },
+        failed);
   }
 
   /**
@@ -911,7 +951,20 @@ public final class MapMakerWindow extends JFrame {
    */
   private void redrawFrom(
       final Callable<BufferedImage> picture, final Optional<Rectangle> region) {
+    redrawFrom(picture, region, () -> {}, () -> {});
+  }
+
+  /**
+   * As {@link #redrawFrom(Callable, Optional)}, running taken once the borders were taken, and
+   * ended at its end, however it ends: taken, cancelled, refused or failed.
+   */
+  private void redrawFrom(
+      final Callable<BufferedImage> picture,
+      final Optional<Rectangle> region,
+      final Runnable taken,
+      final Runnable ended) {
     if (region.isEmpty() && refusesWholePicture("Redraw borders")) {
+      ended.run();
       return;
     }
     final MapProject redrawing = project;
@@ -925,55 +978,68 @@ public final class MapMakerWindow extends JFrame {
               : from.withBordersFrom(image, MapPicture.detect(image, from.centers().values()));
         },
         redrawn -> {
-          if (redrawing != project) {
-            return;
+          try {
+            if (redrawing != project) {
+              return;
+            }
+            if (redrawing.getFiles() != from) {
+              tellMapChangedWhileRedrawing();
+              return;
+            }
+            final boolean asked = !redrawn.groups().isEmpty();
+            final Optional<RedrawChoices> choices =
+                asked
+                    ? RedrawDialog.ask(this, redrawing, from, redrawn)
+                    : Optional.of(RedrawChoices.none());
+            if (choices.isEmpty()) {
+              return;
+            }
+            final List<CanalXml.Canal> canalsBefore = CanalXml.canals(redrawing.game());
+            final Optional<List<String>> stillNamed =
+                redrawing.takeRedrawn(from, redrawn, choices.get());
+            if (stillNamed.isEmpty()) {
+              tellMapChangedWhileRedrawing();
+              return;
+            }
+            final boolean reliefStays =
+                region.isPresent() && redrawing.getFiles().reliefStaysAsItIs();
+            region.ifPresent(
+                r ->
+                    remakeRelief(
+                        redrawing,
+                        r,
+                        () -> {},
+                        () -> offerCreateRelief("The map changed meanwhile"),
+                        () -> {}));
+            // a removed territory takes the canals through it along
+            final List<CanalXml.Canal> canalsAfter = CanalXml.canals(redrawing.game());
+            final List<String> canalsGone =
+                canalsBefore.stream()
+                    .filter(c -> !canalsAfter.contains(c))
+                    .map(CanalXml.Canal::name)
+                    .toList();
+            final List<String> territories = MapXml.territories(redrawing.game());
+            if (asked) {
+              final RedrawDialog.News news =
+                  RedrawDialog.news(
+                      redrawn, choices.get(), territories, stillNamed.get(), canalsGone);
+              Dialogs.toast(this, news.toast(), "Undo", this::undo);
+              news.warning().ifPresent(text -> Dialogs.warn(this, "Redraw borders", text));
+            } else {
+              Dialogs.warn(
+                  this,
+                  "Redraw borders",
+                  RedrawDialog.report(redrawn, territories, stillNamed.get(), canalsGone));
+            }
+            if (reliefStays) {
+              offerCreateRelief("Territories made");
+            }
+            taken.run();
+          } finally {
+            ended.run();
           }
-          if (redrawing.getFiles() != from) {
-            tellMapChangedWhileRedrawing();
-            return;
-          }
-          final boolean asked = !redrawn.groups().isEmpty();
-          final Optional<RedrawChoices> choices =
-              asked
-                  ? RedrawDialog.ask(this, redrawing, from, redrawn)
-                  : Optional.of(RedrawChoices.none());
-          if (choices.isEmpty()) {
-            return;
-          }
-          final List<CanalXml.Canal> canalsBefore = CanalXml.canals(redrawing.game());
-          final Optional<List<String>> stillNamed =
-              redrawing.takeRedrawn(from, redrawn, choices.get());
-          if (stillNamed.isEmpty()) {
-            tellMapChangedWhileRedrawing();
-            return;
-          }
-          final boolean reliefStays =
-              region.isPresent() && redrawing.getFiles().reliefStaysAsItIs();
-          region.ifPresent(r -> remakeRelief(redrawing, r));
-          // a removed territory takes the canals through it along
-          final List<CanalXml.Canal> canalsAfter = CanalXml.canals(redrawing.game());
-          final List<String> canalsGone =
-              canalsBefore.stream()
-                  .filter(c -> !canalsAfter.contains(c))
-                  .map(CanalXml.Canal::name)
-                  .toList();
-          final List<String> territories = MapXml.territories(redrawing.game());
-          if (asked) {
-            final RedrawDialog.News news =
-                RedrawDialog.news(
-                    redrawn, choices.get(), territories, stillNamed.get(), canalsGone);
-            Dialogs.toast(this, news.toast(), "Undo", this::undo);
-            news.warning().ifPresent(text -> Dialogs.warn(this, "Redraw borders", text));
-          } else {
-            Dialogs.warn(
-                this,
-                "Redraw borders",
-                RedrawDialog.report(redrawn, territories, stillNamed.get(), canalsGone));
-          }
-          if (reliefStays) {
-            offerCreateRelief("Territories made");
-          }
-        });
+        },
+        ended);
   }
 
   /** Rename map, from the window the component is in, eg from Home; outside it nothing happens. */
@@ -1284,6 +1350,15 @@ public final class MapMakerWindow extends JFrame {
   /** Runs the work with the wait cursor, then hands its result on or tells why it failed. */
   private <T> void inBackground(
       final String failure, final Callable<T> work, final Consumer<T> then) {
+    inBackground(failure, work, then, () -> {});
+  }
+
+  /** As {@link #inBackground(String, Callable, Consumer)}, running failed after the warning. */
+  private <T> void inBackground(
+      final String failure,
+      final Callable<T> work,
+      final Consumer<T> then,
+      final Runnable failed) {
     setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
     new SwingWorker<T, Void>() {
       @Override
@@ -1302,6 +1377,7 @@ public final class MapMakerWindow extends JFrame {
           final Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
           log.warn(failure, cause);
           Dialogs.warn(MapMakerWindow.this, "Picture", failure + "\n" + cause.getMessage());
+          failed.run();
           return;
         }
         then.accept(result);
@@ -1412,33 +1488,19 @@ public final class MapMakerWindow extends JFrame {
     groups.forEach(group -> inOrder.addAll(group.tools()));
     inOrder.addAll(advanced.tools());
     inOrder.forEach(this::addEditor);
-    final Sidebar tools =
-        new Sidebar(
-            groups,
-            advanced,
-            this::showEditor,
-            MakerResources.menu(
-                this,
-                () -> {
-                  showFiles();
-                  files.addFolder();
-                }));
-    tools.fitTo(getWidth());
-    sidebar = tools;
-    // Alt+1 Home, Alt+2 to 9 the tools after it in the sidebar's order
-    for (int key = 1; key <= 9 && key <= inOrder.size(); key++) {
-      final Editor tool = inOrder.get(key - 1);
-      bind(
-          "tool" + key,
-          KeyStroke.getKeyStroke(KeyEvent.VK_0 + key, InputEvent.ALT_DOWN_MASK),
-          () -> showEditor(tool));
-    }
+    final Sidebar tools = new Sidebar(groups, advanced, this::showEditor, guidesMenu());
+    allTools = tools;
+    drawing = Optional.empty();
+    drawingBar.setVisible(false);
 
     final JPanel content = new JPanel(new BorderLayout());
-    content.add(newHeader(), BorderLayout.NORTH);
-    content.add(tools, BorderLayout.WEST);
+    final JPanel top = new JPanel(new BorderLayout());
+    top.add(newHeader(), BorderLayout.NORTH);
+    top.add(drawingBar, BorderLayout.SOUTH);
+    content.add(top, BorderLayout.NORTH);
     content.add(workspace, BorderLayout.CENTER);
     setContentPane(content);
+    useSidebar(tools);
     final AtomicReference<Game> heard = new AtomicReference<>(opened.game());
     opened.onChange(
         () -> {
@@ -1453,6 +1515,205 @@ public final class MapMakerWindow extends JFrame {
     updateState();
     // first Home: what is done, what comes next, the problems
     showEditor(homeEditor);
+    revalidate();
+    repaint();
+    // a drawing left before its territories were made goes on; a map from New map never draws
+    if (!opened.getFiles().hasOutlines()
+        && drawFolder(opened).filter(Files::isDirectory).isPresent()) {
+      startDrawing();
+    }
+  }
+
+  /** The draw/ folder beside the map's files, which drawing mode makes: Draw's layers go there. */
+  private static Optional<Path> drawFolder(final MapProject opened) {
+    return opened.getFiles().folder().map(f -> f.resolve(MapFiles.LAND_FILE).getParent());
+  }
+
+  private static void removeIfEmpty(final Path folder) {
+    try {
+      Files.deleteIfExists(folder);
+    } catch (final java.nio.file.DirectoryNotEmptyException e) {
+      // a layer is in it: it stays
+    } catch (final IOException e) {
+      log.warn("Could not remove {}", folder, e);
+    }
+  }
+
+  private JPopupMenu guidesMenu() {
+    return MakerResources.menu(
+        this,
+        () -> {
+          // while drawing Files is not shown, so no folder is added behind the map maker's back
+          if (drawing.isEmpty()) {
+            showFiles();
+            files.addFolder();
+          } else {
+            Dialogs.toast(this, FINISH_DRAWING);
+          }
+        });
+  }
+
+  // ---- drawing mode
+
+  /**
+   * Drawing mode, while a new map is drawn: the sidebar has only Draw and Map look, Draw shows,
+   * and a bar above them ends it with Done, which makes the territories.
+   */
+  void startDrawing() {
+    if (drawing.isPresent() || map == null) {
+      return;
+    }
+    final MapProject opened = project;
+    final DrawEditor draw =
+        new DrawEditor(
+            opened,
+            map,
+            (region, taken, dropped, failed) ->
+                remakeRelief(opened, region, taken, dropped, failed),
+            () -> {
+              showTool("Map look");
+              if (editors.get("Map look") instanceof MapLookEditor look) {
+                look.createRelief();
+              }
+            },
+            doneButton.getModel());
+    drawing = Optional.of(draw);
+    addEditor(draw);
+    final List<Editor> drawingTools = new ArrayList<>(List.of(draw));
+    // Draw's Create relief… opens it
+    Optional.ofNullable(editors.get("Map look")).ifPresent(drawingTools::add);
+    useSidebar(
+        new Sidebar(
+            List.of(new Sidebar.Group("Drawing", drawingTools)),
+            new Sidebar.Group("Advanced", List.of()),
+            this::showEditor,
+            guidesMenu()));
+    doneButton.setEnabled(true);
+    drawingBar.setVisible(true);
+    map.hideViewsAndLegend();
+    updateState();
+    showEditor(draw);
+    // so the map opens drawing again until its territories are made
+    drawFolder(opened)
+        .ifPresent(
+            folder -> {
+              try {
+                Files.createDirectories(folder);
+              } catch (final IOException e) {
+                log.warn("Could not make {}", folder, e);
+              }
+            });
+  }
+
+  /** The bar of drawing mode, under the header: what it is, and Done. */
+  private JPanel newDrawingBar() {
+    final JPanel bar = new JPanel(new BorderLayout(Theme.GAP_L, 0));
+    bar.setBorder(
+        BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.getSeparatorColor()),
+            BorderFactory.createEmptyBorder(Theme.GAP_S, Theme.GAP_L, Theme.GAP_S, Theme.GAP_L)));
+    final JLabel title = new JLabel("Drawing a new map");
+    title.putClientProperty(FlatClientProperties.STYLE, "font: +1 $semibold.font");
+    final JPanel words = new JPanel();
+    words.setLayout(new BoxLayout(words, BoxLayout.X_AXIS));
+    words.add(title);
+    words.add(Box.createHorizontalStrut(Theme.GAP_M));
+    words.add(
+        Theme.newSecondaryLabel(
+            "Follow the steps at the right. Done makes the territories."));
+    bar.add(words, BorderLayout.CENTER);
+    Theme.setPrimaryButtonStyle(doneButton);
+    doneButton.setToolTipText(
+        "The areas between coasts and lines become territories; Draw closes");
+    doneButton.addActionListener(e -> doneDrawing());
+    bar.add(doneButton, BorderLayout.EAST);
+    bar.setVisible(false);
+    return bar;
+  }
+
+  /**
+   * Done: makes the territories of what was drawn, then ends drawing mode, which a map with
+   * territories and no lines drawn since ends at once. Cancel in the dialog keeps drawing. It
+   * waits for Draw's picture and land held in the background, which would refuse the redraw.
+   */
+  private void doneDrawing() {
+    if (!doneButton.isEnabled()) {
+      return;
+    }
+    editors.values().forEach(Editor::commit);
+    if (project.getFiles().hasOutlines() && project.drawnRegion().isEmpty()) {
+      endDrawing();
+      return;
+    }
+    final MapProject drawn = project;
+    drawing.ifPresent(
+        draw -> {
+          doneButton.setEnabled(false);
+          draw.whenHeld(
+              () -> {
+                if (isDrawing(drawn, draw)) {
+                  makeDrawnTerritories(drawn, draw);
+                } else {
+                  doneButton.setEnabled(true);
+                }
+              });
+        });
+  }
+
+  /** Whether the window still shows this map in drawing mode with this Draw. */
+  private boolean isDrawing(final MapProject drawn, final DrawEditor draw) {
+    return drawn == project && drawing.filter(d -> d == draw).isPresent();
+  }
+
+  private void makeDrawnTerritories(final MapProject drawn, final DrawEditor draw) {
+    final MapFiles sheet = drawn.getFiles();
+    redrawFrom(
+        () -> sheet.basePicture().orElseThrow(() -> new IOException("The map has no picture.")),
+        drawn.drawnRegion(),
+        () -> {
+          if (isDrawing(drawn, draw) && drawn.getFiles().hasOutlines()) {
+            endDrawing();
+          }
+        },
+        () -> doneButton.setEnabled(true));
+  }
+
+  /** The normal editor again, on Home: Draw is gone, with what it was typing committed. */
+  private void endDrawing() {
+    drawing.ifPresent(
+        draw -> {
+          editors.values().forEach(Editor::commit);
+          draw.close();
+          editors.remove(draw.title());
+          Optional.ofNullable(mapSlots.remove(draw))
+              .map(Component::getParent)
+              .ifPresent(workspace::remove);
+          drawing = Optional.empty();
+          drawingBar.setVisible(false);
+          Optional.ofNullable(map).ifPresent(MapView::showViewsAndLegend);
+          // the marker folder, if the drawing wrote no layer into it, is not left behind
+          drawFolder(project).ifPresent(MapMakerWindow::removeIfEmpty);
+          Optional.ofNullable(allTools).ifPresent(this::useSidebar);
+          updateState();
+          Optional.ofNullable(home).ifPresent(this::showEditor);
+        });
+  }
+
+  /** The sidebar shown, its tools Alt+1 to 9 in its order. */
+  private void useSidebar(final Sidebar shown) {
+    Optional.ofNullable(sidebar).ifPresent(getContentPane()::remove);
+    shown.fitTo(getWidth());
+    getContentPane().add(shown, BorderLayout.WEST);
+    sidebar = shown;
+    final List<Editor> inOrder = shown.tools();
+    for (int key = 1; key <= 9; key++) {
+      final Optional<Editor> tool =
+          key <= inOrder.size() ? Optional.of(inOrder.get(key - 1)) : Optional.empty();
+      bind(
+          "tool" + key,
+          KeyStroke.getKeyStroke(KeyEvent.VK_0 + key, InputEvent.ALT_DOWN_MASK),
+          () -> tool.ifPresent(this::showEditor));
+    }
     revalidate();
     repaint();
   }
@@ -1646,6 +1907,12 @@ public final class MapMakerWindow extends JFrame {
   }
 
   private void showEditor(final Editor editor, @Nullable final String territory) {
+    // while drawing only the drawing sidebar's tools, also from links, menus and the search
+    if (drawing.isPresent()
+        && Optional.ofNullable(sidebar).filter(s -> s.tools().contains(editor)).isEmpty()) {
+      Dialogs.toast(this, FINISH_DRAWING);
+      return;
+    }
     // the map in the game view, a click there opening the territory; a tool may take it over
     Optional.ofNullable(map)
         .ifPresent(
@@ -1913,11 +2180,15 @@ public final class MapMakerWindow extends JFrame {
     final String note = checkNote(problems, check);
     checkState.setText(note.isEmpty() ? "" : " · " + note);
     saveButton.setVisible(unsaved);
+    // while drawing, Done is the one primary; a map without territories is not checked or played
+    final boolean normal = drawing.isEmpty();
+    checkButton.setVisible(normal);
+    playButton.setVisible(normal);
     final Primary primary = primary(project, problems, check);
-    style(saveButton, primary == Primary.SAVE);
+    style(saveButton, normal && primary == Primary.SAVE);
     style(checkButton, primary == Primary.CHECK);
     style(playButton, primary == Primary.PLAY);
-    final Optional<Pill> shown = pill(problems, check);
+    final Optional<Pill> shown = pill(problems, check).filter(p -> normal);
     pill.setVisible(shown.isPresent());
     shown.ifPresent(
         p -> {
@@ -2284,6 +2555,10 @@ public final class MapMakerWindow extends JFrame {
 
   /** Find in the map: whatever a typed name finds, opened in its tool. */
   private void findInMap() {
+    if (drawing.isPresent()) {
+      Dialogs.toast(this, FINISH_DRAWING);
+      return;
+    }
     editors.values().forEach(Editor::commit);
     MapSearch.show(this, project);
   }

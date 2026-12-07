@@ -7,6 +7,7 @@ import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FileDialog;
 import java.awt.FlowLayout;
@@ -35,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -116,6 +118,9 @@ final class MapView extends JPanel {
   // what the middle shows: "" the map, PICTURE_ONLY, else the number of territories without map;
   // built anew only when it changes
   private Optional<String> shownState = Optional.empty();
+  // while a new map is drawn there are no territories: no views to choose, no legend
+  private boolean drawing;
+  private MapMode used = MapMode.GAME;
   // the map's size when fitted last: lines drawn into the picture keep the view where it is
   private transient Optional<Dimension> fittedTo = Optional.empty();
   // an opened map is fitted once its view has a size, ie when a tool first shows it; after that
@@ -301,9 +306,19 @@ final class MapView extends JPanel {
           x = place(editorTools, insets.left, y);
         }
       }
+      // a tool's controls in rows of their own, eg Draw's Paint and Tool, take as many lines
+      final int rows =
+          editorTools.isVisible()
+              ? Math.max(
+                  1,
+                  Math.round(
+                      (editorTools.getPreferredSize().height + Theme.GAP_XS)
+                          / (float) (lineHeight + Theme.GAP_XS)))
+              : 1;
+      laidLines += rows - 1;
       final int toolsWidth = mapTools.getPreferredSize().width;
       if (x + Theme.GAP_S + toolsWidth > right) {
-        y += lineHeight + Theme.GAP_XS;
+        y += (lineHeight + Theme.GAP_XS) * rows;
         laidLines++;
       }
       mapTools.setBounds(Math.max(insets.left, right - toolsWidth), y, toolsWidth, lineHeight);
@@ -336,16 +351,40 @@ final class MapView extends JPanel {
               + Theme.GAP_S
               + mapTools.getPreferredSize().width;
       if (editorTools.isVisible()) {
-        width += editorToolsWidth();
-        for (final AbstractButton tool : named(editorTools).toList()) {
-          width += toolWidth(tool, toolNames) - tool.getPreferredSize().width;
-        }
+        // of rows, eg Draw's Paint and Tool, the widest counts
+        final int widest =
+            rows()
+                .mapToInt(
+                    row ->
+                        row.getPreferredSize().width
+                            + named(row)
+                                .mapToInt(
+                                    tool ->
+                                        toolWidth(tool, toolNames) - tool.getPreferredSize().width)
+                                .sum())
+                .max()
+                .orElse(0);
+        width += editorToolsWidth() - editorTools.getPreferredSize().width + widest;
       }
       return width;
     }
 
-    /** The editor's tools shown by name or glyph, eg Territories' Select. */
+    /** The editor's tools' rows shown: those of a panel laid out top to bottom, else all one. */
+    private Stream<Component> rows() {
+      final Component tools =
+          editorTools.getComponentCount() == 1 ? editorTools.getComponent(0) : editorTools;
+      return tools instanceof Container rows
+              && rows.getLayout() instanceof BoxLayout box
+              && box.getAxis() == BoxLayout.Y_AXIS
+          ? Stream.of(rows.getComponents()).filter(Component::isVisible)
+          : Stream.of(editorTools);
+    }
+
+    /** The editor's tools shown by name or glyph, eg Territories' Select; none hidden. */
     private static Stream<AbstractButton> named(final Component component) {
+      if (!component.isVisible()) {
+        return Stream.empty();
+      }
       if (component instanceof AbstractButton button && Theme.mapToolName(button).isPresent()) {
         return Stream.of(button);
       }
@@ -549,6 +588,36 @@ final class MapView extends JPanel {
     bannerCards.show(bannerOrProgress, banner.isVisible() ? BANNER_CARD : PROGRESS_CARD);
   }
 
+  /** Drawing mode: the views button and the legend hide until {@link #showViewsAndLegend}. */
+  void hideViewsAndLegend() {
+    drawing = true;
+    views.setVisible(false);
+    legend.setVisible(false);
+    revalidate();
+    repaint();
+  }
+
+  void showViewsAndLegend() {
+    drawing = false;
+    views.setVisible(MapMode.CHOICES.contains(used));
+    if (views.isVisible()) {
+      views.showChosen(used);
+    }
+    legend.setVisible(shownState.filter(String::isEmpty).isPresent());
+    revalidate();
+    repaint();
+  }
+
+  /** Whether the views button shows, eg for a test. */
+  boolean showsViews() {
+    return views.isVisible();
+  }
+
+  /** Whether the legend shows, eg for a test. */
+  boolean showsLegend() {
+    return legend.isVisible();
+  }
+
   /** The map and its legend in this view. */
   private void showMode(final MapMode mode) {
     canvas.setMode(mode);
@@ -556,7 +625,8 @@ final class MapView extends JPanel {
   }
 
   /**
-   * The map once it has outlines, else what to do next: load a picture, or find the territories in
+   * The map once it has outlines or a saved picture (eg a blank sheet to draw borders on), else
+   * what to do next: load a picture, or find the territories in
    * the one loaded, over the picture veiled; fitted to the view when it is new and of another
    * size, eg not after a line drawn into it.
    */
@@ -569,7 +639,9 @@ final class MapView extends JPanel {
             ? null
             : "Only a picture loaded here can be searched. An opened map has tiles instead.");
     final String state;
-    if (project.getFiles().hasOutlines()) {
+    // a saved picture without territories, eg Draw a map's blank sheet, is drawn on; Draw borders
+    // holds its tiles as one picture when it starts
+    if (project.getFiles().hasOutlines() || project.getFiles().tile(0, 0).isPresent()) {
       state = "";
     } else if (picture.isPresent()) {
       state = PICTURE_ONLY;
@@ -584,7 +656,7 @@ final class MapView extends JPanel {
           .ifPresent(this::remove);
       add(middle(state), BorderLayout.CENTER);
       top.setVisible(state.isEmpty());
-      legend.setVisible(state.isEmpty());
+      legend.setVisible(state.isEmpty() && !drawing);
       revalidate();
       repaint();
     }
@@ -692,7 +764,8 @@ final class MapView extends JPanel {
   /** Takes the map for an editor: its mode, its tools above the map, what a click does. */
   void useFor(final MapMode mapMode, final JComponent tools, final Consumer<String> onClick) {
     // a view that is the tool's own, Connections' lines, always shows: nothing to choose
-    views.setVisible(MapMode.CHOICES.contains(mapMode));
+    used = mapMode;
+    views.setVisible(!drawing && MapMode.CHOICES.contains(mapMode));
     if (views.isVisible()) {
       views.showChosen(mapMode);
     }
@@ -712,6 +785,7 @@ final class MapView extends JPanel {
     canvas.showPlaces(MapCanvas.ShownPlaces.NONE);
     canvas.hideEffects();
     canvas.hideTextures();
+    canvas.hideOverlay();
     canvas.showRelief();
     hideBanner();
   }
@@ -748,8 +822,18 @@ final class MapView extends JPanel {
    */
   void showEditBanner(
       final String badge, final String text, final JComponent extra, final Runnable done) {
+    showEditBanner(badge, text, extra, "Done", done);
+  }
+
+  /** Like {@link #showEditBanner(String, String, JComponent, Runnable)}, its button saying verb. */
+  void showEditBanner(
+      final String badge,
+      final String text,
+      final JComponent extra,
+      final String verb,
+      final Runnable done) {
     editBadge.setText(badge);
-    showBanner(text, Optional.of(extra), "Done", done, true);
+    showBanner(text, Optional.of(extra), verb, done, true);
   }
 
   private void showBanner(
@@ -926,6 +1010,20 @@ final class MapView extends JPanel {
     canvas.hideTextures();
   }
 
+  /** Draws the overlay over the map, until another editor takes the map. */
+  void showOverlay(final MapCanvas.Overlay overlay) {
+    canvas.showOverlay(overlay);
+  }
+
+  void hideOverlay() {
+    canvas.hideOverlay();
+  }
+
+  /** The overlay's items chosen and moved with the mouse, until stopEditingPlaces. */
+  void editOverlay() {
+    canvas.editOverlay();
+  }
+
   /** Shows the picture without the relief, until showRelief or another editor takes the map. */
   void hideRelief() {
     canvas.hideRelief();
@@ -950,6 +1048,11 @@ final class MapView extends JPanel {
     canvas.editDecorations(picture);
   }
 
+  /** The map's point of the last click on it, in the picture's pixels. */
+  Point clicked() {
+    return canvas.clicked();
+  }
+
   /** How much bigger than the map's own pixels it shows on the screen. */
   double zoom() {
     return canvas.getZoom();
@@ -970,6 +1073,33 @@ final class MapView extends JPanel {
     canvas.drawCircle(onLine);
   }
 
+  /** Runs the work with the wait cursor over the map, eg a big area painted on the Swing thread. */
+  void whileWaiting(final Runnable work) {
+    final Cursor before = canvas.getCursor();
+    canvas.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+    try {
+      work.run();
+    } finally {
+      canvas.setCursor(before);
+    }
+  }
+
+  /** A rectangle dragged from corner to corner goes to onLine, {@link MapCanvas#drawRectangle}. */
+  void drawRectangle(final Consumer<List<Point>> onLine) {
+    canvas.drawRectangle(onLine);
+  }
+
+  /** A closed line set by clicks or dragged goes to onLine, {@link MapCanvas#drawPolygon}. */
+  void drawPolygon(final Consumer<List<Point>> onLine) {
+    canvas.drawPolygon(onLine);
+  }
+
+  /** A click gives the shape around it to onLine, {@link MapCanvas#stampShape}. */
+  void stampShape(
+      final Function<Point, List<Point>> shapeAt, final Consumer<List<Point>> onLine) {
+    canvas.stampShape(shapeAt, onLine);
+  }
+
   /** A band dragged on the map goes to onLine, {@link MapCanvas#eraseLine}. */
   void eraseLine(
       final Consumer<List<Point>> onLine,
@@ -977,6 +1107,11 @@ final class MapView extends JPanel {
       final int lineWidth,
       final Consumer<MapFiles.SharedBorder> onBorder) {
     canvas.eraseLine(onLine, width, lineWidth, onBorder);
+  }
+
+  /** A band dragged on the map goes to onLine: the Draw tool's brush. */
+  void brushLine(final Consumer<List<Point>> onLine, final int width) {
+    canvas.eraseLine(onLine, width);
   }
 
   /**

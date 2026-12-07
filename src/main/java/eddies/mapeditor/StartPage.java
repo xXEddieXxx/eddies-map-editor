@@ -38,14 +38,14 @@ import eddies.mapeditor.MakerIcon.Glyph;
 
 /**
  * The page the map maker opens with: a card to open a map's folder, one for a new map with the
- * wizard, and the maps opened last.
+ * wizard, one to draw a map, and the maps opened last.
  */
 final class StartPage extends JPanel {
   @Serial private static final long serialVersionUID = 1L;
 
   private static final int ICON_SIZE = 44;
-  private static final int CARD_WIDTH = 352;
-  private static final int COLUMN_WIDTH = 2 * CARD_WIDTH + Theme.GAP_L;
+  private static final int CARD_WIDTH = 232;
+  private static final int COLUMN_WIDTH = 3 * CARD_WIDTH + 2 * Theme.GAP_L;
   private static final int TOP = 120;
   private static final int ROW_HEIGHT = 44;
 
@@ -56,20 +56,25 @@ final class StartPage extends JPanel {
   private boolean noRecentMaps;
 
   /** With the maps opened last; a click on one opens its game. */
-  StartPage(final Runnable open, final Runnable newMap, final Consumer<Path> openRecent) {
-    this(open, newMap, openRecent, RecentMaps.list());
+  StartPage(
+      final Runnable open,
+      final Runnable newMap,
+      final Runnable drawMap,
+      final Consumer<Path> openRecent) {
+    this(open, newMap, drawMap, openRecent, RecentMaps.list());
   }
 
   StartPage(
       final Runnable open,
       final Runnable newMap,
+      final Runnable drawMap,
       final Consumer<Path> openRecent,
       final List<Path> recentGames) {
     super(new GridBagLayout());
     this.openRecent = openRecent;
     final GridBagConstraints c = new GridBagConstraints();
     c.gridx = 0;
-    c.gridwidth = 2;
+    c.gridwidth = 3;
     c.insets = new Insets(0, 0, Theme.GAP_XS, 0);
     final JLabel heading = new JLabel("Eddie's Map Editor");
     heading.putClientProperty(FlatClientProperties.STYLE_CLASS, "h1");
@@ -103,7 +108,6 @@ final class StartPage extends JPanel {
             Theme.getSeparatorColor(),
             open),
         c);
-    c.insets = new Insets(0, 0, 0, 0);
     // without maps opened yet, the new map is the way to start
     column.add(
         newCard(
@@ -113,9 +117,18 @@ final class StartPage extends JPanel {
             recentGames.isEmpty() ? Theme.getAccentColor() : Theme.getSeparatorColor(),
             newMap),
         c);
+    c.insets = new Insets(0, 0, 0, 0);
+    column.add(
+        newCard(
+            Glyph.PENCIL,
+            "Draw a map…",
+            "Start from a blank sheet, a grid or a picture",
+            Theme.getSeparatorColor(),
+            drawMap),
+        c);
     c.gridx = 0;
     c.gridy = 3;
-    c.gridwidth = 2;
+    c.gridwidth = 3;
     c.fill = GridBagConstraints.HORIZONTAL;
     c.insets = new Insets(Theme.GAP_XXL, 0, 0, 0);
     recent.setLayout(new BoxLayout(recent, BoxLayout.Y_AXIS));

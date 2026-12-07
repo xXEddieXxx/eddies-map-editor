@@ -66,7 +66,10 @@ record MakerIcon(Glyph glyph, int size) implements Icon {
     FREEHAND,
     POLYLINE,
     CIRCLE,
+    RECTANGLE,
+    POLYGON,
     BRUSH,
+    BUCKET,
     SELECT,
     DECORATIONS,
     PENCIL,
@@ -318,6 +321,8 @@ record MakerIcon(Glyph glyph, int size) implements Icon {
         }
       }
       case CIRCLE -> g.drawOval(2, 3, 12, 10);
+      case RECTANGLE -> g.drawRect(2, 4, 12, 9);
+      case POLYGON -> g.drawPolygon(new int[] {3, 9, 14, 11, 2}, new int[] {5, 2, 7, 14, 12}, 5);
       case BRUSH -> {
         // a paint brush, its handle up right, its tip down left
         g.drawLine(15, 1, 9, 7);
@@ -328,6 +333,12 @@ record MakerIcon(Glyph glyph, int size) implements Icon {
         tip.curveTo(5, 15, 8, 13, 8, 11);
         tip.closePath();
         g.fill(tip);
+      }
+      case BUCKET -> {
+        // a pail with its handle, a drop of paint beside it
+        g.drawPolygon(new Polygon(new int[] {2, 11, 10, 3}, new int[] {6, 6, 14, 14}, 4));
+        g.drawArc(3, 2, 7, 8, 0, 180);
+        g.fillOval(12, 9, 3, 5);
       }
       case SELECT ->
           // a mouse pointer

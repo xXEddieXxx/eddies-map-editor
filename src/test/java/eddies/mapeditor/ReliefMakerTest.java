@@ -11,6 +11,7 @@ import java.awt.image.BufferedImage;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.stream.IntStream;
@@ -83,7 +84,9 @@ final class ReliefMakerTest {
             Set.of("Sea"),
             50,
             EnumSet.allOf(Touch.class),
-            Map.of());
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
 
     assertThat(part.getRGB(10, 20))
         .as("the coast and the texture at the same place")
@@ -156,7 +159,9 @@ final class ReliefMakerTest {
             "West", List.of(rectangle(40, 30, 140, 110)),
             "Far", List.of(rectangle(300, 30, 360, 110)));
     final Set<Touch> touches = EnumSet.allOf(Touch.class);
-    final BufferedImage old = ReliefMaker.make(map, before, Set.of("Sea"), 50, touches, Map.of());
+    final BufferedImage old =
+        ReliefMaker.make(
+            map, before, Set.of("Sea"), 50, touches, Map.of(), Optional.empty(), Labels.Layer.NONE);
 
     // when
     final BufferedImage remade =
@@ -166,10 +171,14 @@ final class ReliefMakerTest {
             merged,
             Set.of("Sea"),
             new ReliefMaker.Look(50, touches),
-            Map.of());
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
 
     // then
-    final BufferedImage anew = ReliefMaker.make(map, merged, Set.of("Sea"), 50, touches, Map.of());
+    final BufferedImage anew =
+        ReliefMaker.make(
+            map, merged, Set.of("Sea"), 50, touches, Map.of(), Optional.empty(), Labels.Layer.NONE);
     assertThat(old.getRGB(90, 70))
         .as("the border's shading was there")
         .isNotEqualTo(anew.getRGB(90, 70));
@@ -178,6 +187,48 @@ final class ReliefMakerTest {
         assertThat(remade.getRGB(x, y)).as("pixel %d, %d", x, y).isEqualTo(anew.getRGB(x, y));
       }
     }
+  }
+
+  @DisplayName("Painted terrain changes the relief where it was painted and nowhere else")
+  @Test
+  void paintedTerrain() {
+    // given a square of snow painted from (60, 60) to (100, 100), on land and sea
+    final BufferedImage raster = MapFiles.newTerrain(MAP.width, MAP.height);
+    for (int y = 60; y < 100; y++) {
+      for (int x = 60; x < 100; x++) {
+        raster.getRaster().setSample(x, y, 0, 1);
+      }
+    }
+    final MapFiles files =
+        MapFiles.none()
+            .withTerrain(Optional.of(raster))
+            .withProperty(MapFiles.TERRAIN_NAME + "1", "Snow");
+    final BufferedImage plain = givenRelief(EnumSet.noneOf(Touch.class));
+
+    // when
+    final BufferedImage painted =
+        ReliefMaker.make(
+            MAP,
+            givenPolygons(),
+            Set.of("Sea"),
+            50,
+            EnumSet.noneOf(Touch.class),
+            Map.of(),
+            Textures.terrain(files),
+            Labels.Layer.NONE);
+
+    // then
+    int changedInside = 0;
+    for (int y = 0; y < MAP.height; y++) {
+      for (int x = 0; x < MAP.width; x++) {
+        if (x < 60 || x >= 100 || y < 60 || y >= 100) {
+          assertThat(painted.getRGB(x, y)).as("pixel %d, %d", x, y).isEqualTo(plain.getRGB(x, y));
+        } else if (painted.getRGB(x, y) != plain.getRGB(x, y)) {
+          changedInside++;
+        }
+      }
+    }
+    assertThat(changedInside).as("the terrain shows where it was painted").isPositive();
   }
 
   @DisplayName("How a relief was made reads back from its text; another text is none")
@@ -208,11 +259,21 @@ final class ReliefMakerTest {
         Set.of("Sea"),
         50,
         EnumSet.noneOf(Touch.class),
-        Map.of("West", new Textures.Fill(texture, at)));
+        Map.of("West", new Textures.Fill(texture, at)),
+        Optional.empty(),
+        Labels.Layer.NONE);
   }
 
   private static BufferedImage givenRelief(final Set<Touch> touches) {
-    return ReliefMaker.make(MAP, givenPolygons(), Set.of("Sea"), 50, touches, Map.of());
+    return ReliefMaker.make(
+        MAP,
+        givenPolygons(),
+        Set.of("Sea"),
+        50,
+        touches,
+        Map.of(),
+        Optional.empty(),
+        Labels.Layer.NONE);
   }
 
   /** Two land territories side by side, from x 40 to 90 and 90 to 140, in a sea. */

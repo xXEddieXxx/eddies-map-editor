@@ -4,6 +4,8 @@
 
 The wizard makes a map from a picture in three steps and saves it in TripleA's maps folder,
 where TripleA finds it. Open it with File → New map… (Ctrl+N), or New map on the start page.
+**Draw a map…** on the start page is the same wizard for a map you draw: it starts from a blank
+sheet, a grid of territories or a picture, in two steps, Name and Start.
 
 ??? task "Make a map from a picture"
 
@@ -26,6 +28,25 @@ where TripleA finds it. Open it with File → New map… (Ctrl+N), or New map on
     2. Press **Skip** on the picture step.
     3. Type the nations and press **Create map**.
     4. Draw the borders later with Draw borders in [Territories](territories.md).
+
+??? task "Draw a map: a blank sheet, a grid or a picture"
+
+    1. On the start page, press **Draw a map…**. Type the name and press **Next**.
+    2. Under **How do you want to start?** choose one:
+        - **Blank sheet**: all sea. Type its **Width** and **Height** in pixels (200 to 7000).
+        - **Grid of territories**: land cut into cells on a sheet of that size. Choose squares
+          (4 neighbours, or 8 with diagonals), hexagons in straight rows or columns, or offset
+          squares like bricks, and how big the cells are: by their width or by how many columns
+          go across. The line below counts the territories that gives (2 to 10,000). Every cell
+          becomes a land territory named by row and column, A1, A2, B1, with its center and its
+          connections; the borders are drawn into the picture as black lines.
+        - **A picture**: a map picture you have, as in New map.
+    3. Press **Create map**. There is no nations step: once the territories are made, add who
+       plays in [Nations](nations.md).
+    4. The map opens in drawing mode in [Draw](draw.md): paint land and sea, part the land with
+       border lines (**Paint: Border**), then press **Done: make territories** in the bar under the header.
+       Once the territories are taken, every tool shows and Draw is gone; change the territories
+       later in Territories.
 
 ??? task "Save the map in another folder"
 
@@ -66,6 +87,16 @@ where TripleA finds it. Open it with File → New map… (Ctrl+N), or New map on
       picture's borders are not closed or not dark enough: fix the picture and choose it again.
     - A map without a picture is possible too: skip this step and draw the borders later with
       Draw borders in Territories.
+
+    **2 Start** (Draw a map)
+
+    - **Blank sheet**, **Grid of territories** or **A picture**; the line below says what each
+      gives.
+    - **Width** and **Height** of the sheet, 200 to 7000 pixels; a size out of range says so
+      below the field and Next waits.
+    - For the grid, its pattern and **Cells this wide** or **This many columns**, with the count
+      of rows, columns and territories below. Cells at the sheet's edge are cut to it.
+    - For a picture, the same drop zone and **Choose picture…** as New map's picture step.
 
     **3 Nations**
 

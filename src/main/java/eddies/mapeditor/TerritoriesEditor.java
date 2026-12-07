@@ -1062,6 +1062,11 @@ final class TerritoriesEditor implements Editor {
 
   /** A click on the map: paints the brush, if any, and chooses the territory. */
   void clickOnMap(final String territory) {
+    clickOnMap(territory, map.clicked());
+  }
+
+  /** As {@link #clickOnMap(String)}, the click at this point of the map, eg on an island. */
+  void clickOnMap(final String territory, final Point at) {
     if (mode == Mode.SPLIT || mode == Mode.DRAW) {
       // a click while drawing the line must not change the territory being cut
       return;
@@ -1070,7 +1075,10 @@ final class TerritoriesEditor implements Editor {
     commit();
     if (mode == Mode.MERGE && selected != null) {
       // the keeper stays chosen: each click brings it another part
-      if (!territory.equals(selected)) {
+      final Game game = project.game();
+      if (MapXml.isWater(game, territory) && !MapXml.isWater(game, selected)) {
+        addIsland(selected, territory, at);
+      } else if (!territory.equals(selected)) {
         merge(selected, territory);
       }
       return;
@@ -1284,7 +1292,9 @@ final class TerritoriesEditor implements Editor {
         map.showEditBanner(
             "Merging into "
                 + territory
-                + ": click each territory that belongs to it. Esc or Done ends.",
+                + ": click each territory that belongs to it"
+                + (MapXml.isWater(project.game(), territory) ? "" : ", or an island in the sea")
+                + ". Esc or Done ends.",
             this::endMode);
       }
       case DRAW -> {
@@ -1791,6 +1801,11 @@ final class TerritoriesEditor implements Editor {
         });
   }
 
+  /** Starts Draw borders, as its button does, eg for a test. */
+  void drawBorders() {
+    startMode(Mode.DRAW);
+  }
+
   /** The first texture's brush, so every textured territory shows its texture: from Map look. */
   void paintTextures() {
     paintWith(textureBrush(Textures.names(project.getFiles()).getFirst()));
@@ -1854,14 +1869,29 @@ final class TerritoriesEditor implements Editor {
     if (picture.isEmpty() || chosen.isEmpty() || !mayChangePicture()) {
       return;
     }
-    // about as near as a hand misses a line, on the screen at any zoom
-    final int reach = (int) Math.ceil(SNAP_PIXELS / map.zoom());
-    MapPicture.snapToBorders(picture.get(), line, reach)
+    drawSnapped(page, project, picture.get(), line, chosen.get(), map.zoom());
+  }
+
+  /**
+   * The line drawn into the picture as a border in the style, its ends brought to the border
+   * lines near them so the areas close, as one step; one ending far from any border is not
+   * drawn, said in a toast. Draw borders and Draw's Border paint both draw so.
+   *
+   * @param zoom the map's zoom, as the reach is about as near as a hand misses a line on screen
+   */
+  static void drawSnapped(
+      final Component page,
+      final MapProject project,
+      final BufferedImage picture,
+      final List<Point> line,
+      final MapPicture.LineStyle style,
+      final double zoom) {
+    final int reach = (int) Math.ceil(SNAP_PIXELS / zoom);
+    MapPicture.snapToBorders(picture, line, reach)
         .ifPresentOrElse(
             snapped ->
                 project.drawBorder(
-                    new MapProject.BorderLine(
-                        snapped, chosen.get().width(), chosen.get().color())),
+                    new MapProject.BorderLine(snapped, style.width(), style.color())),
             () ->
                 Dialogs.toast(
                     page,
@@ -1874,10 +1904,15 @@ final class TerritoriesEditor implements Editor {
    * growing over them, as one step.
    */
   void bordersErased(final List<Point> stroke) {
-    if (!mayChangePicture()) {
-      return;
+    if (mayChangePicture()) {
+      eraseBand(page, project, stroke, eraserWidth());
     }
-    if (!project.eraseBorders(stroke, eraserWidth())) {
+  }
+
+  /** The border lines under the band erased as one step; a toast when there were none. */
+  static void eraseBand(
+      final Component page, final MapProject project, final List<Point> stroke, final int width) {
+    if (!project.eraseBorders(stroke, width)) {
       Dialogs.toast(page, "! Nothing erased: no border line under the eraser.");
     }
   }
@@ -1892,9 +1927,14 @@ final class TerritoriesEditor implements Editor {
    * picture, as one step, so that they are one area for Make territories.
    */
   void borderErased(final MapFiles.SharedBorder border) {
-    if (!mayChangePicture()) {
-      return;
+    if (mayChangePicture()) {
+      eraseBorder(page, project, border);
     }
+  }
+
+  /** The whole border erased as one step, told in a toast with Undo where there is one. */
+  static void eraseBorder(
+      final Component page, final MapProject project, final MapFiles.SharedBorder border) {
     final String erased =
         "✓ Erased the border between " + border.first() + " and " + border.second();
     if (!project.eraseBorder(border)) {
@@ -2794,6 +2834,55 @@ final class TerritoriesEditor implements Editor {
     }
     Dialogs.toast(page, "✓ " + other + " is now part of " + keeper + ".");
     return true;
+  }
+
+  /**
+   * Adds the island the picture shows at the point in the sea zone to the land, in the background
+   * as the picture may first be put together from its tiles; on open sea or without a picture says
+   * why land and sea are not merged. Nothing is taken once the merge ended or the map changed.
+   */
+  private void addIsland(final String land, final String sea, final Point at) {
+    final Game game = project.game();
+    final MapFiles files = project.getFiles();
+    record Found(Optional<BufferedImage> picture, Optional<Polygon> island) {}
+    map.showProgress("Looking for an island…");
+    new SwingWorker<Found, Void>() {
+      @Override
+      protected Found doInBackground() {
+        final Optional<BufferedImage> picture = files.basePicture();
+        return new Found(picture, picture.flatMap(p -> files.islandAt(p, at, sea)));
+      }
+
+      @Override
+      protected void done() {
+        map.endProgress();
+        Found found = new Found(Optional.empty(), Optional.empty());
+        try {
+          found = get();
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+        } catch (final ExecutionException e) {
+          // as none found: the refusal below says what a click on the sea does
+        }
+        if (mode != Mode.MERGE || !land.equals(selected)) {
+          return;
+        }
+        if (project.game() != game || project.getFiles() != files) {
+          Dialogs.toast(page, "! The map changed meanwhile: click the island again.");
+          return;
+        }
+        // held, as Draw borders holds it, so the next click need not put the tiles together again
+        found.picture().filter(p -> files.picture().isEmpty()).ifPresent(project::holdPicture);
+        found
+            .island()
+            .ifPresentOrElse(
+                outline -> {
+                  project.addIsland(land, sea, outline);
+                  Dialogs.toast(page, "✓ Added an island to " + land, "Undo", project::undo);
+                },
+                () -> merge(land, sea));
+      }
+    }.execute();
   }
 
   /** What the other territory has that a merge drops, as the keeper keeps its own. */

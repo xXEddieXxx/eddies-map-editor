@@ -9,8 +9,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
+import javax.swing.DefaultButtonModel;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -69,6 +71,247 @@ final class BigPictureTest {
 
   private static boolean isBlack(final BufferedImage picture, final int x, final int y) {
     return (picture.getRGB(x, y) & 0xFFFFFF) == 0;
+  }
+
+  @DisplayName("Land painted into a picture over the limit: in place, the land saved with it")
+  @Test
+  void paintsLandInPlace() throws Exception {
+    // given
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    final Path land = project.getFolder().orElseThrow().resolve(MapFiles.LAND_FILE);
+
+    // when an island in the sea along the bottom
+    final boolean painted =
+        project.paintSurface(
+            List.of(new Point(290, 262), new Point(310, 262)),
+            30,
+            MapPicture.Surface.LAND,
+            new MapPicture.LineStyle(2, Color.BLACK));
+    project.save();
+
+    // then
+    assertThat(painted).as("painted").isTrue();
+    assertThat(project.getFiles().picture().orElseThrow())
+        .as("into the same picture")
+        .isSameAs(picture);
+    assertThat(picture.getRGB(300, 262)).as("land now").isEqualTo(MapCanvas.LAND.getRGB());
+    assertThat(project.canUndo()).as("no step to undo").isFalse();
+    assertThat(land).as("the land written with the picture's tiles").exists();
+  }
+
+  @DisplayName("An area filled on a picture over the limit: in place, refused without memory")
+  @Test
+  void fillsAreaInPlace() throws Exception {
+    // given
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    final List<String> refused = new ArrayList<>();
+    final List<Point> island = MapCanvas.rectangle(new Point(280, 250), new Point(320, 275));
+
+    // when
+    final boolean[] painted = new boolean[2];
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  new MapView(project, () -> {}, () -> {}, () -> {}),
+                  (region, taken, dropped, failed) -> {},
+                  () -> {}, new DefaultButtonModel());
+          editor.refuse = refused::add;
+          editor.askToDrawInPlace = text -> true;
+          editor.choose(DrawEditor.Paint.LAND, DrawEditor.Tool.RECTANGLE);
+          editor.freeMemory = () -> 0;
+          editor.outlined(island);
+          painted[0] = project.getFiles().land().isPresent();
+          editor.freeMemory = () -> Long.MAX_VALUE;
+          editor.outlined(island);
+          painted[1] = project.getFiles().land().isPresent();
+        });
+
+    // then
+    assertThat(painted[0]).as("no room: nothing filled").isFalse();
+    assertThat(refused).as("and said why").singleElement().asString().contains("memory");
+    assertThat(painted[1]).as("with room it fills").isTrue();
+    assertThat(project.getFiles().picture().orElseThrow())
+        .as("into the same picture")
+        .isSameAs(picture);
+    assertThat(picture.getRGB(300, 262)).as("land now").isEqualTo(MapCanvas.LAND.getRGB());
+    assertThat(project.canUndo()).as("no step to undo").isFalse();
+  }
+
+  @DisplayName("A bucket fill on a picture over the limit: in place, refused without memory")
+  @Test
+  void bucketFillsInPlace() throws Exception {
+    // given
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    final List<String> refused = new ArrayList<>();
+    final Point sea = new Point(300, 262);
+
+    // when
+    final boolean[] painted = new boolean[2];
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  new MapView(project, () -> {}, () -> {}, () -> {}),
+                  (region, taken, dropped, failed) -> {},
+                  () -> {}, new DefaultButtonModel());
+          editor.refuse = refused::add;
+          editor.askToDrawInPlace = text -> true;
+          editor.choose(DrawEditor.Paint.LAND, DrawEditor.Tool.BUCKET);
+          editor.freeMemory = () -> 0;
+          editor.filled(sea);
+          painted[0] = project.getFiles().land().isPresent();
+          editor.freeMemory = () -> Long.MAX_VALUE;
+          editor.filled(sea);
+          painted[1] = project.getFiles().land().isPresent();
+        });
+
+    // then
+    assertThat(painted[0]).as("no room: nothing filled").isFalse();
+    assertThat(refused).as("and said why").singleElement().asString().contains("memory");
+    assertThat(painted[1]).as("with room it fills").isTrue();
+    assertThat(project.getFiles().picture().orElseThrow())
+        .as("into the same picture")
+        .isSameAs(picture);
+    assertThat(picture.getRGB(20, 290))
+        .as("the whole sea land now")
+        .isEqualTo(MapCanvas.LAND.getRGB());
+    assertThat(picture.getRGB(20, 150))
+        .as("the land above as it was")
+        .isNotEqualTo(MapCanvas.LAND.getRGB());
+    assertThat(project.canUndo()).as("no step to undo").isFalse();
+    assertThat(project.drawnRegion())
+        .as("one region drawn, around the sea")
+        .hasValueSatisfying(r -> assertThat(r.contains(sea)).as("the click in it").isTrue());
+  }
+
+  @DisplayName("A bucket fill without memory for the land's copy is refused before any copy")
+  @Test
+  void bucketRefusedBeforeCopy() throws Exception {
+    // given
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final List<String> refused = new ArrayList<>();
+
+    // when land is filled on land, which only the flood would find out
+    final boolean filled =
+        project.fillSurface(
+            new Point(100, 50),
+            MapPicture.Surface.LAND,
+            new MapPicture.LineStyle(2, Color.BLACK),
+            0,
+            refused::add);
+
+    // then
+    assertThat(filled).as("nothing filled").isFalse();
+    assertThat(refused)
+        .as("refused before the land was copied and flooded")
+        .singleElement()
+        .asString()
+        .contains("memory");
+  }
+
+  @DisplayName("Draw on a picture over the limit: Cancel at the question paints nothing")
+  @Test
+  void drawToolAsksBeforePaintingInPlace() throws Exception {
+    // given
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    final int before = picture.getRGB(300, 262);
+    final List<String> asked = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  new MapView(project, () -> {}, () -> {}, () -> {}),
+                  (region, taken, dropped, failed) -> {},
+                  () -> {}, new DefaultButtonModel());
+          // Cancel
+          editor.askToDrawInPlace =
+              text -> {
+                asked.add(text);
+                return false;
+              };
+          editor.painted(List.of(new Point(290, 262), new Point(310, 262)));
+        });
+
+    // then
+    assertThat(asked).as("asked first").hasSize(1);
+    assertThat(picture.getRGB(300, 262)).as("Cancel: nothing painted").isEqualTo(before);
+    assertThat(project.getFiles().land()).as("nor the land").isEmpty();
+  }
+
+  @DisplayName("Terrain on a picture over the limit: without memory for a copy it is refused")
+  @Test
+  void terrainNeedsRoomOnBigPicture() throws Exception {
+    // given
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final List<String> refused = new ArrayList<>();
+    final List<Point> stroke = List.of(new Point(100, 100), new Point(200, 100));
+
+    // when
+    final boolean[] painted = new boolean[2];
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  new MapView(project, () -> {}, () -> {}, () -> {}),
+                  (region, taken, dropped, failed) -> {},
+                  () -> {}, new DefaultButtonModel());
+          editor.refuse = refused::add;
+          editor.chooseTexture(Optional.of("Forest"));
+          editor.freeMemory = () -> 0;
+          editor.painted(stroke);
+          painted[0] = project.getFiles().terrain().isPresent();
+          editor.freeMemory = () -> Long.MAX_VALUE;
+          editor.painted(stroke);
+          painted[1] = project.getFiles().terrain().isPresent();
+        });
+
+    // then
+    assertThat(painted[0]).as("no room: nothing painted").isFalse();
+    assertThat(refused).as("and said why").singleElement().asString().contains("memory");
+    assertThat(painted[1]).as("with room it paints").isTrue();
+  }
+
+  @DisplayName("Cells' borders into a picture over the limit change the picture itself, as drawn")
+  @Test
+  void drawsCellBordersInPlace() throws Exception {
+    // given two points in the land above the sea along the bottom
+    givenPicturesOverTheLimit();
+    final MapProject project = givenMapWithPictureHeld();
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    final PointCells.Borders borders =
+        PointCells.borders(
+            MapPicture.landOf(picture), List.of(new Point(100, 100), new Point(300, 100)), 1);
+
+    // when
+    final boolean drawn =
+        project.drawCellBorders(borders, new MapPicture.LineStyle(2, Color.BLACK));
+
+    // then
+    assertThat(drawn).as("drawn").isTrue();
+    assertThat(project.getFiles().picture().orElseThrow())
+        .as("into the same picture")
+        .isSameAs(picture);
+    assertThat(project.canUndo()).as("no step to undo").isFalse();
+    assertThat(project.drawnRegion())
+        .as("counted as drawn, for Make territories")
+        .hasValueSatisfying(region -> assertThat(region.contains(200, 100)).isTrue());
   }
 
   @DisplayName("A line into a picture over the limit changes the picture itself: no undo step")

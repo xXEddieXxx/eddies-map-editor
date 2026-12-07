@@ -827,7 +827,8 @@ final class MapLookEditor implements Editor {
             .collect(Collectors.toUnmodifiableSet());
     final ReliefOptions options = new ReliefOptions(files, water);
     if (Dialogs.ask(page, "Create relief", options.form, "Create relief")) {
-      makeRelief(files, game, water, options.strength.getValue(), options.touches());
+      makeRelief(
+          files, game, new ReliefMaker.Look(options.strength.getValue(), options.touches()));
     }
   }
 
@@ -847,6 +848,12 @@ final class MapLookEditor implements Editor {
     ReliefOptions(final MapFiles files, final Set<String> water) {
       this.files = files;
       this.water = water;
+      // as the relief was made last, or as Draw's coast row set it
+      final ReliefMaker.Look look =
+          ReliefMaker.Look.of(files.properties()).orElse(ReliefMaker.Look.FIRST);
+      strength.setValue(look.strength());
+      waves.setSelected(look.touches().contains(Touch.WAVES));
+      texture.setSelected(look.touches().contains(Touch.TEXTURE));
       fills = Textures.fills(files);
       area = previewArea(files, water, fills.keySet());
       under = pictureOf(files, area);
@@ -906,7 +913,14 @@ final class MapLookEditor implements Editor {
       final Graphics2D g = shown.createGraphics();
       g.drawImage(
           ReliefMaker.make(
-              area, files.polygons(), water, strength.getValue(), touches(), fills),
+              area,
+              files.polygons(),
+              water,
+              strength.getValue(),
+              touches(),
+              fills,
+              Textures.terrain(files),
+              Labels.Layer.of(files)),
           0,
           0,
           null);
@@ -916,24 +930,13 @@ final class MapLookEditor implements Editor {
   }
 
   /** Makes the relief of the whole map in the background; taken if the map is still the same. */
-  private void makeRelief(
-      final MapFiles files,
-      final Game game,
-      final Set<String> water,
-      final int strength,
-      final Set<Touch> touches) {
+  private void makeRelief(final MapFiles files, final Game game, final ReliefMaker.Look look) {
     making = true;
     fill();
     new SwingWorker<BufferedImage, Void>() {
       @Override
       protected BufferedImage doInBackground() {
-        return ReliefMaker.make(
-            new Rectangle(files.size()),
-            files.polygons(),
-            water,
-            strength,
-            touches,
-            Textures.fills(files));
+        return wholeRelief(files, game, look);
       }
 
       @Override
@@ -956,9 +959,25 @@ final class MapLookEditor implements Editor {
           Dialogs.toast(page, "! The map changed while the relief was made. Create it again.");
           return;
         }
-        project.setRelief(relief, new ReliefMaker.Look(strength, touches));
+        project.setRelief(relief, look);
       }
     }.execute();
+  }
+
+  /** The relief of the whole map in the look, as Create relief makes it; slow, for the background. */
+  static BufferedImage wholeRelief(
+      final MapFiles files, final Game game, final ReliefMaker.Look look) {
+    return ReliefMaker.make(
+        new Rectangle(files.size()),
+        files.polygons(),
+        files.polygons().keySet().stream()
+            .filter(t -> MapXml.isWater(game, t))
+            .collect(Collectors.toUnmodifiableSet()),
+        look.strength(),
+        look.touches(),
+        Textures.fills(files),
+        Textures.terrain(files),
+        Labels.Layer.of(files));
   }
 
   /**

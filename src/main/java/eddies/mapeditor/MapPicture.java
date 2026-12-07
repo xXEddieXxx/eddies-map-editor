@@ -7,11 +7,14 @@ import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
+import java.awt.Shape;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
+import java.awt.image.WritableRaster;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -22,7 +25,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 
@@ -59,6 +64,11 @@ final class MapPicture {
   private static final int GROW = 2;
   // a smaller area holding a known point is still kept, from this many pixels, not a speck
   private static final int MIN_KNOWN_AREA = 30;
+  // the widest gap in a line closed where it joins areas the map knows apart; an eraser's band is
+  // wider, so a border erased on purpose stays open
+  private static final int GAP = 1;
+  // how far around a pixel is looked to tell whether it is on the land or the sea side of a coast
+  private static final int COAST_RADIUS = 2;
   // the 8 neighbours of a pixel, clockwise on the screen, starting west
   private static final int[] DX = {-1, -1, 0, 1, 1, 1, 0, -1};
   private static final int[] DY = {0, -1, -1, -1, 0, 1, 1, 1};
@@ -96,7 +106,8 @@ final class MapPicture {
     this.known = List.copyOf(known);
   }
 
-  private static int minArea(final BufferedImage image) {
+  /** The least area of a territory Make territories keeps, in pixels. */
+  static int minArea(final BufferedImage image) {
     return Math.max(30, image.getWidth() * image.getHeight() / 20_000);
   }
 
@@ -309,11 +320,15 @@ final class MapPicture {
   }
 
   /** A pixel of the picture's lines ({@link #lines}), or one outside it: the edge stops areas too. */
-  private static boolean isBorderAt(final BufferedImage image, final Point at) {
-    if (at.x < 0 || at.y < 0 || at.x >= image.getWidth() || at.y >= image.getHeight()) {
+  static boolean isBorderAt(final BufferedImage image, final Point at) {
+    return isBorderAt(image, at.x, at.y);
+  }
+
+  private static boolean isBorderAt(final BufferedImage image, final int x, final int y) {
+    if (x < 0 || y < 0 || x >= image.getWidth() || y >= image.getHeight()) {
       return true;
     }
-    return isBorder(image.getRGB(at.x, at.y)) || isThinLineAt(image, at.x, at.y);
+    return isBorder(image.getRGB(x, y)) || isThinLineAt(image, x, y);
   }
 
   /** {@link #isThinLine} of a pixel of the picture. */
@@ -699,6 +714,7 @@ final class MapPicture {
         }
       }
     }
+    next = partedAtGapsAndCoasts(all, stack, next);
     // shortcut: a point is any territory's center, so a sea zone's center on an islet keeps that
     // islet as an area of its own; pass whether a point is sea if a map shows that
     final Set<Integer> holdingKnown = new HashSet<>();
@@ -717,6 +733,139 @@ final class MapPicture {
     return kept;
   }
 
+  /**
+   * Parts an area holding two or more known points where its lines have gaps of {@link #GAP}
+   * px, eg a missing pixel in 1911's border of Alsace and Champagne, and, with points on land
+   * and at sea, along the coast, eg an island whose coast line was erased; only if that parts the
+   * points, as an area without them may have a narrow neck that is meant.
+   *
+   * @return the next free label
+   */
+  private int partedAtGapsAndCoasts(
+      final List<Region> all, final int[] stack, final int firstFree) {
+    final Map<Integer, List<Integer>> knownIn = new HashMap<>();
+    known.stream()
+        .filter(p -> p.x >= 0 && p.y >= 0 && p.x < width && p.y < height)
+        .map(p -> p.y * width + p.x)
+        .distinct()
+        .filter(p -> labels[p] > 0)
+        .forEach(p -> knownIn.computeIfAbsent(labels[p], l -> new ArrayList<>()).add(p));
+    knownIn.values().removeIf(points -> points.size() < 2);
+    final Map<Integer, IntStream.Builder> pixelsOf = new HashMap<>();
+    knownIn.keySet().forEach(label -> pixelsOf.put(label, IntStream.builder()));
+    for (int p = 0; p < labels.length; p++) {
+      final IntStream.Builder of = pixelsOf.get(labels[p]);
+      if (of != null) {
+        of.add(p);
+      }
+    }
+    // by pixel, whether it is on the sea side of a coast; set only within the area being parted
+    final boolean[] water = knownIn.isEmpty() ? new boolean[0] : new boolean[labels.length];
+    int next = firstFree;
+    for (final Map.Entry<Integer, List<Integer>> entry : knownIn.entrySet()) {
+      final int label = entry.getKey();
+      final int[] pixels = pixelsOf.get(label).build().toArray();
+      // a known point stays in an area, so the area holding it is kept
+      final int[] gaps =
+          Arrays.stream(pixels).filter(p -> inGap(p) && !entry.getValue().contains(p)).toArray();
+      Arrays.stream(gaps).forEach(p -> labels[p] = -1);
+      Arrays.stream(pixels).filter(p -> labels[p] == label).forEach(p -> labels[p] = 0);
+      final boolean coast = markedSeaSide(pixels, entry.getValue(), water);
+      final Joins joins = coast ? (p, n) -> water[p] == water[n] : (p, n) -> true;
+      final List<Region> parts = new ArrayList<>();
+      for (final int p : pixels) {
+        if (labels[p] == 0) {
+          parts.add(fill(p, next++, stack, joins));
+        }
+      }
+      Arrays.stream(pixels).forEach(p -> water[p] = false);
+      final Set<Integer> withKnown =
+          entry.getValue().stream().map(p -> labels[p]).collect(Collectors.toSet());
+      if (withKnown.size() > 1) {
+        all.removeIf(r -> r.label() == label);
+        // a pocket on the other side of a coast, eg a lake without a line, stays a hole in its part
+        // shortcut: a pocket on the area's edge leaves a gap that grow closes only 2 px of; give
+        // it to the part it touches if such pictures show gaps between outlines
+        parts.stream()
+            .filter(r -> withKnown.contains(r.label()) || !coast && r.area() >= MIN_KNOWN_AREA)
+            .forEach(all::add);
+      } else {
+        Arrays.stream(pixels).forEach(p -> labels[p] = label);
+      }
+    }
+    return next;
+  }
+
+  /**
+   * With known points both on land and at sea, marks the area's pixels on the sea side of its
+   * coast, which the fill then does not cross; a side is what most pixels around say, so a river
+   * or a wave line is no coast.
+   *
+   * @return whether the area has known points on both sides
+   */
+  // shortcut: a sea zone's center on an islet without a line reads as land; pass whether a known
+  // point is sea if such maps part wrongly
+  private boolean markedSeaSide(
+      final int[] pixels, final List<Integer> points, final boolean[] water) {
+    if (points.stream().map(this::isWaterAround).distinct().count() < 2) {
+      return false;
+    }
+    Arrays.stream(pixels).filter(this::isWaterAround).forEach(p -> water[p] = true);
+    return true;
+  }
+
+  /** Whether most of the free pixels within {@link #COAST_RADIUS} px look like sea. */
+  private boolean isWaterAround(final int p) {
+    final int x = p % width;
+    final int y = p / width;
+    int water = 0;
+    int free = 0;
+    final int right = Math.min(width - 1, x + COAST_RADIUS);
+    final int bottom = Math.min(height - 1, y + COAST_RADIUS);
+    for (int ny = Math.max(0, y - COAST_RADIUS); ny <= bottom; ny++) {
+      for (int nx = Math.max(0, x - COAST_RADIUS); nx <= right; nx++) {
+        final int n = ny * width + nx;
+        if (labels[n] != -1) {
+          free++;
+          water += isWater(rgb[n]) ? 1 : 0;
+        }
+      }
+    }
+    return water * 2 > free;
+  }
+
+  /** Whether the fill goes on from a pixel to its neighbour. */
+  @FunctionalInterface
+  private interface Joins {
+    boolean joins(int pixel, int neighbour);
+  }
+
+  /** Whether a free pixel lies between line pixels at most {@link #GAP} px off on both sides. */
+  private boolean inGap(final int p) {
+    final int x = p % width;
+    final int y = p / width;
+    for (int d = 0; d < 4; d++) {
+      if (lineWithinGap(x, y, DX[d], DY[d]) && lineWithinGap(x, y, -DX[d], -DY[d])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean lineWithinGap(final int x, final int y, final int dx, final int dy) {
+    for (int step = 1; step <= GAP; step++) {
+      final int nx = x + dx * step;
+      final int ny = y + dy * step;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) {
+        return false;
+      }
+      if (labels[ny * width + nx] == -1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** A dark or mostly transparent pixel, part of a border line. */
   static boolean isBorder(final int argb) {
     final int alpha = argb >>> 24;
@@ -728,6 +877,10 @@ final class MapPicture {
 
   /** Labels the 4-connected area at the start pixel, with a stack instead of recursion. */
   private Region fill(final int start, final int label, final int[] stack) {
+    return fill(start, label, stack, (p, n) -> true);
+  }
+
+  private Region fill(final int start, final int label, final int[] stack, final Joins joins) {
     int top = 0;
     stack[top++] = start;
     labels[start] = label;
@@ -754,7 +907,7 @@ final class MapPicture {
         y < height - 1 ? p + width : -1
       };
       for (final int n : around) {
-        if (n >= 0 && labels[n] == 0) {
+        if (n >= 0 && labels[n] == 0 && joins.joins(p, n)) {
           labels[n] = label;
           stack[top++] = n;
         }
@@ -764,9 +917,15 @@ final class MapPicture {
   }
 
   private static boolean isWater(final Region region) {
-    final long r = region.sumR() / region.area();
-    final long g = region.sumG() / region.area();
-    final long b = region.sumB() / region.area();
+    final long area = region.area();
+    return isWater(region.sumR() / area, region.sumG() / area, region.sumB() / area);
+  }
+
+  private static boolean isWater(final int rgb) {
+    return isWater((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+  }
+
+  private static boolean isWater(final long r, final long g, final long b) {
     // pale sea blue too, eg 221 240 246, but not a greenish land
     return b > r + 15 && b > g;
   }
@@ -998,5 +1157,530 @@ final class MapPicture {
   /** The label of the pixel, -1 outside the picture. */
   private int labelAt(final int x, final int y) {
     return x < 0 || y < 0 || x >= width || y >= height ? -1 : labels[y * width + x];
+  }
+
+  /** What the Draw tool's brush paints: land or sea. */
+  enum Surface {
+    LAND,
+    SEA
+  }
+
+  // rows of the picture read at once to find its land
+  private static final int LAND_BAND = 256;
+  // the pixels around a line pixel that say whether it lies in land or sea
+  private static final int LAND_REACH = 3;
+  // a coast line at most so wide, whatever width the picture's lines have
+  private static final int MOST_COAST = 4;
+  // a coast line there was at most so wide, eg a loaded picture's, so none of it is left inside
+  // land painted beyond it
+  static final int OLD_COAST = 6;
+
+  /**
+   * The picture's land and sea, a bit per pixel, land set: water where the color says so ({@link
+   * #isWater(int)}), a line pixel land when a pixel near it that is no line is land, so a coast
+   * line belongs to its land, however wide; read in bands of rows, as the picture may be huge.
+   */
+  static BufferedImage landOf(final BufferedImage picture) {
+    final int w = picture.getWidth();
+    final int h = picture.getHeight();
+    final BufferedImage land = new BufferedImage(w, h, BufferedImage.TYPE_BYTE_BINARY);
+    final WritableRaster raster = land.getRaster();
+    for (int top = 0; top < h; top += LAND_BAND) {
+      // the band with the rows around it a line pixel looks at
+      final int from = Math.max(0, top - LAND_REACH);
+      final int to = Math.min(h, top + LAND_BAND + LAND_REACH);
+      final int[] pixels = picture.getRGB(0, from, w, to - from, null, 0, w);
+      for (int y = top; y < Math.min(h, top + LAND_BAND); y++) {
+        for (int x = 0; x < w; x++) {
+          final int rgb = pixels[(y - from) * w + x];
+          final boolean isLand =
+              isBorder(rgb)
+                  ? landNear(pixels, w, to - from, x, y - from)
+                  : !isWater(rgb & 0xFFFFFF);
+          raster.setSample(x, y, 0, isLand ? 1 : 0);
+        }
+      }
+    }
+    return land;
+  }
+
+  /** Whether a pixel near this line pixel is land, or none near it is anything but line. */
+  private static boolean landNear(
+      final int[] pixels, final int w, final int h, final int x, final int y) {
+    boolean sea = false;
+    for (int py = Math.max(0, y - LAND_REACH); py <= Math.min(h - 1, y + LAND_REACH); py++) {
+      for (int px = Math.max(0, x - LAND_REACH); px <= Math.min(w - 1, x + LAND_REACH); px++) {
+        final int rgb = pixels[py * w + px];
+        if (!isBorder(rgb)) {
+          if (!isWater(rgb & 0xFFFFFF)) {
+            return true;
+          }
+          sea = true;
+        }
+      }
+    }
+    return !sea;
+  }
+
+  /** A copy of the land with the brush's area made land or sea. */
+  static BufferedImage withPainted(
+      final BufferedImage land, final Shape brush, final Surface surface) {
+    final BufferedImage painted =
+        new BufferedImage(land.getColorModel(), land.copyData(null), false, null);
+    final Graphics2D g = painted.createGraphics();
+    g.setColor(surface == Surface.LAND ? Color.WHITE : Color.BLACK);
+    g.fill(brush);
+    g.dispose();
+    return painted;
+  }
+
+  /**
+   * The land after a fill, the box of every pixel it changed, and the runs of rows it filled, one
+   * pixel high each.
+   */
+  record FilledLand(BufferedImage after, Rectangle bounds, List<Rectangle> runs) {}
+
+  /**
+   * A copy of the land with the area at the seed made the surface: the pixels of the seed's
+   * surface reached from it without crossing a line of the picture ({@link #isBorderAt}) or a gap
+   * in one ({@link #inGapOf}), then the line pixels near them as {@link #landOf} would find them
+   * now, so a line between two seas becomes the coast of land filled beside it and an island's
+   * coast ring goes with the island. Besides the copy, it holds a bit per pixel of the rows it
+   * reaches; the picture is read in bands. Empty when the seed lies on a line, off the picture or
+   * on the surface already.
+   */
+  static Optional<FilledLand> filledLand(
+      final BufferedImage land, final BufferedImage picture, final Point seed, final Surface to) {
+    final int w = land.getWidth();
+    final int h = land.getHeight();
+    final int target = to == Surface.LAND ? 1 : 0;
+    if (isBorderAt(picture, seed)
+        || isNarrowAt(picture, seed)
+        || land.getRaster().getSample(seed.x, seed.y, 0) == target) {
+      return Optional.empty();
+    }
+    final BufferedImage after =
+        new BufferedImage(land.getColorModel(), land.copyData(null), false, null);
+    final WritableRaster raster = after.getRaster();
+    // a pixel filled is of the target surface: the land after is the visited set too
+    final long[][] lineRows = new long[h][];
+    final IntPredicate open =
+        p ->
+            raster.getSample(p % w, p / w, 0) != target
+                && !isLineIn(lineRows, picture, p % w, p / w)
+                && !inGapOf(lineRows, picture, p % w, p / w);
+    final List<Rectangle> runs = new ArrayList<>();
+    final ArrayDeque<Integer> seeds = new ArrayDeque<>();
+    seeds.push(seed.y * w + seed.x);
+    while (!seeds.isEmpty()) {
+      final int p = seeds.pop();
+      if (!open.test(p)) {
+        continue;
+      }
+      final int y = p / w;
+      int left = p % w;
+      int right = left;
+      while (left > 0 && open.test(y * w + left - 1)) {
+        left--;
+      }
+      while (right < w - 1 && open.test(y * w + right + 1)) {
+        right++;
+      }
+      for (int x = left; x <= right; x++) {
+        raster.setSample(x, y, 0, target);
+      }
+      runs.add(new Rectangle(left, y, right - left + 1, 1));
+      // a seed per run of open pixels in the rows above and below
+      for (final int row : new int[] {y - 1, y + 1}) {
+        if (row < 0 || row >= h) {
+          continue;
+        }
+        boolean inRun = false;
+        for (int x = left; x <= right; x++) {
+          final boolean isOpen = open.test(row * w + x);
+          if (isOpen && !inRun) {
+            seeds.push(row * w + x);
+          }
+          inRun = isOpen;
+        }
+      }
+    }
+    if (runs.isEmpty()) {
+      return Optional.empty();
+    }
+    final Rectangle bounds = new Rectangle(runs.getFirst());
+    runs.forEach(bounds::add);
+    // a gap's pixels beside the area filled too, but no further, eg a notch in the coast's stairs
+    runs.addAll(gapsBeside(land, after, picture, lineRows, bounds, target));
+    runs.forEach(bounds::add);
+    final List<Point> turned = linesTurned(land, after, picture, bounds, target);
+    // set after all are decided, as landOf decides by the pixels that are no line alone
+    for (final Point p : turned) {
+      raster.setSample(p.x, p.y, 0, target);
+      bounds.add(new Rectangle(p.x, p.y, 1, 1));
+    }
+    return Optional.of(new FilledLand(after, bounds, joined(runs)));
+  }
+
+  /**
+   * Whether the pixel lies in a gap of a line or a channel too narrow for the bucket ({@link
+   * #inGapOf}), which then fills nothing there.
+   */
+  static boolean isNarrowAt(final BufferedImage picture, final Point at) {
+    return !isBorderAt(picture, at)
+        && inGapOf(new long[picture.getHeight()][], picture, at.x, at.y);
+  }
+
+  /**
+   * The runs with those of the same columns in rows one below another joined into one rectangle,
+   * as an Area of a rectangle per row grows slow on big fills.
+   */
+  private static List<Rectangle> joined(final List<Rectangle> runs) {
+    final List<Rectangle> sorted =
+        runs.stream()
+            .sorted(
+                Comparator.comparingInt((Rectangle r) -> r.x)
+                    .thenComparingInt(r -> r.width)
+                    .thenComparingInt(r -> r.y))
+            .toList();
+    final List<Rectangle> joined = new ArrayList<>();
+    for (final Rectangle run : sorted) {
+      final Rectangle last = joined.isEmpty() ? null : joined.getLast();
+      if (last != null
+          && last.x == run.x
+          && last.width == run.width
+          && last.y + last.height >= run.y) {
+        last.height = Math.max(last.height, run.y + run.height - last.y);
+      } else {
+        joined.add(new Rectangle(run));
+      }
+    }
+    return List.copyOf(joined);
+  }
+
+  /**
+   * The pixels in a gap ({@link #inGapOf}) of the seed's surface beside the pixels filled in the
+   * box, set to the target surface, each as a run of one pixel.
+   */
+  private static List<Rectangle> gapsBeside(
+      final BufferedImage before,
+      final BufferedImage after,
+      final BufferedImage picture,
+      final long[][] lineRows,
+      final Rectangle bounds,
+      final int target) {
+    final Rectangle box = new Rectangle(bounds);
+    box.grow(1, 1);
+    box.setBounds(box.intersection(new Rectangle(after.getWidth(), after.getHeight())));
+    final WritableRaster raster = after.getRaster();
+    final List<Rectangle> gaps = new ArrayList<>();
+    for (int y = box.y; y < box.y + box.height; y++) {
+      for (int x = box.x; x < box.x + box.width; x++) {
+        if (raster.getSample(x, y, 0) != target
+            && !isLineIn(lineRows, picture, x, y)
+            && besideFilled(before, after, x, y)
+            && inGapOf(lineRows, picture, x, y)) {
+          gaps.add(new Rectangle(x, y, 1, 1));
+        }
+      }
+    }
+    gaps.forEach(gap -> raster.setSample(gap.x, gap.y, 0, target));
+    return gaps;
+  }
+
+  /** Whether a pixel across or down from this one was filled: its land changed. */
+  private static boolean besideFilled(
+      final BufferedImage before, final BufferedImage after, final int x, final int y) {
+    for (int d = 0; d < 4; d++) {
+      final int nx = x + SIDE_DX[d];
+      final int ny = y + SIDE_DY[d];
+      if (nx >= 0
+          && ny >= 0
+          && nx < after.getWidth()
+          && ny < after.getHeight()
+          && isLand(after, nx, ny) != isLand(before, nx, ny)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The line pixels within {@link #LAND_REACH} of the box that turn to the target surface, each
+   * seeing the pixels around it as {@link #landOf} does; the picture read in bands of rows.
+   */
+  private static List<Point> linesTurned(
+      final BufferedImage before,
+      final BufferedImage after,
+      final BufferedImage picture,
+      final Rectangle bounds,
+      final int target) {
+    final Rectangle sheet = new Rectangle(picture.getWidth(), picture.getHeight());
+    final Rectangle checked = new Rectangle(bounds);
+    checked.grow(LAND_REACH, LAND_REACH);
+    checked.setBounds(checked.intersection(sheet));
+    final List<Point> turned = new ArrayList<>();
+    for (int top = checked.y; top < checked.y + checked.height; top += LAND_BAND) {
+      final int end = Math.min(checked.y + checked.height, top + LAND_BAND);
+      // a line pixel at the band's edge sees as far beyond it as landOf
+      final Rectangle read = new Rectangle(checked.x, top, checked.width, end - top);
+      read.grow(LAND_REACH, LAND_REACH);
+      read.setBounds(read.intersection(sheet));
+      final int[] pixels =
+          picture.getRGB(read.x, read.y, read.width, read.height, null, 0, read.width);
+      for (int y = top; y < end; y++) {
+        for (int x = checked.x; x < checked.x + checked.width; x++) {
+          final int i = (y - read.y) * read.width + x - read.x;
+          if (isBorder(pixels[i]) && after.getRaster().getSample(x, y, 0) != target) {
+            lineNowOf(before, after, pixels, read, x, y, target).ifPresent(turned::add);
+          }
+        }
+      }
+    }
+    return turned;
+  }
+
+  /**
+   * Whether the pixel lies in a gap of a line: line pixels left and right of it, or above and
+   * below, at most {@link #GAP} + 1 px off, so a fill does not run through a line left open by a
+   * pixel or two; not across, as a pixel in a step of a line's stairs has line on both of those.
+   */
+  private static boolean inGapOf(
+      final long[][] rows, final BufferedImage picture, final int x, final int y) {
+    return lineNear(rows, picture, x, y, 1, 0) && lineNear(rows, picture, x, y, -1, 0)
+        || lineNear(rows, picture, x, y, 0, 1) && lineNear(rows, picture, x, y, 0, -1);
+  }
+
+  private static boolean lineNear(
+      final long[][] rows,
+      final BufferedImage picture,
+      final int x,
+      final int y,
+      final int dx,
+      final int dy) {
+    for (int step = 1; step <= GAP + 1; step++) {
+      final int nx = x + dx * step;
+      final int ny = y + dy * step;
+      if (nx < 0 || ny < 0 || nx >= picture.getWidth() || ny >= picture.getHeight()) {
+        return false;
+      }
+      if (isLineIn(rows, picture, nx, ny)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * {@link #isBorderAt} of a pixel in the picture, its row read at once the first time and kept
+   * as bits, as reading pixel by pixel took most of a fill's time.
+   */
+  private static boolean isLineIn(
+      final long[][] rows, final BufferedImage picture, final int x, final int y) {
+    if (rows[y] == null) {
+      final int w = picture.getWidth();
+      final int[] rgb = picture.getRGB(0, y, w, 1, null, 0, w);
+      final long[] row = new long[(w + 63) / 64];
+      for (int i = 0; i < w; i++) {
+        final boolean maybeThin = luminance(rgb[i]) <= 255 - LINE_CONTRAST && isGrey(rgb[i]);
+        if (isBorder(rgb[i]) || maybeThin && isThinLineAt(picture, i, y)) {
+          row[i >> 6] |= 1L << i;
+        }
+      }
+      rows[y] = row;
+    }
+    return (rows[y][x >> 6] & 1L << x) != 0;
+  }
+
+  /**
+   * The line pixel, if it becomes the target surface: a pixel near it was filled, and {@link
+   * #landNear} says so of the land after.
+   */
+  private static Optional<Point> lineNowOf(
+      final BufferedImage before,
+      final BufferedImage after,
+      final int[] pixels,
+      final Rectangle lines,
+      final int x,
+      final int y,
+      final int target) {
+    boolean filledNear = false;
+    boolean landNear = false;
+    boolean seaNear = false;
+    for (int py = Math.max(lines.y, y - LAND_REACH);
+        py <= Math.min(lines.y + lines.height - 1, y + LAND_REACH);
+        py++) {
+      for (int px = Math.max(lines.x, x - LAND_REACH);
+          px <= Math.min(lines.x + lines.width - 1, x + LAND_REACH);
+          px++) {
+        if (!isBorder(pixels[(py - lines.y) * lines.width + px - lines.x])) {
+          final boolean isLand = isLand(after, px, py);
+          filledNear |= isLand != isLand(before, px, py);
+          landNear |= isLand;
+          seaNear |= !isLand;
+        }
+      }
+    }
+    final boolean land = landNear || !seaNear;
+    return filledNear && (land ? 1 : 0) == target ? Optional.of(new Point(x, y)) : Optional.empty();
+  }
+
+  /**
+   * Colors the part of the picture, which starts at the point given, where land and sea changed
+   * within the box: a pixel that became land or sea gets its color, land beside sea the coast
+   * line, a coast pixel no longer one its color again, also a line pixel of a wider coast there
+   * was; every other pixel stays, eg a border line
+   * drawn inside the land.
+   *
+   * @return whether a pixel changed
+   */
+  static boolean paintSurface(
+      final BufferedImage part,
+      final Point at,
+      final BufferedImage before,
+      final BufferedImage after,
+      final Rectangle within,
+      final LineStyle coast) {
+    final int reach = Math.clamp(coast.width(), 1, MOST_COAST);
+    final Rectangle box = new Rectangle(within);
+    box.grow(OLD_COAST + 1, OLD_COAST + 1);
+    final Rectangle painted =
+        box.intersection(new Rectangle(at.x, at.y, part.getWidth(), part.getHeight()))
+            .intersection(new Rectangle(after.getWidth(), after.getHeight()));
+    final int line = coast.color().getRGB();
+    final int landColor = MapCanvas.LAND.getRGB();
+    final int seaColor = MapCanvas.SEA.getRGB();
+    // decided on the part as it was, then set: a pixel colored would change its neighbours' lines
+    final int[] colors = new int[Math.max(0, painted.width) * Math.max(0, painted.height)];
+    for (int y = painted.y; y < painted.y + painted.height; y++) {
+      for (int x = painted.x; x < painted.x + painted.width; x++) {
+        final boolean isLand = isLand(after, x, y);
+        final boolean turned = isLand != isLand(before, x, y);
+        final boolean wasCoast =
+            isCoast(before, x, y, reach)
+                || (isOldCoast(part, at, before, x, y) && !isCoast(after, x, y, OLD_COAST));
+        final boolean isCoast = isCoast(after, x, y, reach);
+        final int color;
+        if (isCoast && (turned || !wasCoast)) {
+          color = line;
+        } else if (!isCoast && (turned || wasCoast)) {
+          color = isLand ? landColor : seaColor;
+        } else {
+          continue;
+        }
+        colors[(y - painted.y) * painted.width + x - painted.x] = color;
+      }
+    }
+    boolean changed = false;
+    for (int p = 0; p < colors.length; p++) {
+      final int x = painted.x + p % painted.width - at.x;
+      final int y = painted.y + p / painted.width - at.y;
+      if (colors[p] != 0 && part.getRGB(x, y) != colors[p]) {
+        part.setRGB(x, y, colors[p]);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Whether the pixel is part of a coast line there was: line pixels from it across or down to the
+   * old sea, at most {@value #OLD_COAST}, and land that is no line as near on the other side; not
+   * a border's end where it meets the coast, nor a line running along the coast inland.
+   */
+  private static boolean isOldCoast(
+      final BufferedImage part,
+      final Point at,
+      final BufferedImage before,
+      final int x,
+      final int y) {
+    if (!isLand(before, x, y) || !isLineAt(part, at, x, y)) {
+      return false;
+    }
+    for (final int[] d : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+      if (lineToSea(part, at, before, x, y, d[0], d[1])
+          && landBeyondLine(part, at, x, y, -d[0], -d[1])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether only line pixels lie between the pixel and the old sea that way, near enough. */
+  private static boolean lineToSea(
+      final BufferedImage part,
+      final Point at,
+      final BufferedImage before,
+      final int x,
+      final int y,
+      final int dx,
+      final int dy) {
+    for (int k = 1; k <= OLD_COAST; k++) {
+      if (isSea(before, x + k * dx, y + k * dy)) {
+        return true;
+      }
+      if (!isLineAt(part, at, x + k * dx, y + k * dy)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /** Whether land that is no line lies that way within {@value #OLD_COAST} pixels. */
+  private static boolean landBeyondLine(
+      final BufferedImage part, final Point at, final int x, final int y, final int dx,
+      final int dy) {
+    for (int k = 1; k <= OLD_COAST; k++) {
+      final int px = x + k * dx - at.x;
+      final int py = y + k * dy - at.y;
+      if (px < 0 || py < 0 || px >= part.getWidth() || py >= part.getHeight()) {
+        return false;
+      }
+      if (!isBorder(part.getRGB(px, py))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A line pixel of the part, which starts at the point given; none outside it. */
+  private static boolean isLineAt(
+      final BufferedImage part, final Point at, final int x, final int y) {
+    final int px = x - at.x;
+    final int py = y - at.y;
+    return px >= 0
+        && py >= 0
+        && px < part.getWidth()
+        && py < part.getHeight()
+        && isBorder(part.getRGB(px, py));
+  }
+
+  private static boolean isLand(final BufferedImage land, final int x, final int y) {
+    return land.getRaster().getSample(x, y, 0) != 0;
+  }
+
+  /** Land with sea at most so many pixels away across or down; the map's edge is no sea. */
+  private static boolean isCoast(
+      final BufferedImage land, final int x, final int y, final int reach) {
+    if (!isLand(land, x, y)) {
+      return false;
+    }
+    for (int d = 1; d <= reach; d++) {
+      if (isSea(land, x - d, y)
+          || isSea(land, x + d, y)
+          || isSea(land, x, y - d)
+          || isSea(land, x, y + d)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isSea(final BufferedImage land, final int x, final int y) {
+    return x >= 0
+        && y >= 0
+        && x < land.getWidth()
+        && y < land.getHeight()
+        && !isLand(land, x, y);
   }
 }

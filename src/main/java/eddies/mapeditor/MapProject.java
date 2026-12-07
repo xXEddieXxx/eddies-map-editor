@@ -8,15 +8,20 @@ import games.strategy.triplea.ui.mapdata.PlayerColors;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
+import java.awt.Shape;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBuffer;
+import java.awt.image.DataBufferByte;
+import java.awt.image.Raster;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
@@ -43,6 +49,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -197,9 +204,14 @@ final class MapProject {
       this(game, files, texts, Optional.empty());
     }
 
-    /** The pictures the step holds in memory: the map's and its relief, as far as held. */
+    /**
+     * The pictures the step holds in memory: the map's, its relief and the Draw tool's terrain, as
+     * far as held.
+     */
     List<BufferedImage> pictures() {
-      return Stream.concat(files.picture().stream(), files.relief().stream()).toList();
+      return Stream.of(files.picture(), files.relief(), files.terrain())
+          .flatMap(Optional::stream)
+          .toList();
     }
   }
 
@@ -230,10 +242,14 @@ final class MapProject {
     }
   }
 
-  /** Whether a stroke drew a line into the picture (pencil, circle, split) or erased lines. */
+  /**
+   * Whether a stroke drew a line into the picture (pencil, circle, split), erased lines, or
+   * painted land or sea (Draw), which moves coasts on purpose.
+   */
   enum Kind {
     DRAWN,
-    ERASED
+    ERASED,
+    PAINTED
   }
 
   /**
@@ -260,11 +276,29 @@ final class MapProject {
     }
 
     /**
-     * Whether the stroke lets the territory take land that was the other's: erased, it reaches
-     * both, eg the eraser on the line between them; not a pencil line, nor a gap in an old line.
+     * Whether the stroke lets the territory take land that was the other's: erased or painted, it
+     * reaches both, eg the eraser on the line between them, or land painted joining two islands;
+     * not a pencil line, nor a gap in an old line; nor land painted past the border of two lands
+     * that touched, as their border line ends at the old coast.
      */
-    boolean lets(final MapFiles.Move move, final MapFiles from) {
-      return kind == Kind.ERASED
+    boolean lets(final MapFiles.Move move, final MapFiles from, final Game game) {
+      return reachesBoth(move, from)
+          && (kind == Kind.ERASED
+              || (kind == Kind.PAINTED
+                  && (MapXml.isWater(game, move.into())
+                      || MapXml.isWater(game, move.from())
+                      || !OutlineCut.touches(
+                          from.polygons().getOrDefault(move.into(), List.of()),
+                          from.polygons().getOrDefault(move.from(), List.of())))));
+    }
+
+    /** Whether land or sea was painted over both territories, eg past the border between them. */
+    boolean paintedOver(final MapFiles.Move move, final MapFiles from) {
+      return kind == Kind.PAINTED && reachesBoth(move, from);
+    }
+
+    private boolean reachesBoth(final MapFiles.Move move, final MapFiles from) {
+      return kind != Kind.DRAWN
           && crosses(from.polygons().getOrDefault(move.into(), List.of()))
           && crosses(from.polygons().getOrDefault(move.from(), List.of()));
     }
@@ -615,7 +649,8 @@ final class MapProject {
 
   /**
    * How many of the undo steps, newest first, to keep so the distinct pictures they hold (each
-   * step's picture and relief), besides the current ones, take at most this many bytes.
+   * step's picture, relief and terrain, by their pixels' bytes), besides the current ones, take at
+   * most this many bytes.
    */
   static int keptSteps(
       final List<List<BufferedImage>> pictures,
@@ -628,7 +663,14 @@ final class MapProject {
     for (final List<BufferedImage> held : pictures) {
       for (final BufferedImage picture : held) {
         if (seen.add(picture)) {
-          bytes += 4L * picture.getWidth() * picture.getHeight();
+          // a byte per pixel for the terrain, 4 for a picture
+          final Raster raster = picture.getRaster();
+          bytes +=
+              DataBuffer.getDataTypeSize(raster.getDataBuffer().getDataType())
+                  / 8L
+                  * raster.getNumDataElements()
+                  * picture.getWidth()
+                  * picture.getHeight();
         }
       }
       if (bytes > limitBytes) {
@@ -641,7 +683,22 @@ final class MapProject {
 
   /** Takes the picture as the map's, as one step; the territories stay until they are found. */
   void loadPicture(final BufferedImage picture) {
-    step(new State(game(), current.files().withPicture(picture), current.texts()));
+    // the Draw tool's land was of the picture before
+    step(
+        new State(
+            game(),
+            withTerrainFitting(
+                current.files().withPicture(picture).withLand(Optional.empty()), picture),
+            current.texts()));
+  }
+
+  /** The Draw tool's terrain kept for a new picture of its size: painted by hand, not found. */
+  private static MapFiles withTerrainFitting(final MapFiles files, final BufferedImage picture) {
+    return files.withTerrain(
+        files
+            .terrain()
+            .filter(
+                t -> t.getWidth() == picture.getWidth() && t.getHeight() == picture.getHeight()));
   }
 
   /**
@@ -652,7 +709,9 @@ final class MapProject {
     step(
         new State(
             MapXml.withWorld(game(), detected),
-            current.files().withPicture(picture, detected),
+            withTerrainFitting(
+                current.files().withPicture(picture, detected).withLand(Optional.empty()),
+                picture),
             current.texts()));
   }
 
@@ -1111,6 +1170,25 @@ final class MapProject {
   }
 
   /**
+   * Makes the island ({@link MapFiles#islandAt}) one more outline of the land, as one step,
+   * connected to the sea zone it lies in, so its units can go by sea from there.
+   */
+  void addIsland(final String land, final String sea, final Polygon island) {
+    final List<Polygon> outlines =
+        new ArrayList<>(current.files().polygons().getOrDefault(land, List.of()));
+    outlines.add(island);
+    final Game game =
+        MapXml.neighbors(game(), land).contains(sea)
+            ? game()
+            : MapXml.withConnection(game(), land, sea);
+    // the land's places stay where they are, as a merge keeps the keeper's
+    step(
+        state(
+            game,
+            current.files().withOutlines(land, outlines).withPlaces(current.files().places())));
+  }
+
+  /**
    * Splits the territory along the cut, as one step: it keeps the kept outlines with all that
    * belongs to it; the split ones become a new territory, land or sea as it is, with its owner,
    * connected to it and to the neighbours it touches. A neighbour only the new part touches is no
@@ -1227,6 +1305,43 @@ final class MapProject {
   }
 
   /**
+   * The lines between points' cells ({@link PointCells#borders}, at scale 1) drawn into the map's
+   * picture in the style, as one step and one drawn stroke, so Make territories finds the cells;
+   * false without a picture held ({@link #holdPicture}) or a line that changes it.
+   */
+  boolean drawCellBorders(final PointCells.Borders borders, final MapPicture.LineStyle style) {
+    final MapFiles files = current.files();
+    final Rectangle bounds = borders.bounds();
+    if (files.picture().isEmpty() || bounds.isEmpty()) {
+      return false;
+    }
+    final Rectangle region = new Rectangle(bounds);
+    final int reach = 3 * style.width() + 2;
+    region.grow(reach, reach);
+    final Drawn drawn = new Drawn(List.of(new Stroke(Kind.DRAWN, borders.area(), region)));
+    if (files.drawsInPlace()) {
+      bounds.grow(style.width(), style.width());
+      return changeInPlace(
+          bounds,
+          drawn,
+          (part, at) ->
+              borders.drawInto(part, at, style) ? Optional.of(part) : Optional.empty());
+    }
+    final BufferedImage picture = files.picture().get();
+    final BufferedImage copy =
+        new BufferedImage(picture.getWidth(), picture.getHeight(), BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = copy.createGraphics();
+    g.drawImage(picture, 0, 0, null);
+    g.dispose();
+    if (!borders.drawInto(copy, new Point(), style)) {
+      return false;
+    }
+    drawnOn.put(copy, firstOf(picture));
+    step(new State(game(), files.withPicture(copy), current.texts(), withDrawn(drawn)));
+    return true;
+  }
+
+  /**
    * Takes the border lines under the stroke out of the map's picture ({@link
    * MapPicture#withoutLines}), as one step, the stroke's region counting as drawn; false without a
    * picture held ({@link #holdPicture}) or a line under the stroke.
@@ -1315,6 +1430,323 @@ final class MapProject {
                             box.getLocation(), new Point(box.x + box.width, box.y + box.height)),
                         1,
                         Color.BLACK)))));
+  }
+
+  /**
+   * Land or sea painted with a round brush along the stroke, as one step: the Draw tool's land
+   * ({@link MapFiles#land}, at first found in the picture) and the picture where it changed, with
+   * a coast line where land meets sea ({@link MapPicture#paintSurface}); the stroke's region
+   * counts as drawn, so Make territories finds new coasts there. False without a picture held
+   * ({@link #holdPicture}) or a change.
+   *
+   * @param size the brush's width in the picture's pixels
+   * @param coast the coast line's width and color, eg as the picture's lines
+   */
+  boolean paintSurface(
+      final List<Point> stroke,
+      final int size,
+      final MapPicture.Surface surface,
+      final MapPicture.LineStyle coast) {
+    final MapFiles files = current.files();
+    if (files.picture().isEmpty() || stroke.isEmpty()) {
+      return false;
+    }
+    final BufferedImage before = landNow();
+    final BorderLine band = new BorderLine(stroke, size, coast.color());
+    final Path2D path = new Path2D.Float();
+    path.moveTo(stroke.getFirst().x, stroke.getFirst().y);
+    stroke.forEach(p -> path.lineTo(p.x, p.y));
+    final Shape brush =
+        new BasicStroke(size, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            .createStrokedShape(path);
+    return paintLand(
+        before,
+        MapPicture.withPainted(before, brush, surface),
+        brush.getBounds(),
+        reachOf(band),
+        drawnOf(band, Kind.PAINTED),
+        coast);
+  }
+
+  /**
+   * The area filled with land or sea, as one step, as {@link #paintSurface} paints a stroke: eg a
+   * rectangle, an ellipse, a polygon or a shape of the Draw tool. False without a picture held
+   * ({@link #holdPicture}) or a change.
+   *
+   * @param coast the coast line's width and color, eg as the picture's lines
+   */
+  boolean paintArea(
+      final Shape area, final MapPicture.Surface surface, final MapPicture.LineStyle coast) {
+    if (current.files().picture().isEmpty()) {
+      return false;
+    }
+    final BufferedImage before = landNow();
+    final Rectangle within = area.getBounds();
+    final Rectangle around = new Rectangle(within);
+    around.grow(1, 1);
+    // the area with its edge a little wider, where the new coast is drawn
+    final Area covered = new Area(area);
+    covered.add(
+        new Area(
+            new BasicStroke(
+                    coast.width() + STROKE_MARGIN, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                .createStrokedShape(area)));
+    final Rectangle region = new Rectangle(within);
+    final int reach = 3 * coast.width() + 2;
+    region.grow(reach, reach);
+    return paintLand(
+        before,
+        MapPicture.withPainted(before, area, surface),
+        within,
+        around,
+        new Drawn(List.of(new Stroke(Kind.PAINTED, covered, region))),
+        coast);
+  }
+
+  /**
+   * The area at the seed, up to its lines and coast, made land or sea as one step, as {@link
+   * #paintSurface} paints a stroke: the Draw tool's bucket ({@link MapPicture#filledLand}). False
+   * without a picture held, for a seed on a line or on the surface already, and when a picture
+   * changed in place finds no room ({@link MapFiles#whyNoRoomForFill}), which goes to noRoom: asked
+   * before the land is copied, then again for the part the fill changes.
+   *
+   * @param freeBytes the bytes Java may still take, {@link MapFiles#freeMemory}
+   */
+  boolean fillSurface(
+      final Point seed,
+      final MapPicture.Surface surface,
+      final MapPicture.LineStyle coast,
+      final long freeBytes,
+      final Consumer<String> noRoom) {
+    final Optional<BufferedImage> picture = current.files().picture();
+    if (picture.isEmpty()) {
+      return false;
+    }
+    final Optional<String> noCopy = current.files().whyNoRoomForFill(new Rectangle(), freeBytes);
+    if (noCopy.isPresent()) {
+      noRoom.accept(noCopy.get());
+      return false;
+    }
+    final BufferedImage before = landNow();
+    final Optional<MapPicture.FilledLand> filled =
+        MapPicture.filledLand(before, picture.get(), seed, surface);
+    if (filled.isEmpty()) {
+      return false;
+    }
+    final Rectangle within = filled.get().bounds();
+    // the old coast around the area is recolored too, eg a lake's
+    final Rectangle around = new Rectangle(within);
+    around.grow(MapPicture.OLD_COAST + 1, MapPicture.OLD_COAST + 1);
+    final Optional<String> tooBig = current.files().whyNoRoomForFill(around, freeBytes);
+    if (tooBig.isPresent()) {
+      noRoom.accept(tooBig.get());
+      return false;
+    }
+    final Rectangle region = new Rectangle(within);
+    final int reach = 3 * coast.width() + 2;
+    region.grow(reach, reach);
+    // the rows filled with their edge a little wider, where the new coast is drawn
+    final int edge = coast.width() + STROKE_MARGIN;
+    final Path2D rows = new Path2D.Float();
+    for (final Rectangle run : filled.get().runs()) {
+      rows.append(
+          new Rectangle(run.x - edge, run.y - edge, run.width + 2 * edge, 1 + 2 * edge), false);
+    }
+    return paintLand(
+        before,
+        filled.get().after(),
+        within,
+        around,
+        new Drawn(List.of(new Stroke(Kind.PAINTED, new Area(rows), region))),
+        coast);
+  }
+
+  /** The Draw tool's land of the picture held: as kept, else found in it. */
+  private BufferedImage landNow() {
+    final MapFiles files = current.files();
+    final BufferedImage picture = files.picture().orElseThrow();
+    return files
+        .land()
+        .filter(l -> l.getWidth() == picture.getWidth() && l.getHeight() == picture.getHeight())
+        .orElseGet(() -> MapPicture.landOf(picture));
+  }
+
+  /**
+   * The picture colored where the land changed from before to after within the box, with coast
+   * lines, and the land after kept, as one step; in place for a big picture, then around is what
+   * changes at most.
+   */
+  private boolean paintLand(
+      final BufferedImage before,
+      final BufferedImage after,
+      final Rectangle within,
+      final Rectangle around,
+      final Drawn drawn,
+      final MapPicture.LineStyle coast) {
+    final MapFiles files = current.files();
+    final BufferedImage picture = files.picture().orElseThrow();
+    if (files.drawsInPlace()) {
+      // as the picture itself: the land in every state that holds it, written by the next save
+      return changeInPlace(
+          around,
+          drawn,
+          (part, at) ->
+              MapPicture.paintSurface(part, at, before, after, within, coast)
+                  ? Optional.of(part)
+                  : Optional.empty(),
+          held -> held.withLand(Optional.of(after)));
+    }
+    final BufferedImage painted =
+        new BufferedImage(picture.getWidth(), picture.getHeight(), BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = painted.createGraphics();
+    g.drawImage(picture, 0, 0, null);
+    g.dispose();
+    if (!MapPicture.paintSurface(painted, new Point(), before, after, within, coast)) {
+      return false;
+    }
+    drawnOn.put(painted, firstOf(picture));
+    step(
+        new State(
+            game(),
+            files.withPicture(painted).withLand(Optional.of(after)),
+            current.texts(),
+            withDrawn(drawn)));
+    return true;
+  }
+
+  /**
+   * Holds the Draw tool's land found in the picture ({@link MapPicture#landOf}, in the background)
+   * in every state that holds that picture and no land yet; no step, as it is the picture's.
+   */
+  void holdLand(final BufferedImage picture, final BufferedImage land) {
+    hold(
+        files ->
+            files.land().isEmpty() && files.picture().filter(p -> p == picture).isPresent()
+                ? files.withLand(Optional.of(land))
+                : files);
+  }
+
+  /**
+   * Terrain painted with a round brush along the stroke, as one step: the texture, or none, into
+   * the Draw tool's terrain ({@link MapFiles#terrain}), the texture's number kept in map.properties
+   * ({@link MapFiles#TERRAIN_NAME}). Its relief is not made here: {@link #takeRemadeRelief}.
+   *
+   * @param size the brush's width in the picture's pixels
+   * @return where the terrain changed; empty for no change, or for a texture beyond the 255 that
+   *     one terrain holds
+   */
+  Optional<Rectangle> paintTerrain(
+      final List<Point> stroke, final int size, final Optional<String> texture) {
+    final MapFiles files = current.files();
+    final Dimension map = files.size();
+    final int number = texture.map(t -> terrainNumber(files.terrainNames(), t)).orElse(0);
+    final boolean noRoom = texture.isPresent() && number == 0;
+    if (stroke.isEmpty() || map.width <= 0 || map.height <= 0 || noRoom) {
+      return Optional.empty();
+    }
+    if (whyNoTerrain().isPresent()) {
+      return Optional.empty();
+    }
+    final BufferedImage before =
+        files.terrain().orElseGet(() -> MapFiles.newTerrain(map.width, map.height));
+    final BufferedImage after =
+        new BufferedImage(before.getColorModel(), before.copyData(null), false, null);
+    final Path2D path = new Path2D.Float();
+    path.moveTo(stroke.getFirst().x, stroke.getFirst().y);
+    stroke.forEach(p -> path.lineTo(p.x, p.y));
+    final Shape brush =
+        new BasicStroke(size, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            .createStrokedShape(path);
+    final Graphics2D g = after.createGraphics();
+    // the palette's entry of the number, so the pixels hold the number
+    g.setColor(new Color(number, number, number));
+    g.fill(brush);
+    g.dispose();
+    if (Arrays.equals(
+        ((DataBufferByte) before.getRaster().getDataBuffer()).getData(),
+        ((DataBufferByte) after.getRaster().getDataBuffer()).getData())) {
+      return Optional.empty();
+    }
+    final MapFiles named =
+        texture.isPresent()
+            ? files.withProperty(MapFiles.TERRAIN_NAME + number, texture.get())
+            : files;
+    step(state(game(), named.withTerrain(Optional.of(after))));
+    return Optional.of(brush.getBounds().intersection(new Rectangle(map)));
+  }
+
+  /**
+   * Why no terrain can be painted, as a stroke would replace terrain painted before: a
+   * draw/terrain.png the map opened with did not read or is not of the map's size, or the terrain
+   * held is not; empty when it can.
+   */
+  Optional<String> whyNoTerrain() {
+    final MapFiles files = current.files();
+    final Dimension map = files.size();
+    if (files
+        .terrain()
+        .filter(t -> t.getWidth() != map.width || t.getHeight() != map.height)
+        .isPresent()) {
+      return Optional.of("The painted terrain is not of the map's size: undo to paint terrain.");
+    }
+    final boolean unread =
+        files.terrain().isEmpty()
+            && saved.files().terrain().isEmpty()
+            && getFolder()
+                .map(f -> f.resolve(MapFiles.TERRAIN_FILE))
+                .filter(Files::isRegularFile)
+                .isPresent();
+    return unread
+        ? Optional.of(
+            MapFiles.TERRAIN_FILE
+                + " does not read or is not of the map's size. Repair or remove it in the map's"
+                + " folder to paint terrain.")
+        : Optional.empty();
+  }
+
+  /**
+   * The Draw tool's labels and pictures as one step, eg one added, moved, changed or removed.
+   *
+   * @return where they changed, for the relief: the items gone and new; empty for no change, or
+   *     while they cannot be changed ({@link #whyNoLabels})
+   */
+  Optional<Rectangle> setLabels(final List<Labels.Item> after) {
+    final MapFiles files = current.files();
+    final List<Labels.Item> before = files.labels().orElse(List.of());
+    if (whyNoLabels().isPresent() || before.equals(after)) {
+      return Optional.empty();
+    }
+    step(state(game(), files.withLabels(after)));
+    return Labels.changed(before, after, getFolder());
+  }
+
+  /**
+   * Why no label can be added or changed, as that would replace the labels file the map opened
+   * with, which did not read; empty when they can.
+   */
+  Optional<String> whyNoLabels() {
+    final boolean unread =
+        current.files().labels().isEmpty()
+            && saved.files().labels().isEmpty()
+            && getFolder()
+                .map(f -> f.resolve(Labels.FILE))
+                .filter(Files::isRegularFile)
+                .isPresent();
+    return unread
+        ? Optional.of(
+            Labels.FILE
+                + " does not read. Repair or remove it in the map's folder to add labels.")
+        : Optional.empty();
+  }
+
+  /** The texture's number in the terrain: its own, else the first free; 0 when none is free. */
+  private static int terrainNumber(final Map<Integer, String> names, final String texture) {
+    return names.entrySet().stream()
+        .filter(e -> e.getValue().equals(texture))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElseGet(
+            () -> IntStream.range(1, 256).filter(n -> !names.containsKey(n)).findFirst().orElse(0));
   }
 
   /** A border line to draw into the map's picture: where, how wide in pixels, in which color. */
@@ -1416,6 +1848,18 @@ final class MapProject {
       final Rectangle around,
       final Drawn drawn,
       final BiFunction<BufferedImage, Point, Optional<BufferedImage>> change) {
+    return changeInPlace(around, drawn, change, files -> files);
+  }
+
+  /**
+   * As {@link #changeInPlace(Rectangle, Drawn, BiFunction)}, the files of every state with the
+   * picture changed too, eg the Draw tool's land, before anyone is told.
+   */
+  private boolean changeInPlace(
+      final Rectangle around,
+      final Drawn drawn,
+      final BiFunction<BufferedImage, Point, Optional<BufferedImage>> change,
+      final UnaryOperator<MapFiles> alsoFiles) {
     final BufferedImage picture = current.files().picture().orElseThrow();
     final Rectangle grown = new Rectangle(around);
     // room for the colors an eraser takes from beside a line
@@ -1466,7 +1910,7 @@ final class MapProject {
                 ? s
                 : new State(
                     s.game(),
-                    s.files().again(),
+                    alsoFiles.apply(s.files().again()),
                     s.texts(),
                     Optional.of(s.drawn().map(d -> d.with(drawn)).orElse(drawn))));
     listeners.forEach(Runnable::run);
@@ -1645,6 +2089,21 @@ final class MapProject {
   /** As {@link #setRelief(BufferedImage)} for one made here, remade where borders are drawn. */
   void setRelief(final BufferedImage relief, final ReliefMaker.Look look) {
     setRelief(relief, look.text());
+  }
+
+  /**
+   * As {@link #setRelief(BufferedImage, ReliefMaker.Look)}, if game and files are still those the
+   * relief was made from in the background; else nothing changes.
+   *
+   * @return whether it was taken
+   */
+  boolean takeRelief(
+      final Game from, final MapFiles of, final BufferedImage relief, final ReliefMaker.Look look) {
+    if (current.game() != from || current.files() != of) {
+      return false;
+    }
+    setRelief(relief, look);
+    return true;
   }
 
   private void setRelief(final BufferedImage relief, final String look) {
@@ -2629,6 +3088,31 @@ final class MapProject {
       // stays, until Map look's Update the small map
       if (!hadSmallMap) {
         MapFolder.writeSmallMap(mapFolder, files::shownPicture);
+      }
+    }
+    // the Draw tool's land: as it changed, or, drawn into a big picture in place, with its tiles
+    final Path landFile = mapFolder.resolve(MapFiles.LAND_FILE);
+    if (files.land().isPresent()
+        && (!files.land().equals(saved.files().land()) || !drawnTiles.isEmpty())) {
+      MapFolder.writeDrawLayer(landFile, files.land().get());
+    } else if (files.land().isEmpty() && saved.files().land().isPresent()) {
+      // of a picture no longer the map's
+      MapFolder.remove(landFile);
+    }
+    // the Draw tool's terrain: as it changed; gone with a new picture of another size
+    final Path terrainFile = mapFolder.resolve(MapFiles.TERRAIN_FILE);
+    if (files.terrain().isPresent() && !files.terrain().equals(saved.files().terrain())) {
+      MapFolder.writeDrawLayer(terrainFile, files.terrain().get());
+    } else if (files.terrain().isEmpty() && saved.files().terrain().isPresent()) {
+      MapFolder.remove(terrainFile);
+    }
+    // the Draw tool's labels: as they changed; a file left without any goes
+    final Path labelsFile = mapFolder.resolve(Labels.FILE);
+    if (files.labels().isPresent() && !files.labels().equals(saved.files().labels())) {
+      if (files.labels().get().isEmpty()) {
+        MapFolder.remove(labelsFile);
+      } else {
+        MapFolder.writeDrawText(labelsFile, Labels.text(files.labels().get()));
       }
     }
     final Game before = firstSave ? Game.builder().build() : saved.game();

@@ -14,6 +14,7 @@ import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferByte;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -173,6 +174,79 @@ final class Textures {
                         t -> picture(files, t).map(p -> new Fill(p, files.textureOffset(t))))
                     .ifPresent(fill -> fills.put(territory, fill)));
     return Map.copyOf(fills);
+  }
+
+  /**
+   * The terrain painted in Draw ({@link MapFiles#terrain}) with its textures' pictures; empty
+   * without any painted. A number whose texture is gone paints nothing.
+   */
+  static Optional<Terrain> terrain(final MapFiles files) {
+    if (files.terrain().isEmpty()) {
+      return Optional.empty();
+    }
+    final BufferedImage raster = files.terrain().get();
+    final Fill[] fills = new Fill[256];
+    final int[][] texels = new int[fills.length][];
+    for (final Map.Entry<Integer, String> named : files.terrainNames().entrySet()) {
+      final int number = named.getKey();
+      final Optional<BufferedImage> picture = picture(files, named.getValue());
+      if (number > 0 && number < fills.length && picture.isPresent()) {
+        final BufferedImage p = picture.get();
+        fills[number] = new Fill(p, files.textureOffset(named.getValue()));
+        texels[number] = p.getRGB(0, 0, p.getWidth(), p.getHeight(), null, 0, p.getWidth());
+      }
+    }
+    return Optional.of(
+        new Terrain(
+            ((DataBufferByte) raster.getRaster().getDataBuffer()).getData(),
+            raster.getWidth(),
+            raster.getHeight(),
+            fills,
+            texels));
+  }
+
+  /** Painted terrain, per pixel the number of its texture; read by {@link #texel}. */
+  static final class Terrain {
+    private final byte[] numbers;
+    private final int width;
+    private final int height;
+    private final Fill[] fills;
+    private final int[][] texels;
+
+    private Terrain(
+        final byte[] numbers,
+        final int width,
+        final int height,
+        final Fill[] fills,
+        final int[][] texels) {
+      this.numbers = numbers;
+      this.width = width;
+      this.height = height;
+      this.fills = fills;
+      this.texels = texels;
+    }
+
+    /** The texture's color at the map's pixel, as the texture repeats; 0, see-through, if none. */
+    int texel(final int x, final int y) {
+      if (x < 0 || y < 0 || x >= width || y >= height) {
+        return 0;
+      }
+      final int number = numbers[y * width + x] & 0xFF;
+      final Fill fill = fills[number];
+      if (fill == null) {
+        return 0;
+      }
+      final int w = fill.picture().getWidth();
+      final int tx = Math.floorMod(x - fill.offset().x, w);
+      final int ty = Math.floorMod(y - fill.offset().y, fill.picture().getHeight());
+      return texels[number][ty * w + tx];
+    }
+
+    /** The texel as the relief draws it, at {@link ReliefMaker#TEXTURE_ALPHA}, for the map. */
+    int shownTexel(final int x, final int y) {
+      final int texel = texel(x, y);
+      return Math.round((texel >>> 24) * ReliefMaker.TEXTURE_ALPHA) << 24 | texel & 0xFFFFFF;
+    }
   }
 
   /** The premade texture, made once; it must not be drawn into. */

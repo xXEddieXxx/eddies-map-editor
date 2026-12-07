@@ -225,6 +225,32 @@ final class MapLookTest {
             size + "units.scale=1\nunits.scale=3\ndont_draw_units=bunker\n# end\n");
   }
 
+  @DisplayName("Create relief starts with the map's look, else with the first one")
+  @Test
+  void reliefOptionsStartWithLook() throws Exception {
+    // given
+    final MapProject project = givenSavedMapWithRed();
+    final MapFiles without = project.getFiles();
+    final MapFiles with = without.withProperty(ReliefMaker.Look.KEY, "70,texture");
+    final List<MapLookEditor.ReliefOptions> options = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          options.add(new MapLookEditor.ReliefOptions(with, Set.of()));
+          options.add(new MapLookEditor.ReliefOptions(without, Set.of()));
+        });
+
+    // then
+    assertThat(options.get(0).strength.getValue()).as("its strength").isEqualTo(70);
+    assertThat(options.get(0).touches())
+        .as("waves off, texture on")
+        .containsExactly(ReliefMaker.Touch.TEXTURE);
+    assertThat(new ReliefMaker.Look(options.get(1).strength.getValue(), options.get(1).touches()))
+        .as("no look: the first")
+        .isEqualTo(ReliefMaker.Look.FIRST);
+  }
+
   private MapProject givenSavedMapWithRed() throws Exception {
     return MapProject.newMap(
             "Island Wars", MapPictureTest.givenPicture(), List.of("Red"), folder.resolve("maps"))

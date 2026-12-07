@@ -76,11 +76,13 @@ chosen territory in place of the list.
     2. To cut it in two, press **Split with a line…**, draw a line across the territory and name
        the new one in the dialog.
     3. To add others to it, press **Merge into this…**, then click each territory that belongs
-       to it, for example the islands of a group. Esc or **Done** ends.
+       to it, for example the islands of a group. Esc or **Done** ends. For land, a click on an
+       island the picture shows in a sea zone, one that is no territory of its own, adds the
+       island to it, connected to that sea zone.
     4. To make it part of another, press **Merge into…** and choose the other territory.
 
     !!! tip
-        Land and sea cannot be merged.
+        Land and sea cannot be merged; an island in a sea zone can be added to land.
 
 ??? task "Every control"
 
@@ -129,7 +131,8 @@ chosen territory in place of the list.
     - **Split with a line…** draws a line across the territory and makes two of it; the new one
       is named in a dialog.
     - **Merge into this…** then click each territory that belongs to it, for example the islands
-      of a group; **Merge into…** makes this territory part of another you choose.
+      of a group, or for land an island in a sea zone that is no territory of its own; **Merge
+      into…** makes this territory part of another you choose.
     - **Find places again** finds the places inside the territory's border again, for example
       after its outline changed.
     - **More options**: **Original factory: its own, for repairs**; **Resources per turn**

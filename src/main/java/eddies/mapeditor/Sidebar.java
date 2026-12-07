@@ -109,6 +109,8 @@ final class Sidebar extends JPanel {
     addGap();
     styleRow(advanced, "Advanced", Optional.empty());
     advanced.addActionListener(e -> setAdvancedOpen(!advancedOpen, true));
+    // drawing mode has no advanced tools
+    advanced.setVisible(!advancedTools.isEmpty());
     rowsPanel.add(advanced);
     advancedTools.forEach(tool -> addRow(tool, inOrder.indexOf(tool), chosen, onChoose));
     rowsPanel.add(Box.createVerticalGlue());
@@ -148,6 +150,11 @@ final class Sidebar extends JPanel {
               SwingUtilities.invokeLater(
                   () -> row.scrollRectToVisible(new Rectangle(row.getSize())));
             });
+  }
+
+  /** Its tools in their order, also those under Advanced. */
+  List<Editor> tools() {
+    return List.copyOf(rows.keySet());
   }
 
   /** Icons only below 1280 px, unless pinned. */

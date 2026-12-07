@@ -8,6 +8,7 @@ import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferInt;
 import java.awt.image.IndexColorModel;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
@@ -26,7 +27,8 @@ import java.util.stream.Stream;
  * line and a soft shadow along the coasts, wave lines in the sea beside them, and land raised a
  * little at its borders with light from the top left; see-through everywhere else, as the game
  * draws the relief over the map. A territory with a texture ({@link Textures}) has it under all
- * that, so its borders stay, at the texture's own alpha: its see-through parts add nothing.
+ * that, so its borders stay, at the texture's own alpha: its see-through parts add nothing. Terrain
+ * painted in Draw lies over the territories' textures, alike; Draw's labels and pictures over all.
  */
 final class ReliefMaker {
   /** What the relief has besides the coasts and the raised land. */
@@ -65,6 +67,9 @@ final class ReliefMaker {
    */
   record Look(int strength, Set<Touch> touches) {
     static final String KEY = "relief.made";
+    /** The look Create relief offers first: as meant, with waves and texture. */
+    static final Look FIRST =
+        new Look(50, Collections.unmodifiableSet(EnumSet.of(Touch.WAVES, Touch.TEXTURE)));
 
     /** The look the map's relief was made with; empty for one made elsewhere. */
     static Optional<Look> of(final Properties properties) {
@@ -98,7 +103,9 @@ final class ReliefMaker {
       final Map<String, List<Polygon>> polygons,
       final Set<String> water,
       final Look look,
-      final Map<String, Textures.Fill> fills) {
+      final Map<String, Textures.Fill> fills,
+      final Optional<Textures.Terrain> terrain,
+      final Labels.Layer labels) {
     final Rectangle map = new Rectangle(relief.getWidth(), relief.getHeight());
     // a pixel's look depends on the outlines up to FAR away: what changed reaches that far, and
     // what is made needs that much around it
@@ -106,7 +113,7 @@ final class ReliefMaker {
     final Rectangle patch = grown(region, reach).intersection(map);
     final Rectangle area = grown(patch, reach).intersection(map);
     final BufferedImage made =
-        make(area, polygons, water, look.strength(), look.touches(), fills);
+        make(area, polygons, water, look.strength(), look.touches(), fills, terrain, labels);
     final BufferedImage copy =
         new BufferedImage(
             relief.getColorModel(), relief.copyData(null), relief.isAlphaPremultiplied(), null);
@@ -133,6 +140,8 @@ final class ReliefMaker {
    *
    * @param strength how strong the relief is drawn, 50 as meant, up to 100
    * @param fills the textured territories' fills, by territory
+   * @param terrain the terrain painted in Draw, over the fills
+   * @param labels the labels and pictures of Draw, over all the rest
    */
   static BufferedImage make(
       final Rectangle area,
@@ -140,7 +149,9 @@ final class ReliefMaker {
       final Set<String> water,
       final int strength,
       final Set<Touch> touches,
-      final Map<String, Textures.Fill> fills) {
+      final Map<String, Textures.Fill> fills,
+      final Optional<Textures.Terrain> terrain,
+      final Labels.Layer labels) {
     final int width = area.width;
     final int height = area.height;
     final byte[] kind = kinds(area, polygons, water);
@@ -184,6 +195,10 @@ final class ReliefMaker {
                   // a see-through texture pixel leaves the relief as it is
                   pixel.overColor(texel, TEXTURE_ALPHA * (texel >>> 24) / 255f);
                 }
+                if (terrain.isPresent()) {
+                  final int texel = terrain.get().texel(x + area.x, y + area.y);
+                  pixel.overColor(texel, TEXTURE_ALPHA * (texel >>> 24) / 255f);
+                }
                 shade(pixel, i, x, y, width, height, kind, toWater, toLand, toBorder);
                 if (touches.contains(Touch.WAVES) && kind[i] == WATER) {
                   waves(pixel, (toLand[i] & 0xFF) / (float) UNIT);
@@ -196,6 +211,10 @@ final class ReliefMaker {
                 out[i] = pixel.argb();
               }
             });
+    final Graphics2D g = relief.createGraphics();
+    g.translate(-area.x, -area.y);
+    labels.paint(g, area);
+    g.dispose();
     return relief;
   }
 

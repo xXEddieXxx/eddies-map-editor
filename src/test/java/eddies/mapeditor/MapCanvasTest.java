@@ -21,12 +21,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.Action;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JMenuItem;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JViewport;
 import javax.swing.KeyStroke;
@@ -409,6 +411,64 @@ final class MapCanvasTest {
     if (action.isEnabled()) {
       action.actionPerformed(new ActionEvent(canvas, ActionEvent.ACTION_PERFORMED, ""));
     }
+  }
+
+  @DisplayName("A shape stamp: a click draws it at the release, a drag or right click does not")
+  @Test
+  void stampDrawnByLeftClickOnly() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+    final Function<Point, List<Point>> hexagon =
+        at -> DrawEditor.BorderShape.HEXAGON.outline(at, 40, 0);
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.stampShape(hexagon, lines::add);
+          click(canvas, new Point(100, 80), 1);
+          drag(canvas, new Point(20, 20), new Point(120, 60));
+          for (final int id : new int[] {MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED}) {
+            canvas.dispatchEvent(
+                new MouseEvent(
+                    canvas,
+                    id,
+                    System.currentTimeMillis(),
+                    InputEvent.BUTTON3_DOWN_MASK,
+                    150,
+                    50,
+                    150,
+                    50,
+                    1,
+                    false,
+                    MouseEvent.BUTTON3));
+          }
+        });
+
+    // then
+    assertThat(lines)
+        .as("one shape, around the release at zoom 0.5 in map px; the drag moved the map")
+        .containsExactly(hexagon.apply(new Point(200, 160)));
+    assertThat(lines.getFirst().getLast()).as("closed").isEqualTo(lines.getFirst().getFirst());
+  }
+
+  @DisplayName("Moving places after choosing a shape stamp draws no shape any more")
+  @Test
+  void stampEndsWithEditingPlaces() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.stampShape(at -> DrawEditor.BorderShape.SQUARE.outline(at, 40, 0), lines::add);
+          canvas.stopEditingPlaces();
+          click(canvas, new Point(100, 80), 1);
+        });
+
+    // then
+    assertThat(lines).as("no stamp after it was stopped").isEmpty();
   }
 
   @DisplayName("A line of clicked points ends with a double-click, through every point")
@@ -1337,6 +1397,76 @@ final class MapCanvasTest {
         .isEqualTo(new Point(seen.getFirst().x + 1, seen.getFirst().y));
   }
 
+  @DisplayName("With the mouse over the map the keys move and remove the overlay's chosen item")
+  @Test
+  void keysActOnOverlayChosenItem() throws Exception {
+    // given an overlay whose item 0 is chosen
+    final MapProject project = MapProject.newEmpty();
+    final List<String> done = new ArrayList<>();
+    final List<Boolean> taken = new ArrayList<>();
+    final MapCanvas.Overlay overlay =
+        new MapCanvas.Overlay() {
+          @Override
+          public void paint(
+              final Graphics2D g,
+              final Rectangle region,
+              final Optional<Integer> dragged,
+              final Point by) {}
+
+          @Override
+          public Optional<Integer> itemAt(final Point onMap) {
+            return Optional.empty();
+          }
+
+          @Override
+          public void clicked(final Point onMap) {}
+
+          @Override
+          public void moved(final int item, final Point by) {
+            done.add("moved " + item + " by " + by.x + "," + by.y);
+          }
+
+          @Override
+          public Optional<Integer> chosen() {
+            return Optional.of(0);
+          }
+
+          @Override
+          public void remove(final int item) {
+            done.add("removed " + item);
+          }
+        };
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = new MapCanvas(project);
+          canvas.setSize(400, 300);
+          canvas.showOverlay(overlay);
+          canvas.editOverlay();
+          final Action delete = canvas.getActionMap().get("removePlace");
+          final Point inside = new Point(50, 50);
+          // the mouse not over the map yet
+          taken.add(canvas.nudgeByKey(pressed(new JButton(), KeyEvent.VK_RIGHT)));
+          delete.actionPerformed(new ActionEvent(canvas, 0, ""));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_MOVED, inside));
+          taken.add(canvas.nudgeByKey(pressed(new JTextArea(), KeyEvent.VK_RIGHT)));
+          taken.add(canvas.nudgeByKey(pressed(new JButton(), KeyEvent.VK_RIGHT)));
+          delete.actionPerformed(new ActionEvent(canvas, 0, ""));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_EXITED, inside));
+          taken.add(canvas.nudgeByKey(pressed(new JButton(), KeyEvent.VK_DOWN)));
+          delete.actionPerformed(new ActionEvent(canvas, 0, ""));
+        });
+
+    // then
+    assertThat(taken)
+        .as("not before the mouse is over the map, nor from a text; then yes; not once it left")
+        .containsExactly(false, false, true, false);
+    assertThat(done)
+        .as("one pixel to the right, then removed, both only with the mouse over the map")
+        .containsExactly("moved 0 by 1,0", "removed 0");
+  }
+
   private static KeyEvent pressed(final JComponent focused, final int key) {
     return new KeyEvent(
         focused, KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, key, KeyEvent.CHAR_UNDEFINED);
@@ -1540,5 +1670,144 @@ final class MapCanvasTest {
         .as("placed, it no longer follows the center")
         .startsWith("Kamikaze · ")
         .doesNotContain("at the center");
+  }
+
+  @DisplayName("A rectangle dragged from corner to corner is given closed; Shift makes a square")
+  @Test
+  void rectangleAndShiftSquare() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.drawRectangle(lines::add);
+          stroke(
+              canvas, MouseEvent.BUTTON1, new Point(20, 20), new Point(80, 60), new Point(80, 60));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_PRESSED, new Point(20, 20)));
+          canvas.dispatchEvent(
+              new MouseEvent(
+                  canvas,
+                  MouseEvent.MOUSE_DRAGGED,
+                  System.currentTimeMillis(),
+                  InputEvent.BUTTON1_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK,
+                  80,
+                  60,
+                  80,
+                  60,
+                  1,
+                  false,
+                  MouseEvent.BUTTON1));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_RELEASED, new Point(80, 60)));
+        });
+
+    // then
+    assertThat(lines)
+        .as("the box between the corners, then a square on the longer side, in map px at zoom 0.5")
+        .containsExactly(
+            MapCanvas.rectangle(new Point(40, 40), new Point(160, 120)),
+            MapCanvas.rectangle(new Point(40, 40), new Point(160, 160)));
+    assertThat(lines.getFirst())
+        .as("closed, corner by corner")
+        .containsExactly(
+            new Point(40, 40),
+            new Point(160, 40),
+            new Point(160, 120),
+            new Point(40, 120),
+            new Point(40, 40));
+  }
+
+  @DisplayName("A polygon of clicked corners closes with a double-click; two corners are none")
+  @Test
+  void polygonClosesOnDoubleClick() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.drawPolygon(lines::add);
+          click(canvas, new Point(10, 10), 1);
+          click(canvas, new Point(100, 10), 1);
+          click(canvas, new Point(100, 80), 1);
+          click(canvas, new Point(102, 81), 2);
+          click(canvas, new Point(10, 10), 1);
+          click(canvas, new Point(100, 10), 1);
+          click(canvas, new Point(102, 11), 2);
+        });
+
+    // then
+    assertThat(lines)
+        .as("one triangle, back at its first corner, in map px at zoom 0.5")
+        .containsExactly(
+            List.of(new Point(20, 20), new Point(200, 20), new Point(200, 160), new Point(20, 20)));
+  }
+
+  @DisplayName("A drag with the polygon tool is a freehand outline, given closed")
+  @Test
+  void lassoIsClosed() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.drawPolygon(lines::add);
+          stroke(
+              canvas,
+              MouseEvent.BUTTON1,
+              new Point(20, 20),
+              new Point(80, 20),
+              new Point(80, 60),
+              new Point(20, 60),
+              new Point(20, 60));
+        });
+
+    // then
+    assertThat(lines)
+        .as("the dragged points, closed, in map px at zoom 0.5")
+        .containsExactly(
+            List.of(
+                new Point(40, 40),
+                new Point(160, 40),
+                new Point(160, 120),
+                new Point(40, 120),
+                new Point(40, 40)));
+  }
+
+  @DisplayName("A lasso closed 2 px from its start is given closed, not taken for a click")
+  @Test
+  void lassoEndingNearItsStart() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.drawPolygon(lines::add);
+          stroke(
+              canvas,
+              MouseEvent.BUTTON1,
+              new Point(20, 20),
+              new Point(80, 20),
+              new Point(80, 60),
+              new Point(22, 20),
+              new Point(22, 20));
+        });
+
+    // then
+    assertThat(lines)
+        .as("the dragged points, closed, in map px at zoom 0.5")
+        .containsExactly(
+            List.of(
+                new Point(40, 40),
+                new Point(160, 40),
+                new Point(160, 120),
+                new Point(44, 40),
+                new Point(40, 40)));
   }
 }

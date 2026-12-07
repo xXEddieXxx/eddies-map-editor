@@ -30,10 +30,13 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.ButtonGroup;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
@@ -41,6 +44,7 @@ import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
+import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
@@ -57,25 +61,44 @@ import eddies.mapeditor.MapProject.NewMap;
 /**
  * The steps to a new map: its name and folder, its picture, in which the territories are found
  * (or Skip, for a map without one yet), and the nations that play it. Create makes and saves the
- * map ({@link MapProject#newMap}) in the background and hands it on.
+ * map ({@link MapProject#newMap}) in the background and hands it on. Draw a map's variant starts
+ * instead from a blank sheet, a grid of territories on one ({@link TerritoryGrid}) or a picture,
+ * and has no nations step: those come later, in Nations.
  */
 @Slf4j
 final class NewMapWizard extends JPanel {
   @Serial private static final long serialVersionUID = 1L;
 
-  private static final List<String> STEPS = List.of("Name", "Picture", "Nations");
+  /** New map, from a picture, or Draw a map, from a blank sheet, a grid or a picture. */
+  private enum Kind {
+    NEW(List.of("Name", "Picture", "Nations")),
+    // who plays is chosen in Nations once the territories are drawn
+    DRAW(List.of("Name", "Start"));
+
+    private final List<String> steps;
+
+    Kind(final List<String> steps) {
+      this.steps = steps;
+    }
+  }
+
+  static final int SHEET_MIN = 200;
+  // a sheet the editor still holds whole to draw into, MapFiles.MAX_HELD_PICTURE
+  static final int SHEET_MAX = 7000;
   private static final Dimension DROP_ZONE = new Dimension(560, 260);
   private static final int NAME_WIDTH = 360;
   private static final List<String> PICTURE_ENDINGS = List.of("png", "jpg", "jpeg", "gif");
   // real nations to start with, which the count below them counts: grey example text looked typed
   private static final String FIRST_NATIONS = "Germans\nRussians\nBritish";
 
+  private final Kind kind;
+  private final List<String> stepNames;
   private final transient Consumer<NewMap> created;
   private final transient Path mapsFolder;
   private transient Path location;
   private final CardLayout cards = new CardLayout();
   private final JPanel steps = new JPanel(cards);
-  private final List<JLabel> stepLabels = STEPS.stream().map(JLabel::new).toList();
+  private final List<JLabel> stepLabels;
   final JTextField name = new JTextField();
   final FieldError nameError = new FieldError(name);
   private final JLabel locationLabel = new JLabel();
@@ -95,6 +118,17 @@ final class NewMapWizard extends JPanel {
   private final JButton back = new JButton("Back");
   final JButton skip = new JButton("Skip");
   final JButton next = new JButton("Next");
+  final JRadioButton blank = new JRadioButton("Blank sheet", true);
+  final JRadioButton grid = new JRadioButton("Grid of territories");
+  final JRadioButton fromPicture = new JRadioButton("A picture");
+  private final JLabel startNote = Theme.newSecondaryLabel(" ");
+  private final CardLayout startCards = new CardLayout();
+  private final JPanel startCard = new JPanel(startCards);
+  final JTextField sheetWidth = new JTextField("1600", 5);
+  final JTextField sheetHeight = new JTextField("1000", 5);
+  final FieldError widthError = new FieldError(sheetWidth);
+  private final FieldError heightError = new FieldError(sheetHeight);
+  final GridChoice gridChoice = new GridChoice(new Dimension(1600, 1000));
   private transient @Nullable BufferedImage picture;
   // what was found in the picture, shown before Create and taken by it
   private transient @Nullable DetectedMap found;
@@ -105,13 +139,28 @@ final class NewMapWizard extends JPanel {
 
   /** The wizard's content; a new map goes into the location, which Change… can change. */
   NewMapWizard(final Path location, final Consumer<NewMap> created) {
+    this(Kind.NEW, location, created);
+  }
+
+  /** Draw a map's wizard: its second step chooses a blank sheet, a grid or a picture. */
+  static NewMapWizard toDraw(final Path location, final Consumer<NewMap> created) {
+    return new NewMapWizard(Kind.DRAW, location, created);
+  }
+
+  private NewMapWizard(
+      final Kind kind, final Path location, final Consumer<NewMap> created) {
     super(new BorderLayout(0, Theme.GAP_L));
+    this.kind = kind;
+    this.stepNames = kind.steps;
+    this.stepLabels = stepNames.stream().map(JLabel::new).toList();
     this.created = created;
     this.mapsFolder = location;
     this.location = location;
-    steps.add(newNameStep(), STEPS.get(0));
-    steps.add(newPictureStep(), STEPS.get(1));
-    steps.add(newNationsStep(), STEPS.get(2));
+    steps.add(newNameStep(), stepNames.get(0));
+    steps.add(drawing() ? newStartStep() : newPictureStep(), stepNames.get(1));
+    if (!drawing()) {
+      steps.add(newNationsStep(), stepNames.get(2));
+    }
     final JPanel stepBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     for (final JLabel label : stepLabels) {
       if (stepBar.getComponentCount() > 0) {
@@ -153,9 +202,22 @@ final class NewMapWizard extends JPanel {
 
   /** Shows the wizard; once the map is made, hands it on. */
   static void show(final Frame owner, final Consumer<NewMap> created) {
-    final JDialog dialog = new JDialog(owner, "New map", true);
+    show(owner, "New map", NewMapWizard::new, created);
+  }
+
+  /** Shows Draw a map's wizard; once the map is made, hands it on. */
+  static void showToDraw(final Frame owner, final Consumer<NewMap> created) {
+    show(owner, "Draw a map", NewMapWizard::toDraw, created);
+  }
+
+  private static void show(
+      final Frame owner,
+      final String title,
+      final BiFunction<Path, Consumer<NewMap>, NewMapWizard> wizards,
+      final Consumer<NewMap> created) {
+    final JDialog dialog = new JDialog(owner, title, true);
     final NewMapWizard wizard =
-        new NewMapWizard(
+        wizards.apply(
             ClientFileSystemHelper.getUserMapsFolder(),
             made -> {
               dialog.dispose();
@@ -165,9 +227,14 @@ final class NewMapWizard extends JPanel {
     dialog.setContentPane(wizard);
     dialog.getRootPane().setDefaultButton(wizard.next);
     dialog.setMinimumSize(new Dimension(560, 480));
-    dialog.setSize(640, 560);
+    // the start step's choices above the picture's drop zone
+    dialog.setSize(640, wizard.drawing() ? 660 : 560);
     dialog.setLocationRelativeTo(owner);
     dialog.setVisible(true);
+  }
+
+  private boolean drawing() {
+    return kind == Kind.DRAW;
   }
 
   private Optional<JDialog> window() {
@@ -224,6 +291,19 @@ final class NewMapWizard extends JPanel {
   }
 
   private JComponent newPictureStep() {
+    preparePictureZone();
+    return newPage(
+        "Add a picture of your map",
+        newNote(
+            "A suitable picture: every territory closed in by dark lines, land in any color, seas"
+                + " in blue. The editor finds the territories, sea zones and their neighbours."),
+        zone,
+        pictureRow,
+        skipNote);
+  }
+
+  /** The drop zone and the line below it with the picture's name, of both wizards. */
+  private void preparePictureZone() {
     final JButton choose = new JButton("Choose picture…");
     choose.addActionListener(e -> choosePicture());
     final JPanel ask = new JPanel(new FlowLayout(FlowLayout.CENTER, Theme.GAP_S, 0));
@@ -257,14 +337,110 @@ final class NewMapWizard extends JPanel {
     remove.addActionListener(e -> removePicture());
     spaced(pictureRow, pictureLine, another, remove);
     pictureRow.setVisible(false);
-    return newPage(
-        "Add a picture of your map",
-        newNote(
-            "A suitable picture: every territory closed in by dark lines, land in any color, seas"
-                + " in blue. The editor finds the territories, sea zones and their neighbours."),
-        zone,
-        pictureRow,
-        skipNote);
+  }
+
+  /**
+   * Draw a map's second step: a blank sheet of sea, a grid of land territories on one, both of a
+   * size typed here, or a picture as New map takes it.
+   */
+  private JComponent newStartStep() {
+    preparePictureZone();
+    final ButtonGroup starts = new ButtonGroup();
+    final JPanel choices = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    for (final JRadioButton start : List.of(blank, grid, fromPicture)) {
+      starts.add(start);
+      start.addActionListener(e -> showStart());
+      spaced(choices, start);
+    }
+    for (final JTextField side : List.of(sheetWidth, sheetHeight)) {
+      OnTyping.attach(side, this::checkSheet);
+    }
+    final JPanel size =
+        spaced(
+            new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)),
+            labelFor("Width", sheetWidth),
+            sheetWidth,
+            labelFor("Height", sheetHeight),
+            sheetHeight,
+            Theme.newSecondaryLabel("pixels"));
+    final JPanel sheet = new JPanel();
+    sheet.setLayout(new BoxLayout(sheet, BoxLayout.Y_AXIS));
+    for (final JComponent part :
+        List.of(size, widthError, heightError, (JComponent) Box.createVerticalStrut(Theme.GAP_M))) {
+      sheet.add(alignedLeft(part));
+    }
+    sheet.add(alignedLeft(gridChoice.content()));
+    gridChoice.onChange(this::updateButtons);
+    final JPanel fromFile = new JPanel();
+    fromFile.setLayout(new BoxLayout(fromFile, BoxLayout.Y_AXIS));
+    fromFile.add(alignedLeft(zone));
+    fromFile.add(Box.createVerticalStrut(Theme.GAP_S));
+    fromFile.add(alignedLeft(pictureRow));
+    startCard.add(sheet, "sheet");
+    startCard.add(fromFile, "picture");
+    showStart();
+    return newPage("How do you want to start?", choices, startNote, startCard);
+  }
+
+  private static JLabel labelFor(final String text, final JComponent field) {
+    final JLabel label = new JLabel(text);
+    label.setLabelFor(field);
+    return label;
+  }
+
+  private static JComponent alignedLeft(final JComponent part) {
+    part.setAlignmentX(LEFT_ALIGNMENT);
+    return part;
+  }
+
+  private void showStart() {
+    startNote.setText(
+        noteHtml(
+            blank.isSelected()
+                ? "All sea. Draw the coasts and borders on it in Territories, then make"
+                    + " territories of them."
+                : grid.isSelected()
+                    ? "Land cut into cells, each a territory named by row and column, A1, A2, B1,"
+                        + " with its neighbours. Draw on it or paint sea zones after."
+                    : "A picture of your map: territories closed in by dark lines, seas in blue."
+                        + " The editor finds them."));
+    startCards.show(startCard, fromPicture.isSelected() ? "picture" : "sheet");
+    gridChoice.content().setVisible(grid.isSelected());
+    updateButtons();
+  }
+
+  /** Width and height checked as typed; the grid counts its cells on the new size. */
+  private void checkSheet() {
+    widthError.setProblem(sideProblem("Width", sheetWidth));
+    heightError.setProblem(sideProblem("Height", sheetHeight));
+    sheetSize().ifPresent(gridChoice::resize);
+    updateButtons();
+  }
+
+  private static Optional<String> sideProblem(final String side, final JTextField field) {
+    return side(field).isPresent()
+        ? Optional.empty()
+        : Optional.of(side + ": " + SHEET_MIN + " to " + SHEET_MAX + " pixels");
+  }
+
+  private static Optional<Integer> side(final JTextField field) {
+    try {
+      return Optional.of(Integer.parseInt(field.getText().strip()))
+          .filter(pixels -> pixels >= SHEET_MIN && pixels <= SHEET_MAX);
+    } catch (final NumberFormatException e) {
+      return Optional.empty();
+    }
+  }
+
+  private Optional<Dimension> sheetSize() {
+    return side(sheetWidth).flatMap(w -> side(sheetHeight).map(h -> new Dimension(w, h)));
+  }
+
+  /** Whether the start step has what Create needs: a picture, or a good size and grid. */
+  private boolean startChosen() {
+    return fromPicture.isSelected()
+        ? picture != null
+        : sheetSize().isPresent() && (blank.isSelected() || gridChoice.isValid());
   }
 
   private TransferHandler newDropHandler() {
@@ -362,25 +538,27 @@ final class NewMapWizard extends JPanel {
     return gap;
   }
 
-  // as wide as the drop zone: Swing's HTML draws a CSS px as 4/3 of a screen pixel
   private static JLabel newNote(final String text) {
-    final JLabel note =
-        new JLabel(
-            "<html><div style='width:"
-                + Theme.htmlWidth(DROP_ZONE.width)
-                + "'>"
-                + SearchList.escape(text)
-                + "</div></html>");
+    final JLabel note = new JLabel(noteHtml(text));
     note.setForeground(Theme.getSecondaryTextColor());
     return note;
   }
 
+  // as wide as the drop zone: Swing's HTML draws a CSS px as 4/3 of a screen pixel
+  private static String noteHtml(final String text) {
+    return "<html><div style='width:"
+        + Theme.htmlWidth(DROP_ZONE.width)
+        + "'>"
+        + SearchList.escape(text)
+        + "</div></html>";
+  }
+
   private void showStep(final int shown) {
     step = shown;
-    cards.show(steps, STEPS.get(step));
+    cards.show(steps, stepNames.get(step));
     for (int i = 0; i < stepLabels.size(); i++) {
       final JLabel label = stepLabels.get(i);
-      label.setText((i < step ? "✓ " : (i + 1) + "  ") + STEPS.get(i));
+      label.setText((i < step ? "✓ " : (i + 1) + "  ") + stepNames.get(i));
       label.putClientProperty(FlatClientProperties.STYLE_CLASS, i == step ? "semibold" : null);
       label.setForeground(
           i == step
@@ -392,24 +570,25 @@ final class NewMapWizard extends JPanel {
   }
 
   private void updateButtons() {
-    final boolean last = step == STEPS.size() - 1;
+    final boolean last = step == stepNames.size() - 1;
     cancel.setVisible(step == 0);
     back.setVisible(step > 0);
     back.setEnabled(!busy);
-    skip.setVisible(step == 1 && picture == null);
+    // a blank sheet is Draw a map's way without a picture
+    skip.setVisible(step == 1 && picture == null && !drawing());
     skip.setEnabled(!busy);
     next.setText(last ? "Create map" : "Next");
     next.setEnabled(
         !busy
             && switch (step) {
               case 0 -> !name.getText().isBlank() && !nameError.hasProblem();
-              case 1 -> picture != null;
+              case 1 -> drawing() ? startChosen() : picture != null;
               default -> true;
             });
   }
 
   private void next() {
-    if (step < STEPS.size() - 1) {
+    if (step < stepNames.size() - 1) {
       showStep(step + 1);
     } else {
       create();
@@ -425,7 +604,7 @@ final class NewMapWizard extends JPanel {
     g.fillRect(0, 0, 96, 60);
     final Polygon land =
         new Polygon(new int[] {10, 40, 84, 78, 46, 14}, new int[] {12, 6, 16, 46, 54, 40}, 6);
-    g.setColor(new Color(0xE9DDB5));
+    g.setColor(MapCanvas.LAND);
     g.fill(land);
     g.setColor(new Color(0x202020));
     g.setStroke(new BasicStroke(2));
@@ -591,9 +770,44 @@ final class NewMapWizard extends JPanel {
     final String mapName = name.getText().strip();
     final BufferedImage chosen = picture;
     final DetectedMap detected = found;
-    final List<String> playing = nations.getText().lines().toList();
+    final List<String> playing = drawing() ? List.of() : nations.getText().lines().toList();
     final Path folder = location;
-    return () -> MapProject.newMap(mapName, chosen, detected, playing, folder);
+    final Optional<Dimension> sheet =
+        drawing() && !fromPicture.isSelected() ? sheetSize() : Optional.empty();
+    final Optional<GridChoice.Request> cells =
+        grid.isSelected() ? Optional.of(gridChoice.request()) : Optional.empty();
+    return () -> {
+      if (sheet.isEmpty()) {
+        return MapProject.newMap(mapName, chosen, detected, playing, folder);
+      }
+      final Start start =
+          cells.map(c -> gridStart(sheet.get(), c)).orElseGet(() -> blankStart(sheet.get()));
+      return MapProject.newMap(mapName, start.picture(), start.found(), playing, folder);
+    };
+  }
+
+  /** A sheet's picture and the territories on it. */
+  private record Start(BufferedImage picture, DetectedMap found) {}
+
+  /** All sea, no territories: the coasts and borders are drawn on it. */
+  private static Start blankStart(final Dimension size) {
+    return new Start(sheet(size, MapCanvas.SEA), new DetectedMap(size, List.of(), List.of()));
+  }
+
+  /** Land cut into the grid's cells, their borders drawn into the picture. */
+  private static Start gridStart(final Dimension size, final GridChoice.Request cells) {
+    final DetectedMap made = TerritoryGrid.grid(size, cells.pattern(), cells.cellWidth());
+    return new Start(TerritoryGrid.withBorders(sheet(size, MapCanvas.LAND), made), made);
+  }
+
+  private static BufferedImage sheet(final Dimension size, final Color color) {
+    final BufferedImage image =
+        new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = image.createGraphics();
+    g.setColor(color);
+    g.fillRect(0, 0, size.width, size.height);
+    g.dispose();
+    return image;
   }
 
   /** Makes and saves the map in the background, as finding territories and tiles takes a while. */
