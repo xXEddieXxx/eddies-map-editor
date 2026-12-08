@@ -223,6 +223,18 @@ final class AttachmentsEditor implements Editor {
    */
   @Override
   public void show(final String attachmentName) {
+    // a kind's name in plain words, eg "Conditions", shows that kind (Triggers' link)
+    final Optional<String> kind =
+        AttachmentsXml.KIND_NAMES.entrySet().stream()
+            .filter(e -> e.getValue().many().equals(attachmentName))
+            .map(Map.Entry::getKey)
+            .findFirst();
+    if (kind.isPresent()) {
+      commit();
+      shownKind = kind.get();
+      refresh();
+      return;
+    }
     // matched whole, not parsed: names and targets may hold " of " or ": " themselves
     AttachmentsXml.attachments(project.game()).stream()
         .filter(
