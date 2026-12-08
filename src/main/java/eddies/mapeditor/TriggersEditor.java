@@ -152,6 +152,8 @@ final class TriggersEditor implements Editor {
     top.add(choices, BorderLayout.SOUTH);
     listColumn.add(top, BorderLayout.NORTH);
     listColumn.add(list, BorderLayout.CENTER);
+    listColumn.add(Help.link("All conditions are listed in", "Attachments", "Conditions"),
+        BorderLayout.SOUTH);
     page.add(emptyCard, EMPTY);
     page.add(newReadingCard(), READING);
     details.add(Panels.empty(Glyph.TRIGGERS, "Choose a trigger",

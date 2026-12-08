@@ -3,6 +3,26 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
+## 0.2.11
+
+From a map maker's feedback on 11 Rings of Power; each change under its GitHub issue.
+
+### Changed
+
+- **Triggers counted as the game has them** (#80). Home's Triggers tile counted a trigger
+  written once for each nation of a variable (foreach, eg `@All-Players@`) as one. It now
+  counts one per nation, as TripleA makes them; conditions alike.
+- **All conditions in one list** (#81). Under its list, Triggers links to Attachments with
+  only the conditions shown: "All conditions are listed in Attachments ›".
+- **Units on the map, in plain words** (#82). Home's Units tile said "9 with units"; it now
+  says "on 9 territories", the territories with units at the start.
+
+### Fixed
+
+- **A trigger for each nation no longer reports a missing nation** (#79). A trigger attached to
+  `@All-Players@` said "No nation is called @All-Players@". The check now looks at the nations
+  of the variable, and tells when the game has no such variable.
+
 ## 0.2.10 · 2026-12-03
 
 From a map maker's feedback on placing units and flags; each change under its GitHub issue.

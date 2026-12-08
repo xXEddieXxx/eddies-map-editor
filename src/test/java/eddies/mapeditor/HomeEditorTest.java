@@ -226,7 +226,39 @@ final class HomeEditorTest {
     assertThat(givenTile(home, "Units").orElseThrow().getAccessibleContext().getAccessibleName())
         .as("the kinds of units, then the line")
         .startsWith("Units: " + MapXml.unitTypes(project.game()).size() + " kinds, ")
-        .endsWith(" with units");
+        .endsWith(" territories");
+  }
+
+  @DisplayName("The Triggers tile counts a trigger written for each nation once per nation")
+  @Test
+  void triggersTileCountsLoops() {
+    // given
+    final MapProject project = givenMinimapWithoutPicture();
+    project.edit(
+        g ->
+            AttachmentsXml.withAttachments(
+                GameRulesXml.withVariable(g, "Sides", List.of("Russians", "Germans")),
+                Stream.concat(
+                        AttachmentsXml.attachments(g).stream(),
+                        Stream.of(
+                            Builders.toBuilder(
+                                    AttachmentsXml.newAttachment(
+                                        TriggerXml.TRIGGER, "triggerAttachment_x", "@Sides@"))
+                                .foreach("$Sides$")
+                                .build()))
+                    .toList()));
+    final long written =
+        AttachmentsXml.attachments(project.game()).stream()
+            .filter(a -> TriggerXml.TRIGGER.equals(AttachmentsXml.kind(a)))
+            .count();
+
+    // when
+    final HomeEditor home = givenHome(project);
+
+    // then
+    assertThat(givenTile(home, "Triggers").orElseThrow().getAccessibleContext().getAccessibleName())
+        .as("the loop counts as the two triggers the game makes of it")
+        .startsWith("Triggers: " + (written + 1) + " triggers");
   }
 
   @DisplayName("A new width refits the overview without counting the tiles again")

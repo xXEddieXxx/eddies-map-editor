@@ -737,7 +737,8 @@ final class HomeEditor implements Editor {
   private List<Tile> countTiles(final Game game) {
     final int territories = MapXml.territories(game).size();
     final int seas = MapXml.seaZones(game).size();
-    final List<Attachment> attachments = AttachmentsXml.attachments(game);
+    // as the game has them: a loop (foreach) counts once per thing it makes
+    final List<Attachment> attachments = AttachmentsXml.kept(game);
     final int triggers = count(attachments, TriggerXml.TRIGGER);
     final int conditions = count(attachments, TriggerXml.CONDITION);
     final boolean notes = !MapXml.notes(game).isBlank();
@@ -775,7 +776,7 @@ final class HomeEditor implements Editor {
             MapXml.unitTypes(game).size(),
             "kind",
             "kinds",
-            withUnits + " with units"),
+            "on " + SearchList.count((int) withUnits, (int) withUnits, "territory", "territories")),
         tile(
             "Turn order",
             Glyph.TURN_ORDER,
@@ -859,7 +860,7 @@ final class HomeEditor implements Editor {
         tile(
             "Attachments",
             Glyph.ATTACHMENTS,
-            attachments.size(),
+            AttachmentsXml.attachments(game).size(),
             "attachment",
             "attachments",
             "attachments"),

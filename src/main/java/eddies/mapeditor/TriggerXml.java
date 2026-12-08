@@ -792,9 +792,22 @@ class TriggerXml {
       warnings.add("This trigger replaces an earlier one of " + trigger.nation()
           + " with the same name.");
     }
-    if (!MapXml.nations(after).contains(trigger.nation())) {
-      errors.add("No nation is called " + trigger.nation() + ".");
+    // a loop (foreach) attaches one trigger per element, so its targets are checked
+    final List<String> attachedTo =
+        AttachmentsXml.isForEach(trigger.attachment())
+            ? AttachmentsXml.madeBy(trigger.attachment(), AttachmentsXml.variables(after)).stream()
+                .map(Attachment::getAttachTo)
+                .toList()
+            : List.of(trigger.nation());
+    if (attachedTo.isEmpty()) {
+      errors.add("The game has no variable " + trigger.attachment().getForeach()
+          + " for this loop, or its variables differ in length.");
     }
+    final Set<String> nations = Set.copyOf(MapXml.nations(after));
+    attachedTo.stream()
+        .filter(nation -> !nations.contains(nation))
+        .distinct()
+        .forEach(nation -> errors.add("No nation is called " + nation + "."));
     if (!usesTriggers(after)) {
       errors.add("The game option " + USE_TRIGGERS + " is off: no trigger fires.");
     }

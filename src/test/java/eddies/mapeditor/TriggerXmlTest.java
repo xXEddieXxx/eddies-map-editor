@@ -284,6 +284,56 @@ final class TriggerXmlTest {
         .contains("Trigger triggerAttachmentLater comes after this one");
   }
 
+  @DisplayName("A trigger written for each nation of a variable checks the variable's nations,"
+      + " not the name @Sides@")
+  @Test
+  void loopTriggerChecksItsNations() throws Exception {
+    // given
+    final Game game =
+        GameRulesXml.withVariable(
+            TriggerXml.withTriggersOn(givenMap(MINIMAP).game()),
+            "Sides",
+            List.of("Russians", "Martians"));
+    final Attachment loop =
+        Builders.toBuilder(
+                AttachmentsXml.newAttachment(TriggerXml.TRIGGER, "triggerAttachment_@Sides@",
+                    "@Sides@"))
+            .foreach("$Sides$")
+            .build();
+
+    // when
+    final Problems problems =
+        TriggerXml.problems(game, MapTexts.none(), new Trigger(-1, loop, List.of()));
+
+    // then
+    assertThat(problems.errors())
+        .as("only the variable's element that is no nation")
+        .contains("No nation is called Martians.")
+        .noneMatch(e -> e.contains("@Sides@") || e.contains("Russians"));
+  }
+
+  @DisplayName("A trigger written for each element of a variable the game lacks is an error")
+  @Test
+  void loopOfMissingVariableIsError() throws Exception {
+    // given
+    final Game game = TriggerXml.withTriggersOn(givenMap(MINIMAP).game());
+    final Attachment loop =
+        Builders.toBuilder(
+                AttachmentsXml.newAttachment(TriggerXml.TRIGGER, "triggerAttachment_@Gone@",
+                    "@Gone@"))
+            .foreach("$Gone$")
+            .build();
+
+    // when
+    final Problems problems =
+        TriggerXml.problems(game, MapTexts.none(), new Trigger(-1, loop, List.of()));
+
+    // then
+    assertThat(String.join(" ", problems.errors()))
+        .as("the game would not load it")
+        .contains("no variable $Gone$");
+  }
+
   @DisplayName("A name without triggerAttachment is a hint for a new trigger only; a later trigger"
       + " of the same name and nation replaces the earlier, a warning")
   @Test

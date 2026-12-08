@@ -143,6 +143,27 @@ final class AttachmentsEditorTest {
     assertThat(rows.getFirst()).as("only triggers listed").isEqualTo((int) triggerCount);
   }
 
+  @DisplayName("show of a kind's plain plural, eg Conditions, lists that kind (Triggers' link)")
+  @Test
+  void showsKindByPlainName() throws Exception {
+    // given
+    final MapProject project = givenG40();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final AttachmentsEditor editor = new AttachmentsEditor(project);
+          editor.show("Conditions");
+          seen.add(kinds(editor).getSelectedItem());
+        });
+
+    // then
+    assertThat(String.valueOf(seen.getFirst()))
+        .as("the kind filter shows conditions")
+        .startsWith("Conditions (");
+  }
+
   @DisplayName("show(name) chooses the attachment of that name, also when another kind is listed")
   @Test
   void showsAttachmentByName() throws Exception {
