@@ -52,6 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
@@ -229,6 +230,8 @@ final class MapCanvas extends JComponent {
   // the Draw tool's labels and pictures over the map; while edited, the mouse and keys act on them
   private transient Optional<Overlay> overlay = Optional.empty();
   private boolean editsOverlay;
+  // Draw's reference picture over the map's picture, to trace; empty while not shown
+  private transient Optional<Reference> reference = Optional.empty();
   // the item being dragged and how far, in the map's pixels
   private transient Optional<Integer> overlayDragged = Optional.empty();
   private Point overlayDraggedBy = new Point();
@@ -247,6 +250,10 @@ final class MapCanvas extends JComponent {
   private boolean closes;
   // a lasso being dragged
   private boolean lassoing;
+  // a line by points whose drag from no point yet is drawn freehand, eg a river
+  private boolean freehandFirst;
+  // a click or a dragged lasso picks an area, eg of Draw's reference picture
+  private transient Optional<Consumer<Pick>> picking = Optional.empty();
   // a click draws the shape this gives around the point clicked, shown under the mouse till then
   private transient Optional<Function<Point, List<Point>>> stamp = Optional.empty();
   // the eraser's width in the map's pixels while its band is dragged, else 0
@@ -261,6 +268,8 @@ final class MapCanvas extends JComponent {
   private transient Optional<Point> pointer = Optional.empty();
   // screen px a click may move between press and release and still set a point
   private static final int CLICK_SLOP = 4;
+  // how near a click comes to a point set before to end the line there, in screen px
+  private static final int POINT_HIT = 8;
   // whether the line cuts, asked at most every LINE_CHECK_MS: a big outline takes a moment
   private transient Optional<Predicate<List<Point>>> lineCheck = Optional.empty();
   private boolean lineCuts;
@@ -693,6 +702,37 @@ final class MapCanvas extends JComponent {
 
     /** A right click on the map, eg to remove the item there; none by default. */
     default void rightClicked(final Point onMap) {}
+
+    /** The wheel turned by so many notches over the map's point; false: the map scrolls. */
+    default boolean wheeled(final Point onMap, final double notches) {
+      return false;
+    }
+  }
+
+  /** A picture drawn see-through over the map's picture where it lies, in the map's pixels. */
+  record Reference(BufferedImage picture, Rectangle2D at, float opacity) {}
+
+  /** Draws the reference over the map's picture, until hidden or another editor takes the map. */
+  void showReference(final Reference shown) {
+    if (!reference.equals(Optional.of(shown))) {
+      reference = Optional.of(shown);
+      // drawn into the cached squares, so moving the map costs nothing more
+      changes++;
+      repaint();
+    }
+  }
+
+  /** The reference drawn now, eg for a test. */
+  Optional<Reference> shownReference() {
+    return reference;
+  }
+
+  void hideReference() {
+    if (reference.isPresent()) {
+      reference = Optional.empty();
+      changes++;
+      repaint();
+    }
   }
 
   /** Draws the overlay over the map, until another editor takes the map. */
@@ -738,12 +778,22 @@ final class MapCanvas extends JComponent {
   }
 
   /**
-   * Like {@link #drawLine(Consumer)}, but each click sets a point of the line: a double-click or
-   * Enter finishes it, Backspace drops its last point, Esc the whole line.
+   * Like {@link #drawLine(Consumer)}, but each click sets a point of the line: a double-click,
+   * Enter or a click on a point set before (the line then ends there) finishes it, Backspace
+   * drops its last point, Esc the whole line.
    */
   void drawLineByPoints(final Consumer<List<Point>> onLine) {
     drawLine(onLine);
     byPoints = true;
+  }
+
+  /**
+   * Like {@link #drawLineByPoints(Consumer)}, but a drag from no point yet draws the line
+   * freehand instead, ending at the release, eg Draw's river.
+   */
+  void drawLineFreehandOrByPoints(final Consumer<List<Point>> onLine) {
+    drawLineByPoints(onLine);
+    freehandFirst = true;
   }
 
   /**
@@ -771,6 +821,29 @@ final class MapCanvas extends JComponent {
   void drawPolygon(final Consumer<List<Point>> onLine) {
     drawLineByPoints(onLine);
     closes = true;
+  }
+
+  /**
+   * What a click or a lasso picks, in the map's pixels: a click's one point, or a lasso's closed
+   * line, its last point its first; and whether Shift was down, to add it to what was picked.
+   */
+  record Pick(List<Point> points, boolean adds) {
+    Pick {
+      points = List.copyOf(points);
+    }
+
+    boolean isClick() {
+      return points.size() == 1;
+    }
+  }
+
+  /**
+   * Like {@link #drawLine(Consumer)}, but a click gives its point and a drag a lasso, a freehand
+   * closed line, to onPick, each with whether Shift was down.
+   */
+  void pickAreas(final Consumer<Pick> onPick) {
+    drawLine(line -> {});
+    picking = Optional.of(onPick);
   }
 
   /**
@@ -877,6 +950,16 @@ final class MapCanvas extends JComponent {
     }
   }
 
+  // the point of the line within POINT_HIT screen px of the click, the last one set of several
+  private OptionalInt pointAt(final Point onScreen) {
+    for (int i = line.size() - 1; i >= 0; i--) {
+      if (onScreen(line.get(i)).distance(onScreen) <= POINT_HIT) {
+        return OptionalInt.of(i);
+      }
+    }
+    return OptionalInt.empty();
+  }
+
   private void dropPoint() {
     if (!line.isEmpty()) {
       line.removeLast();
@@ -942,6 +1025,8 @@ final class MapCanvas extends JComponent {
     byRect = false;
     closes = false;
     lassoing = false;
+    freehandFirst = false;
+    picking = Optional.empty();
     stamp = Optional.empty();
     eraserWidth = 0;
     onBorder = Optional.empty();
@@ -2116,6 +2201,7 @@ final class MapCanvas extends JComponent {
     if (picture && drawsRelief()) {
       paintRelief(g);
     }
+    reference.ifPresent(r -> paintReference(g, r));
     final Map<String, List<Polygon>> polygons = project.getFiles().polygons();
     shownIn(g.getClipBounds())
         .forEach(territory -> paintTerritory(g, territory, polygons.get(territory), picture));
@@ -2130,6 +2216,18 @@ final class MapCanvas extends JComponent {
     }
     g.dispose();
     return drawn;
+  }
+
+  /** Only the square's part of the picture is drawn, scaled as it lies: no copy of its size. */
+  private static void paintReference(final Graphics2D g, final Reference shown) {
+    final Graphics2D on = (Graphics2D) g.create();
+    on.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown.opacity()));
+    on.translate(shown.at().getX(), shown.at().getY());
+    on.scale(
+        shown.at().getWidth() / shown.picture().getWidth(),
+        shown.at().getHeight() / shown.picture().getHeight());
+    on.drawImage(shown.picture(), 0, 0, null);
+    on.dispose();
   }
 
   /**
@@ -3050,7 +3148,7 @@ final class MapCanvas extends JComponent {
       strokeMoved = false;
       lassoing =
           drawingLine.isPresent()
-              && closes
+              && (closes || freehandFirst)
               && line.isEmpty()
               && SwingUtilities.isLeftMouseButton(e);
       lineDrag =
@@ -3114,15 +3212,25 @@ final class MapCanvas extends JComponent {
           // a click after all: the polygon's first corner
           line = new ArrayList<>();
           setPoint(onMap(e.getPoint()));
-        } else if (line.size() >= 3) {
+        } else if (line.size() >= (closes ? 3 : 2)) {
           finishLine();
         } else {
           dropLine();
         }
       } else if (drawingLine.isPresent() && byPoints) {
         if (shortMove && SwingUtilities.isLeftMouseButton(e)) {
+          final OptionalInt hit = pointAt(e.getPoint());
           // a double-click's second release ends the line at the point the first one set
           if (e.getClickCount() >= 2) {
+            finishLine();
+          } else if (closes
+              && line.size() >= 3
+              && onScreen(line.getFirst()).distance(e.getPoint()) <= POINT_HIT) {
+            // a click on a polygon's first corner closes it
+            finishLine();
+          } else if (!closes && hit.isPresent() && line.size() >= 2) {
+            // a click on a point set before ends the line there
+            setPoint(line.get(hit.getAsInt()));
             finishLine();
           } else {
             setPoint(onMap(e.getPoint()));
@@ -3135,7 +3243,13 @@ final class MapCanvas extends JComponent {
         lineCheckTimer.stop();
         repaint();
         setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
-        if (onBorder.isPresent() && shortMove && SwingUtilities.isLeftMouseButton(e)) {
+        if (picking.isPresent() && SwingUtilities.isLeftMouseButton(e)) {
+          if (shortMove) {
+            picking.get().accept(new Pick(List.of(onMap(e.getPoint())), e.isShiftDown()));
+          } else if (drawn.size() >= 3) {
+            picking.get().accept(new Pick(closed(drawn), e.isShiftDown()));
+          }
+        } else if (onBorder.isPresent() && shortMove && SwingUtilities.isLeftMouseButton(e)) {
           // the eraser's click: the whole border there, not a dot of it
           hoverBorder(onMap(e.getPoint()));
           final Optional<MapFiles.SharedBorder> clicked = hoveredBorder;
@@ -3329,6 +3443,10 @@ final class MapCanvas extends JComponent {
       hovered = Optional.empty();
       if ((e.getModifiersEx() & InputEvent.CTRL_DOWN_MASK) != 0) {
         zoomAt(e.getPoint(), e.getWheelRotation() < 0 ? 1.15 : 1 / 1.15);
+      } else if (editsOverlay
+          && overlay.isPresent()
+          && overlay.get().wheeled(onMap(e.getPoint()), e.getPreciseWheelRotation())) {
+        repaint();
       } else if (getParent() instanceof JViewport viewport
           && viewport.getParent() instanceof JScrollPane scroll) {
         scroll.dispatchEvent(SwingUtilities.convertMouseEvent(MapCanvas.this, e, scroll));

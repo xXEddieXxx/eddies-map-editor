@@ -346,7 +346,7 @@ final class ResizeMapTest {
     assertThat(files.whyNotResized(40))
         .as("16000x12000 is more than is held, but the map's tiles are resized tile by tile")
         .isEmpty();
-    assertThat(MapFiles.none().withPicture(MapPictureTest.givenPicture()).whyNotResized(40))
+    assertThat(MapFiles.none().withPicture(MapPictureTest.givenPicture()).whyNotResized(40, 0))
         .as("a picture held with no tiles to resize from is capped")
         .hasValueSatisfying(why -> assertThat(why).startsWith("Too big"));
     assertThat(files.whyNotResized(0.25))
@@ -430,10 +430,27 @@ final class ResizeMapTest {
     // then
     assertThat(project.getFiles().whyNotResized(1.5)).as("from its tiles").isEmpty();
     assertThat(dialog.usualEnabled()).as("every usual size").containsExactly(true, true, true, true);
-    assertThat(held.whyNotResized(40))
+    assertThat(held.whyNotResized(40, 0))
         .hasValueSatisfying(
             why -> assertThat(why).startsWith("Too big").contains("Saved, the map is resized"));
     assertThat(ResizeDialog.TEXT).as("the limits are said").contains("tile by tile", "25 % to 400 %");
+  }
+
+  @DisplayName("A resize over 50 million pixels goes tile by tile when the tiles allow, else held")
+  @Test
+  void routesBigResizesToTiles() throws Exception {
+    // given a saved map of 10000 x 6000 by its properties, and a picture held with no tiles
+    final MapProject project = givenSavedMap();
+    project.setMapProperty("map.width", "10000");
+    project.setMapProperty("map.height", "6000");
+    final MapFiles held = MapFiles.none().withPicture(MapPictureTest.givenPicture());
+
+    // when, then
+    assertThat(project.getFiles().resizesTileByTile(1.5)).as("90 M pixels from tiles").isTrue();
+    assertThat(project.getFiles().resizesTileByTile(0.5))
+        .as("15 M pixels: held whole, as small maps are")
+        .isFalse();
+    assertThat(held.resizesTileByTile(40)).as("no tiles to read: held whole").isFalse();
   }
 
   @DisplayName("Home notes units too big for most land territories, and not once they fit")

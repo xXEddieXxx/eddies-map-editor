@@ -5,7 +5,6 @@ import games.strategy.triplea.EngineImageLoader;
 import games.strategy.triplea.image.ImageTransformer;
 import games.strategy.triplea.ui.mapdata.MapData;
 import games.strategy.triplea.ui.mapdata.PlayerColors;
-import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -21,7 +20,6 @@ import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBuffer;
 import java.awt.image.DataBufferByte;
-import java.awt.image.Raster;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -129,15 +127,14 @@ final class MapProject {
           Color.PINK,
           Color.GRAY);
 
-  // 600 MB: about 60 lines drawn into a 2000x1200 picture, a few into a huge one
-  private static final long UNDO_PICTURE_BYTES = 600_000_000L;
+  // 600 MB: about 60 lines drawn into a 2000x1200 picture; into a huge one, which keeps only the
+  // tiles a line changes, many more. Not final, as tests lower it
+  private static long undoPictureBytes = 600_000_000L;
   private final Deque<State> undos = new ArrayDeque<>();
   // a picture with lines drawn into it: the picture it came from, so a save writes changed tiles;
   // that first one stays in memory while a later one is used, outside the undo pictures' limit
   private final Map<BufferedImage, BufferedImage> drawnOn = new WeakHashMap<>();
-  // per picture changed in place ({@link #changeInPlace}), its tiles not written yet, as
-  // (column, row); and how often any was changed
-  private final Map<BufferedImage, Set<Point>> unsavedTiles = new WeakHashMap<>();
+  // how often a picture held was changed in place ({@link #changeInPlace}, undo and redo of it)
   private int pictureEdits;
   // the files the next save writes, as last asked, and the step they were found for
   private List<Path> toSave = List.of();
@@ -205,12 +202,14 @@ final class MapProject {
     }
 
     /**
-     * The pictures the step holds in memory: the map's, its relief and the Draw tool's terrain, as
-     * far as held.
+     * The pictures the step holds in memory: the map's, its relief, the Draw tool's land and
+     * terrain, as far as held, and the tiles of a picture changed in place as the step has them.
      */
     List<BufferedImage> pictures() {
-      return Stream.of(files.picture(), files.relief(), files.terrain())
-          .flatMap(Optional::stream)
+      return Stream.concat(
+              Stream.of(files.picture(), files.relief(), files.land(), files.terrain())
+                  .flatMap(Optional::stream),
+              files.pictureTiles().stream().flatMap(t -> t.heldTiles().stream()))
           .toList();
     }
   }
@@ -581,6 +580,11 @@ final class MapProject {
     return current.game();
   }
 
+  /** The step the map is at: the same while no change, undo or redo came since. */
+  Object currentStep() {
+    return current;
+  }
+
   /** The map's outlines, centers, colors and picture as they are now. */
   MapFiles getFiles() {
     return current.files();
@@ -630,18 +634,41 @@ final class MapProject {
     undos.push(current);
     redos.clear();
     current = whole(withNeutralColor(next));
+    showPicture();
     forgetOldPictures();
     listeners.forEach(Runnable::run);
   }
 
   /**
+   * The picture held shows the step's tiles, eg after an undo of a line drawn in place. Its files
+   * then become a new value: an undo and a redo give back the same files, but work in the
+   * background read the picture while its pixels changed, and is refused by the files' identity.
+   */
+  private void showPicture() {
+    final Optional<PictureTiles> tiles = current.files().pictureTiles();
+    if (tiles.filter(PictureTiles::show).isPresent()) {
+      pictureEdits++;
+      final State shown =
+          new State(
+              current.game(),
+              current.files().withPictureTiles(tiles.get()),
+              current.texts(),
+              current.drawn());
+      if (saved == current) {
+        saved = shown;
+      }
+      current = shown;
+    }
+  }
+
+  /**
    * Drops the oldest undo steps once the pictures they hold, eg one per line drawn into it, take
-   * more than {@value #UNDO_PICTURE_BYTES} bytes; they can no longer be undone then.
+   * more than {@link #undoPictureBytes}; they can no longer be undone then.
    */
   private void forgetOldPictures() {
     final int kept =
         keptSteps(
-            undos.stream().map(State::pictures).toList(), current.pictures(), UNDO_PICTURE_BYTES);
+            undos.stream().map(State::pictures).toList(), current.pictures(), undoPictureBytes);
     while (undos.size() > kept) {
       undos.removeLast();
     }
@@ -649,8 +676,8 @@ final class MapProject {
 
   /**
    * How many of the undo steps, newest first, to keep so the distinct pictures they hold (each
-   * step's picture, relief and terrain, by their pixels' bytes), besides the current ones, take at
-   * most this many bytes.
+   * step's pictures, by the bytes of their pixels' data), besides the current ones, take at most
+   * this many bytes.
    */
   static int keptSteps(
       final List<List<BufferedImage>> pictures,
@@ -663,14 +690,13 @@ final class MapProject {
     for (final List<BufferedImage> held : pictures) {
       for (final BufferedImage picture : held) {
         if (seen.add(picture)) {
-          // a byte per pixel for the terrain, 4 for a picture
-          final Raster raster = picture.getRaster();
+          // a bit per pixel for the land, a byte for the terrain, 4 for a picture
+          final DataBuffer data = picture.getRaster().getDataBuffer();
           bytes +=
-              DataBuffer.getDataTypeSize(raster.getDataBuffer().getDataType())
+              DataBuffer.getDataTypeSize(data.getDataType())
                   / 8L
-                  * raster.getNumDataElements()
-                  * picture.getWidth()
-                  * picture.getHeight();
+                  * data.getSize()
+                  * data.getNumBanks();
         }
       }
       if (bytes > limitBytes) {
@@ -679,6 +705,17 @@ final class MapProject {
       kept++;
     }
     return kept;
+  }
+
+  /**
+   * Sets how many bytes the undo steps' pictures may take, for tests, which set it back.
+   *
+   * @return the bytes before
+   */
+  static long setUndoPictureBytes(final long bytes) {
+    final long before = undoPictureBytes;
+    undoPictureBytes = bytes;
+    return before;
   }
 
   /** Takes the picture as the map's, as one step; the territories stay until they are found. */
@@ -1285,22 +1322,32 @@ final class MapProject {
    * ({@link #holdPicture}).
    */
   boolean drawBorder(final BorderLine border) {
+    return drawBorders(List.of(border));
+  }
+
+  /**
+   * The lines drawn into the map's picture as one step, each a drawn stroke, eg the outlines of
+   * areas taken from Draw's reference picture; false without a picture held or a line.
+   */
+  boolean drawBorders(final List<BorderLine> borders) {
     final MapFiles files = current.files();
-    if (files.picture().isEmpty()) {
+    if (files.picture().isEmpty() || borders.isEmpty()) {
       return false;
     }
+    final Drawn drawn =
+        new Drawn(
+            borders.stream().flatMap(b -> drawnOf(b, Kind.DRAWN).strokes().stream()).toList());
     if (files.drawsInPlace()) {
       return changeInPlace(
-          reachOf(border),
-          drawnOf(border, Kind.DRAWN),
-          (part, at) -> Optional.of(withLine(part, moved(border, at), Optional.empty())));
+          borders.stream().map(MapProject::reachOf).reduce(Rectangle::union).orElseThrow(),
+          drawn,
+          (part, at) ->
+              Optional.of(withLines(part, borders.stream().map(b -> moved(b, at)).toList())));
     }
-    step(
-        new State(
-            game(),
-            files.withPicture(drawn(files.picture().orElseThrow(), border, Optional.empty())),
-            current.texts(),
-            withDrawn(drawnOf(border, Kind.DRAWN))));
+    final BufferedImage picture = files.picture().orElseThrow();
+    final BufferedImage changed = withLines(picture, borders);
+    drawnOn.put(changed, firstOf(picture));
+    step(new State(game(), files.withPicture(changed), current.texts(), withDrawn(drawn)));
     return true;
   }
 
@@ -1504,6 +1551,79 @@ final class MapProject {
   }
 
   /**
+   * A picture laid over the map's picture at its point, its see-through pixels leaving the map's
+   * as they are, as one step: eg territories copied from another map. Under its pixels the Draw
+   * tool's land is found anew as from the picture ({@link MapPicture#landOf}), so it shows what
+   * the picture does, eg an island in a sea zone or a lake in land. Its box counts as painted, so
+   * Make territories looks there. In place for a big picture, then false when no pixel changed;
+   * false without a picture held ({@link #holdPicture}) or off it.
+   */
+  boolean pastePicture(final MapFiles.TerritoryPicture pasted) {
+    final MapFiles files = current.files();
+    if (files.picture().isEmpty()) {
+      return false;
+    }
+    final BufferedImage picture = files.picture().get();
+    final BufferedImage part = pasted.picture();
+    final Point at = pasted.at();
+    final Rectangle box = new Rectangle(at.x, at.y, part.getWidth(), part.getHeight());
+    final Rectangle inside =
+        box.intersection(new Rectangle(picture.getWidth(), picture.getHeight()));
+    if (inside.isEmpty()) {
+      return false;
+    }
+    final Rectangle region = new Rectangle(box);
+    region.grow(STROKE_MARGIN, STROKE_MARGIN);
+    final Drawn drawn = new Drawn(List.of(new Stroke(Kind.PAINTED, new Area(box), region)));
+    final BiFunction<BufferedImage, Point, Optional<BufferedImage>> laid =
+        (into, from) -> {
+          final Graphics2D g = into.createGraphics();
+          g.drawImage(part, at.x - from.x, at.y - from.y, null);
+          g.dispose();
+          return Optional.of(into);
+        };
+    final BufferedImage composed =
+        new BufferedImage(inside.width, inside.height, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D c = composed.createGraphics();
+    c.drawImage(picture, -inside.x, -inside.y, null);
+    c.dispose();
+    laid.apply(composed, inside.getLocation());
+    final BufferedImage found = MapPicture.landOf(composed);
+    final BufferedImage before = landNow();
+    final BufferedImage after =
+        new BufferedImage(before.getColorModel(), before.copyData(null), false, null);
+    final int[] alpha =
+        part.getRGB(
+            inside.x - at.x, inside.y - at.y, inside.width, inside.height, null, 0, inside.width);
+    for (int y = 0; y < inside.height; y++) {
+      for (int x = 0; x < inside.width; x++) {
+        if (alpha[y * inside.width + x] >>> 24 != 0) {
+          after
+              .getRaster()
+              .setSample(inside.x + x, inside.y + y, 0, found.getRaster().getSample(x, y, 0));
+        }
+      }
+    }
+    if (files.drawsInPlace()) {
+      return changeInPlace(box, drawn, laid, held -> held.withLand(Optional.of(after)));
+    }
+    final BufferedImage copy =
+        new BufferedImage(picture.getWidth(), picture.getHeight(), BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = copy.createGraphics();
+    g.drawImage(picture, 0, 0, null);
+    g.dispose();
+    laid.apply(copy, new Point());
+    drawnOn.put(copy, firstOf(picture));
+    step(
+        new State(
+            game(),
+            files.withPicture(copy).withLand(Optional.of(after)),
+            current.texts(),
+            withDrawn(drawn)));
+    return true;
+  }
+
+  /**
    * The area at the seed, up to its lines and coast, made land or sea as one step, as {@link
    * #paintSurface} paints a stroke: the Draw tool's bucket ({@link MapPicture#filledLand}). False
    * without a picture held, for a seed on a line or on the surface already, and when a picture
@@ -1616,12 +1736,16 @@ final class MapProject {
 
   /**
    * Holds the Draw tool's land found in the picture ({@link MapPicture#landOf}, in the background)
-   * in every state that holds that picture and no land yet; no step, as it is the picture's.
+   * in every state that holds that picture as it is now, its tiles too, and no land yet; no step,
+   * as it is the picture's.
    */
   void holdLand(final BufferedImage picture, final BufferedImage land) {
+    final Optional<PictureTiles> now = current.files().pictureTiles();
     hold(
         files ->
-            files.land().isEmpty() && files.picture().filter(p -> p == picture).isPresent()
+            files.land().isEmpty()
+                    && files.picture().filter(p -> p == picture).isPresent()
+                    && files.pictureTiles().equals(now)
                 ? files.withLand(Optional.of(land))
                 : files);
   }
@@ -1820,25 +1944,27 @@ final class MapProject {
   }
 
   /**
-   * Whether lines are drawn into the map's picture itself, with no undo: it is held and so big
-   * ({@link MapFiles#drawsInPlace}) that a copy per line, which an undo needs, takes too much
-   * memory. The tool says so before the first line.
+   * Whether lines are drawn into the map's picture itself, undo keeping only the tiles they change
+   * ({@link PictureTiles}): it is held and so big ({@link MapFiles#drawsInPlace}) that a copy per
+   * line takes too much memory.
    */
   boolean drawsInPlace() {
     return current.files().drawsInPlace();
   }
 
-  /** How often the picture was changed in place: who keeps a copy of it makes it anew then. */
+  /**
+   * How often the picture held was changed in place, also by an undo: who keeps a copy of it makes
+   * it anew then.
+   */
   int pictureEdits() {
     return pictureEdits;
   }
 
   /**
-   * Changes the map's big picture itself where a line is drawn or erased: the part around it is
-   * cut out, changed as a small picture is, and put back. No step and nothing to undo: every
-   * state with this picture holds the one. The region counts as drawn in each of them, so Make
-   * territories looks there whatever is undone, and the tiles it touches are written by the
-   * next save.
+   * Changes the map's big picture where a line is drawn or erased, as one step that holds only
+   * the tiles it changed: the part around it is cut out of the tiles, changed as a small picture
+   * is, and put back ({@link #changedInPlace}). The picture held shows the step, the tiles
+   * changed written by the next save.
    *
    * @param around what changes at most, in the picture's pixels
    * @param change the part changed, given the part and where it starts; empty for no change
@@ -1852,69 +1978,59 @@ final class MapProject {
   }
 
   /**
-   * As {@link #changeInPlace(Rectangle, Drawn, BiFunction)}, the files of every state with the
-   * picture changed too, eg the Draw tool's land, before anyone is told.
+   * As {@link #changeInPlace(Rectangle, Drawn, BiFunction)}, the step's files changed too, eg the
+   * Draw tool's land.
    */
   private boolean changeInPlace(
       final Rectangle around,
       final Drawn drawn,
       final BiFunction<BufferedImage, Point, Optional<BufferedImage>> change,
       final UnaryOperator<MapFiles> alsoFiles) {
-    final BufferedImage picture = current.files().picture().orElseThrow();
+    final Optional<MapFiles> changed = changedInPlace(around, change);
+    changed.ifPresent(
+        files ->
+            step(new State(game(), alsoFiles.apply(files), current.texts(), withDrawn(drawn))));
+    return changed.isPresent();
+  }
+
+  /** The files with the part around changed in the tiles of the big picture held; empty for none. */
+  private Optional<MapFiles> changedInPlace(
+      final Rectangle around,
+      final BiFunction<BufferedImage, Point, Optional<BufferedImage>> change) {
+    final Optional<PictureTiles> held = current.files().pictureTiles();
+    final PictureTiles tiles =
+        held.orElseGet(() -> PictureTiles.of(current.files().picture().orElseThrow()));
+    final BufferedImage picture = tiles.picture();
     final Rectangle grown = new Rectangle(around);
     // room for the colors an eraser takes from beside a line
     grown.grow(IN_PLACE_MARGIN, IN_PLACE_MARGIN);
     final Rectangle part =
         grown.intersection(new Rectangle(picture.getWidth(), picture.getHeight()));
     if (part.isEmpty()) {
-      return false;
+      return Optional.empty();
     }
-    final BufferedImage cut =
-        new BufferedImage(part.width, part.height, BufferedImage.TYPE_INT_ARGB);
-    final Graphics2D from = cut.createGraphics();
-    from.drawImage(picture, -part.x, -part.y, null);
-    from.dispose();
-    // the part as it was: the cut itself may be the one changed
-    final int[] was = cut.getRGB(0, 0, part.width, part.height, null, 0, part.width);
-    final Optional<BufferedImage> changed = change.apply(cut, part.getLocation());
-    if (changed.isEmpty()) {
-      return false;
+    final Optional<PictureTiles> changed =
+        change
+            .apply(tiles.region(part), part.getLocation())
+            .map(p -> tiles.with(p, part.getLocation()))
+            .filter(t -> t != tiles);
+    if (changed.isPresent() && held.isEmpty()) {
+      holdFirstTiles(tiles);
     }
-    final int[] now = changed.get().getRGB(0, 0, part.width, part.height, null, 0, part.width);
-    // only the tiles with a pixel that changed are written by the next save
-    final int size = MapFiles.tileSize();
-    final Set<Point> differing = new HashSet<>();
-    for (int p = 0; p < now.length; p++) {
-      if (now[p] != was[p]) {
-        differing.add(
-            new Point((part.x + p % part.width) / size, (part.y + p / part.width) / size));
-      }
-    }
-    if (differing.isEmpty()) {
-      return false;
-    }
-    // the picture is no longer the one its listed tiles were found for
-    MapFolder.forgetListedTiles(picture);
-    final Graphics2D into = picture.createGraphics();
-    into.setComposite(AlphaComposite.Src);
-    into.drawImage(changed.get(), part.x, part.y, null);
-    into.dispose();
-    unsavedTiles.computeIfAbsent(picture, p -> new HashSet<>()).addAll(differing);
-    pictureEdits++;
-    // the states with this picture, not one with another, eg before a picture was loaded;
-    // their files as new values, so work in the background on the picture as it was, eg Make
-    // territories, is told that the map changed
-    changeEach(
+    return changed.map(t -> current.files().withPictureTiles(t));
+  }
+
+  /**
+   * At the first change of the big picture held, every state holding it gets its tiles as they
+   * were, so each keeps its pixels when another changes.
+   */
+  private void holdFirstTiles(final PictureTiles first) {
+    holdEach(
         s ->
-            s.files().picture().filter(held -> held == picture).isEmpty()
-                ? s
-                : new State(
-                    s.game(),
-                    alsoFiles.apply(s.files().again()),
-                    s.texts(),
-                    Optional.of(s.drawn().map(d -> d.with(drawn)).orElse(drawn))));
-    listeners.forEach(Runnable::run);
-    return true;
+            s.files().pictureTiles().isEmpty()
+                    && s.files().picture().filter(p -> p == first.picture()).isPresent()
+                ? s.files().withPictureTiles(first)
+                : s.files());
   }
 
   /**
@@ -1951,37 +2067,39 @@ final class MapProject {
       changed = MapXml.withOwner(changed, newName, owner.get());
     }
     if (drawn.isPresent() && files.drawsInPlace()) {
-      // the line into the big picture itself, which no undo takes out; then the split as a step
+      // the line into the big picture's tiles, in the same step as the split
       final List<Polygon> within = files.polygons().getOrDefault(territory, List.of());
-      changeInPlace(
-          reachOf(drawn.get()),
-          drawnOf(drawn.get(), Kind.DRAWN),
-          (part, at) ->
-              Optional.of(
-                  withLine(
-                      part,
-                      moved(drawn.get(), at),
-                      Optional.of(
-                          within.stream()
-                              .map(
-                                  outline -> {
-                                    final Polygon moved =
-                                        new Polygon(
-                                            outline.xpoints, outline.ypoints, outline.npoints);
-                                    moved.translate(-at.x, -at.y);
-                                    return moved;
-                                  })
-                              .toList()))));
+      final Optional<MapFiles> lined =
+          changedInPlace(
+              reachOf(drawn.get()),
+              (part, at) ->
+                  Optional.of(
+                      withLine(
+                          part,
+                          moved(drawn.get(), at),
+                          Optional.of(
+                              within.stream()
+                                  .map(
+                                      outline -> {
+                                        final Polygon moved =
+                                            new Polygon(
+                                                outline.xpoints, outline.ypoints, outline.npoints);
+                                        moved.translate(-at.x, -at.y);
+                                        return moved;
+                                      })
+                                  .toList()))));
       step(
           new State(
               changed,
-              current
-                  .files()
+              lined
+                  .orElse(current.files())
                   .withOutlines(territory, cut.kept())
                   .withOutlines(newName, cut.split())
                   .withTexture(newName, Optional.ofNullable(files.textures().get(territory))),
               current.texts(),
-              current.drawn()));
+              lined.isPresent()
+                  ? withDrawn(drawnOf(drawn.get(), Kind.DRAWN))
+                  : current.drawn()));
       return true;
     }
     final MapFiles pictured =
@@ -2013,6 +2131,26 @@ final class MapProject {
                 ? current.drawn()
                 : withDrawn(drawnOf(drawn.orElseThrow(), Kind.DRAWN))));
     return true;
+  }
+
+  /** A copy of the picture with the lines drawn into it, as {@link #withLine} draws one. */
+  private static BufferedImage withLines(
+      final BufferedImage picture, final List<BorderLine> borders) {
+    final BufferedImage copy =
+        new BufferedImage(picture.getWidth(), picture.getHeight(), BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = copy.createGraphics();
+    g.drawImage(picture, 0, 0, null);
+    for (final BorderLine border : borders) {
+      g.setColor(border.color());
+      g.setStroke(
+          new BasicStroke(border.width(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+      final Path2D path = new Path2D.Double();
+      path.moveTo(border.line().getFirst().x, border.line().getFirst().y);
+      border.line().stream().skip(1).forEach(p -> path.lineTo(p.x, p.y));
+      g.draw(path);
+    }
+    g.dispose();
+    return copy;
   }
 
   /** {@link #withLine}, the copy remembered as drawn on the picture it came from. */
@@ -2322,7 +2460,8 @@ final class MapProject {
    * area goes to its keeper, the others in it are removed, their neighbours going to the keeper;
    * each chosen new area becomes a territory, connected as in the picture. A group of changes
    * kept as it was ({@link Redrawn#groups}) gives its territories their old outlines, centers and
-   * places back, with no merge.
+   * places back, with no merge. Draw's names for the territories to come ({@link
+   * MapFiles#nameHints}) inside an area added go with it; the others stay.
    *
    * @return empty when not taken, else for each territory to go that rules still name, so it
    *     stays with its old border, "territory: where"
@@ -2393,13 +2532,28 @@ final class MapProject {
                     choices.asItWas().stream()
                         .anyMatch(group -> stroke.crosses(group, from, redrawn)))
             .toList();
+    // Draw's names for the territories to come inside an area added have named it
     step(
         new State(
             g,
-            f,
+            f.withNameHints(withoutHintsIn(f.nameHints(), choices.added().keySet())),
             current.texts(),
             left.isEmpty() ? Optional.empty() : Optional.of(new Drawn(left))));
     return Optional.of(List.copyOf(named));
+  }
+
+  /** The hints but those inside one of the areas of their surface, which they named. */
+  private static List<MapFiles.NameHint> withoutHintsIn(
+      final List<MapFiles.NameHint> hints, final Collection<DetectedTerritory> areas) {
+    return hints.stream()
+        .filter(
+            hint ->
+                areas.stream()
+                    .noneMatch(
+                        a ->
+                            a.water() == (hint.surface() == MapPicture.Surface.SEA)
+                                && a.outlines().stream().anyMatch(o -> o.contains(hint.at()))))
+        .toList();
   }
 
   /**
@@ -2489,6 +2643,7 @@ final class MapProject {
     if (canUndo()) {
       redos.push(current);
       current = undos.pop();
+      showPicture();
       listeners.forEach(Runnable::run);
     }
   }
@@ -2501,17 +2656,21 @@ final class MapProject {
     if (canRedo()) {
       undos.push(current);
       current = redos.pop();
+      showPicture();
       listeners.forEach(Runnable::run);
     }
   }
 
   boolean hasUnsavedChanges() {
-    return current != saved || !unsavedTilesOf(current.files()).isEmpty();
+    return current != saved;
   }
 
-  /** The tiles of the picture lines were drawn into in place since they were last written. */
+  /** The tiles of the picture held that the state has otherwise than the saved one. */
   private Set<Point> unsavedTilesOf(final MapFiles files) {
-    return files.picture().map(unsavedTiles::get).orElse(Set.of());
+    return files
+        .pictureTiles()
+        .flatMap(now -> saved.files().pictureTiles().map(now::differingTiles))
+        .orElse(Set.of());
   }
 
   /** The game as last saved or opened, eg to tell what a save has written pictures for. */
@@ -2549,7 +2708,8 @@ final class MapProject {
   boolean hasUnsavedPicture() {
     final MapFiles files = current.files();
     return files.picture().isPresent()
-        && (!files.picture().equals(saved.files().picture()) || !unsavedTilesOf(files).isEmpty());
+        && (!files.picture().equals(saved.files().picture())
+            || !files.pictureTiles().equals(saved.files().pictureTiles()));
   }
 
   /** Deletes the tiles a resize wrote and a save moved aside; the map is left. */
@@ -2955,10 +3115,6 @@ final class MapProject {
   private void write(final Path xml, final Path mapFolder) throws IOException {
     final State saving = current;
     final Map<String, String> movedNations = writeFiles(saving, xml, mapFolder);
-    final Set<Point> drawnTiles = unsavedTilesOf(saving.files());
-    if (!drawnTiles.isEmpty()) {
-      drawnTiles.clear();
-    }
     saved = saving;
     current = saved;
     // the same step writes other files now
@@ -3056,7 +3212,7 @@ final class MapProject {
         MapFolder.writePicture(mapFolder, picture);
       }
     }
-    // lines drawn into a big picture itself: the tiles they touched, unless all were just written
+    // lines drawn into a big picture itself, or undone: the tiles that differ from the saved ones
     final Set<Point> drawnTiles = unsavedTilesOf(files);
     if (!drawnTiles.isEmpty() && !firstSave && files.picture().equals(saved.files().picture())) {
       MapFolder.writeTiles(mapFolder, files.picture().orElseThrow(), drawnTiles);
@@ -3090,10 +3246,9 @@ final class MapProject {
         MapFolder.writeSmallMap(mapFolder, files::shownPicture);
       }
     }
-    // the Draw tool's land: as it changed, or, drawn into a big picture in place, with its tiles
+    // the Draw tool's land: as it changed
     final Path landFile = mapFolder.resolve(MapFiles.LAND_FILE);
-    if (files.land().isPresent()
-        && (!files.land().equals(saved.files().land()) || !drawnTiles.isEmpty())) {
+    if (files.land().isPresent() && !files.land().equals(saved.files().land())) {
       MapFolder.writeDrawLayer(landFile, files.land().get());
     } else if (files.land().isEmpty() && saved.files().land().isPresent()) {
       // of a picture no longer the map's
@@ -3113,6 +3268,18 @@ final class MapProject {
         MapFolder.remove(labelsFile);
       } else {
         MapFolder.writeDrawText(labelsFile, Labels.text(files.labels().get()));
+      }
+    }
+    if (!files.nameHints().equals(saved.files().nameHints())) {
+      final Path namesFile = mapFolder.resolve(MapFiles.NAMES_FILE);
+      if (files.nameHints().isEmpty()) {
+        MapFolder.remove(namesFile);
+      } else {
+        MapFolder.writeDrawText(
+            namesFile,
+            files.nameHints().stream()
+                .map(hint -> hint.line() + "\n")
+                .collect(Collectors.joining()));
       }
     }
     final Game before = firstSave ? Game.builder().build() : saved.game();

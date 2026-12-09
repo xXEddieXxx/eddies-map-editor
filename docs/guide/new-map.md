@@ -33,7 +33,8 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
 
     1. On the start page, press **Draw a map…**. Type the name and press **Next**.
     2. Under **How do you want to start?** choose one:
-        - **Blank sheet**: all sea. Type its **Width** and **Height** in pixels (200 to 7000).
+        - **Blank sheet**: all sea. Type its **Width** and **Height** in pixels (200 to 40,000
+          a side; how big in all depends on your computer's memory, see below).
         - **Grid of territories**: land cut into cells on a sheet of that size. Choose squares
           (4 neighbours, or 8 with diagonals), hexagons in straight rows or columns, or offset
           squares like bricks, and how big the cells are: by their width or by how many columns
@@ -92,8 +93,13 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
 
     - **Blank sheet**, **Grid of territories** or **A picture**; the line below says what each
       gives.
-    - **Width** and **Height** of the sheet, 200 to 7000 pixels; a size out of range says so
-      below the field and Next waits.
+    - **Width** and **Height** of the sheet, 200 to 40,000 pixels; a size out of range says so
+      below the field and Next waits. Any sheet up to 7000 × 7000 is fine; a bigger one needs
+      about 40 bytes of memory a pixel, eg 5.4 GB for 16000 × 8000, so it can be drawn on and
+      made into territories. When Java has less free, the line below Height says how much it
+      needs and has, eg "Too big for the memory: needs about 5.4 GB, Java has 3.1 GB free", and
+      Next waits. A picture too big for the memory is refused the same way, before it is read. A
+      sheet up to 7000 × 7000 that Done may lack the memory for gets a warning, and Next works.
     - For the grid, its pattern and **Cells this wide** or **This many columns**, with the count
       of rows, columns and territories below. Cells at the sheet's edge are cut to it.
     - For a picture, the same drop zone and **Choose picture…** as New map's picture step.
@@ -111,3 +117,21 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
     - Home's guide lists the steps to a playable map: give every nation its land, mark the
       capitals, place starting units, check the connections, then Check and Play. Each step
       opens its tool with the step as the goal above the map.
+
+??? tip "Give the editor more memory"
+
+    The editor takes up to half of your computer's memory. For a bigger map, set the environment
+    variable `JAVA_TOOL_OPTIONS` to `-Xmx` with the memory it may take, eg `-Xmx12g` for 12 GB,
+    and start the editor again:
+
+    - Windows: *Settings › System › About › Advanced system settings › Environment Variables*,
+      a new user variable `JAVA_TOOL_OPTIONS` with the value `-Xmx12g`.
+    - macOS: an app started from the Finder or the Dock does not see a terminal's `export`.
+      Run `launchctl setenv JAVA_TOOL_OPTIONS -Xmx12g` in a terminal, then start the editor
+      (again after each restart of the Mac), or start the program inside the app from that
+      terminal: `export JAVA_TOOL_OPTIONS=-Xmx12g`, then
+      `"/Applications/Eddies Map Editor.app/Contents/MacOS/Eddies Map Editor"`.
+    - Linux: `export JAVA_TOOL_OPTIONS=-Xmx12g` before starting it from a terminal.
+
+    Leave room for the system: not more than about three quarters of the computer's memory.
+    Every Java program started then takes it too, eg TripleA.

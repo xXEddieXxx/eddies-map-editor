@@ -15,6 +15,7 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.Polygon;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Window;
 import java.awt.datatransfer.DataFlavor;
@@ -32,6 +33,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -51,6 +53,7 @@ import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import javax.swing.TransferHandler;
 import javax.swing.WindowConstants;
 import lombok.extern.slf4j.Slf4j;
@@ -83,8 +86,9 @@ final class NewMapWizard extends JPanel {
   }
 
   static final int SHEET_MIN = 200;
-  // a sheet the editor still holds whole to draw into, MapFiles.MAX_HELD_PICTURE
-  static final int SHEET_MAX = 7000;
+  // a side at most, room for real maps (up to 29755 px wide); the area is what memory has room
+  // for, MapFiles.whyNoRoomForSheet, and 40000 x 40000 stays under Java's largest array
+  static final int SHEET_MAX = 40_000;
   private static final Dimension DROP_ZONE = new Dimension(560, 260);
   private static final int NAME_WIDTH = 360;
   private static final List<String> PICTURE_ENDINGS = List.of("png", "jpg", "jpeg", "gif");
@@ -112,7 +116,7 @@ final class NewMapWizard extends JPanel {
       Theme.newSecondaryLabel("No picture? Skip this step and add one later in Territories.");
   final JTextArea nations = new JTextArea(FIRST_NATIONS, 8, 0);
   private final JLabel nationCount = Theme.newSecondaryLabel(" ");
-  private final JLabel status = new JLabel(" ");
+  final JLabel status = new JLabel(" ");
   private final JProgressBar progress = new JProgressBar();
   private final JButton cancel = new JButton("Cancel");
   private final JButton back = new JButton("Back");
@@ -127,8 +131,14 @@ final class NewMapWizard extends JPanel {
   final JTextField sheetWidth = new JTextField("1600", 5);
   final JTextField sheetHeight = new JTextField("1000", 5);
   final FieldError widthError = new FieldError(sheetWidth);
-  private final FieldError heightError = new FieldError(sheetHeight);
+  final FieldError heightError = new FieldError(sheetHeight);
   final GridChoice gridChoice = new GridChoice(new Dimension(1600, 1000));
+  // the bytes Java may still take, asked as a sheet's size is typed; tests give their own
+  LongSupplier freeMemory = MapFiles::freeMemory;
+  // why the sheet typed is too big for the memory, found as it is typed
+  private Optional<String> sheetTooBig = Optional.empty();
+  // a sheet allowed whatever the memory, but whose territories Done may lack the room to make
+  final JLabel sheetNote = Theme.newSecondaryLabel(" ");
   private transient @Nullable BufferedImage picture;
   // what was found in the picture, shown before Create and taken by it
   private transient @Nullable DetectedMap found;
@@ -366,7 +376,12 @@ final class NewMapWizard extends JPanel {
     final JPanel sheet = new JPanel();
     sheet.setLayout(new BoxLayout(sheet, BoxLayout.Y_AXIS));
     for (final JComponent part :
-        List.of(size, widthError, heightError, (JComponent) Box.createVerticalStrut(Theme.GAP_M))) {
+        List.of(
+            size,
+            widthError,
+            heightError,
+            sheetNote,
+            (JComponent) Box.createVerticalStrut(Theme.GAP_M))) {
       sheet.add(alignedLeft(part));
     }
     sheet.add(alignedLeft(gridChoice.content()));
@@ -397,24 +412,61 @@ final class NewMapWizard extends JPanel {
     startNote.setText(
         noteHtml(
             blank.isSelected()
-                ? "All sea. Draw the coasts and borders on it in Territories, then make"
-                    + " territories of them."
+                ? "All sea. Paint the land and draw the borders on it in Draw; a map to trace"
+                    + " loads there as a reference picture."
                 : grid.isSelected()
                     ? "Land cut into cells, each a territory named by row and column, A1, A2, B1,"
                         + " with its neighbours. Draw on it or paint sea zones after."
                     : "A picture of your map: territories closed in by dark lines, seas in blue."
-                        + " The editor finds them."));
+                        + " The editor finds them. Only to trace? Start with a blank sheet and"
+                        + " load the picture in Draw as a reference."));
     startCards.show(startCard, fromPicture.isSelected() ? "picture" : "sheet");
     gridChoice.content().setVisible(grid.isSelected());
     updateButtons();
   }
 
-  /** Width and height checked as typed; the grid counts its cells on the new size. */
+  /**
+   * Width and height checked as typed; the grid counts its cells on the new size. A refusal or
+   * warning is asked again after a garbage collection once typing pauses, not at every key.
+   */
   private void checkSheet() {
     widthError.setProblem(sideProblem("Width", sheetWidth));
-    heightError.setProblem(sideProblem("Height", sheetHeight));
+    if (checkMemory(freeMemory.getAsLong())) {
+      collectAndCheck.restart();
+    }
     sheetSize().ifPresent(gridChoice::resize);
     updateButtons();
+  }
+
+  // whether the sheet is refused or warned about with this much memory free
+  private boolean checkMemory(final long free) {
+    sheetTooBig = sheetSize().flatMap(size -> MapFiles.whyNoRoomForSheet(size, free));
+    // a sheet too big for the memory is said below the last field
+    heightError.setProblem(sideProblem("Height", sheetHeight).or(() -> sheetTooBig));
+    final Optional<String> doneMayFail =
+        sheetSize()
+            .filter(size -> sheetTooBig.isEmpty())
+            .flatMap(
+                size ->
+                    MapFiles.whyNoRoomToFind(
+                        new Rectangle(size), free, "Give the editor more memory to be safe."));
+    sheetNote.setText(
+        doneMayFail.map(why -> noteHtml("Done may fail on all of it: " + why)).orElse(" "));
+    return sheetTooBig.isPresent() || doneMayFail.isPresent();
+  }
+
+  // garbage not collected yet counts as used: asked again once, after typing pauses
+  private final Timer collectAndCheck =
+      new Timer(
+          500,
+          e -> {
+            System.gc();
+            checkMemory(freeMemory.getAsLong());
+            updateButtons();
+          });
+
+  {
+    collectAndCheck.setRepeats(false);
   }
 
   private static Optional<String> sideProblem(final String side, final JTextField field) {
@@ -440,7 +492,9 @@ final class NewMapWizard extends JPanel {
   private boolean startChosen() {
     return fromPicture.isSelected()
         ? picture != null
-        : sheetSize().isPresent() && (blank.isSelected() || gridChoice.isValid());
+        : sheetSize().isPresent()
+            && sheetTooBig.isEmpty()
+            && (blank.isSelected() || gridChoice.isValid());
   }
 
   private TransferHandler newDropHandler() {
@@ -644,7 +698,19 @@ final class NewMapWizard extends JPanel {
   }
 
   // a big map's picture takes a moment to read and to search for territories; Next waits for it
-  private void readPicture(final Path file) {
+  void readPicture(final Path file) {
+    // by its size alone, before its pixels take the memory
+    final Optional<String> tooBig =
+        MapPicture.sizeOf(file)
+            .flatMap(
+                size ->
+                    MapFiles.refusedAfterCollecting(
+                        free -> MapFiles.whyNoRoomForSheet(size, free), freeMemory));
+    if (tooBig.isPresent()) {
+      removePicture();
+      showStatus(Theme.Status.PROBLEM, tooBig.get());
+      return;
+    }
     final int request = startRead(file.getFileName().toString());
     new SwingWorker<ReadPicture, Void>() {
       @Override

@@ -30,8 +30,8 @@ final class ResizeDialog {
           + "From 25 % to 400 %, each side at least "
           + MapFiles.MIN_RESIZED_SIDE
           + " pixels. A saved map is resized tile by tile, at any size; a picture not saved yet"
-          + " is held whole, up to "
-          + MapFiles.MAX_HELD_PICTURE / 1_000_000
+          + " is held whole, as big as Java's memory has room for, at least "
+          + MapFiles.HELD_PICTURE_FLOOR / 1_000_000
           + " million pixels.";
   private static final int MIN_PERCENT = 25;
   private static final int MAX_PERCENT = 400;

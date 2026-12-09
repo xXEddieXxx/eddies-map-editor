@@ -45,7 +45,6 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
-import java.util.function.Predicate;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -236,11 +235,6 @@ final class TerritoriesEditor implements Editor {
   // a picture only in tiles is put together in the background before lines go into it
   private boolean preparingPicture;
   private boolean pictureTooBig;
-  // the map maker agreed to lines without undo in this map's big picture, for the session
-  private boolean drawsInPlaceAgreed;
-  // asks before the first such line; not final, as tests answer instead of the dialog
-  Predicate<String> askToDrawInPlace =
-      text -> Dialogs.confirm(page, "Draw into the map's picture", text, "Draw anyway");
   private boolean pictureUnread;
   private Optional<JTextField> splitName = Optional.empty();
   private String card = LIST;
@@ -1310,9 +1304,7 @@ final class TerritoriesEditor implements Editor {
                   // an edit mode: each line changes the map's picture, which the badge says, as
                   // the text is cut where the brushes and the line's tools need the room
                   map.showEditBanner(
-                      project.drawsInPlace()
-                          ? "Edits the picture · no undo"
-                          : "Edits the picture",
+                      "Edits the picture",
                       switch (drawBrush) {
                         case FREEHAND -> "Drag a line.";
                         case LINE -> "Click points.";
@@ -1699,10 +1691,18 @@ final class TerritoriesEditor implements Editor {
 
   /** Copies a picture into the map's textures folder at once, outside undo, and paints it. */
   private void importTexture(final Path folder) {
+    askTexture(page, folder).ifPresent(texture -> paintWith(textureBrush(texture)));
+  }
+
+  /**
+   * A picture chosen and copied into the map's textures folder at once, outside undo; its
+   * texture's name, none when nothing was taken. Draw's Terrain menu imports with it too.
+   */
+  static Optional<String> askTexture(final JComponent page, final Path folder) {
     final Optional<Path> chosen =
         MapMakerWindow.chooseFileToOpen(page, "Texture picture", folder, "png", "gif", "jpg");
     if (chosen.isEmpty()) {
-      return;
+      return Optional.empty();
     }
     final String file = chosen.get().getFileName().toString();
     final int dot = file.lastIndexOf('.');
@@ -1716,15 +1716,15 @@ final class TerritoriesEditor implements Editor {
                 + texture
                 + " already. Replace it? Its first version stays as .bak.",
             "Replace")) {
-      return;
+      return Optional.empty();
     }
     try {
       MapFolder.importPicture(chosen.get(), target);
     } catch (final IOException e) {
       Dialogs.warn(page, "Import texture", "Could not take " + file + ".\n" + e.getMessage());
-      return;
+      return Optional.empty();
     }
-    paintWith(textureBrush(texture));
+    return Optional.of(texture);
   }
 
   // owners paint land only: a sweep across the map leaves the sea zones as they are
@@ -1866,7 +1866,7 @@ final class TerritoriesEditor implements Editor {
     final Optional<BufferedImage> picture = project.getFiles().picture();
     final Optional<MapPicture.LineStyle> chosen =
         borderStyle().filter(style -> style.width() > 0);
-    if (picture.isEmpty() || chosen.isEmpty() || !mayChangePicture()) {
+    if (picture.isEmpty() || chosen.isEmpty()) {
       return;
     }
     drawSnapped(page, project, picture.get(), line, chosen.get(), map.zoom());
@@ -1904,9 +1904,7 @@ final class TerritoriesEditor implements Editor {
    * growing over them, as one step.
    */
   void bordersErased(final List<Point> stroke) {
-    if (mayChangePicture()) {
-      eraseBand(page, project, stroke, eraserWidth());
-    }
+    eraseBand(page, project, stroke, eraserWidth());
   }
 
   /** The border lines under the band erased as one step; a toast when there were none. */
@@ -1927,45 +1925,19 @@ final class TerritoriesEditor implements Editor {
    * picture, as one step, so that they are one area for Make territories.
    */
   void borderErased(final MapFiles.SharedBorder border) {
-    if (mayChangePicture()) {
-      eraseBorder(page, project, border);
-    }
+    eraseBorder(page, project, border);
   }
 
-  /** The whole border erased as one step, told in a toast with Undo where there is one. */
+  /** The whole border erased as one step, told in a toast with Undo. */
   static void eraseBorder(
       final Component page, final MapProject project, final MapFiles.SharedBorder border) {
     final String erased =
         "✓ Erased the border between " + border.first() + " and " + border.second();
     if (!project.eraseBorder(border)) {
       Dialogs.toast(page, "! Nothing erased: the picture has no line between them.");
-    } else if (project.drawsInPlace()) {
-      // drawn into the big picture itself: nothing to undo
-      Dialogs.toast(page, erased);
     } else {
       Dialogs.toast(page, erased, "Undo", project::undo);
     }
-  }
-
-  /**
-   * Whether the picture may be changed: asked once, before the first line drawn into or erased
-   * from a picture so big that it is changed itself, which no undo takes back ({@link
-   * MapProject#drawsInPlace}).
-   */
-  private boolean mayChangePicture() {
-    if (!project.drawsInPlace() || drawsInPlaceAgreed) {
-      return true;
-    }
-    final Dimension size = project.getFiles().size();
-    drawsInPlaceAgreed =
-        askToDrawInPlace.test(
-            "This map's picture is very large ("
-                + size.width
-                + " × "
-                + size.height
-                + "). Lines drawn into it cannot be undone. Save first if you want a point to"
-                + " return to: until you save, reopening the map brings the picture back.");
-    return drawsInPlaceAgreed;
   }
 
   /** The eraser's width in the picture's pixels: as chosen, else three times its lines' width. */
@@ -1989,8 +1961,8 @@ final class TerritoriesEditor implements Editor {
     final JPanel tools = drawBrush == DrawBrush.ERASER ? eraserFields() : lineFields(style);
     tools.add(brushButton(Glyph.FREEHAND, "Freehand: drag to draw", DrawBrush.FREEHAND), 0);
     final String lineTip =
-        "Line: click points, double-click or Enter ends it; Backspace takes back a point,"
-            + " Esc the line";
+        "Line: click points; a double-click, Enter or a click on a point set before ends it;"
+            + " Backspace takes back a point, Esc the line";
     tools.add(brushButton(Glyph.POLYLINE, lineTip, DrawBrush.LINE), 1);
     final JToggleButton circle =
         brushButton(
@@ -2252,9 +2224,6 @@ final class TerritoriesEditor implements Editor {
   /** The split as one step, its border drawn into the picture if given; the new territory chosen. */
   private void split(
       final String territory, final String newName, final Optional<MapProject.BorderLine> border) {
-    if (border.isPresent() && !mayChangePicture()) {
-      return;
-    }
     final Optional<OutlineCut.Cut> cut = pendingCut;
     endMode();
     if (cut.isPresent() && project.splitTerritory(territory, cut.get(), newName, border)) {

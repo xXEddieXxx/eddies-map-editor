@@ -1,6 +1,7 @@
 package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.data.Percentage.withPercentage;
 
 import games.strategy.triplea.ui.mapdata.MapData;
@@ -13,6 +14,7 @@ import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.event.FocusEvent;
+import java.awt.event.HierarchyEvent;
 import java.awt.event.FocusListener;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
@@ -22,17 +24,21 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
 import javax.swing.DefaultButtonModel;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
 import javax.swing.JRootPane;
 import javax.swing.JSpinner;
 import javax.swing.JTextArea;
@@ -212,6 +218,33 @@ final class DrawEditorTest {
 
   private record RedrawChoicesFound(
       MapFiles from, MapFiles.Redrawn redrawn, MapProject.RedrawChoices choices) {}
+
+  @DisplayName("Make territories grown over a sea reaching the region's edge is refused without room")
+  @Test
+  void refusesGrownSearchWithoutRoom() throws Exception {
+    // given an island on a blank sheet and a region drawn inside it: the island and its sea
+    // reach past the region; room for the first part searched, 40 x 40, not for more
+    final MapProject project = givenBlankSheet();
+    givenIsland(project);
+    final MapFiles drawn = project.getFiles();
+    final Rectangle region = new Rectangle(140, 90, 20, 20);
+    final long free = 256_000_000L + 36L * 40 * 40 + 100_000;
+
+    // when
+    final Throwable refused =
+        catchThrowable(
+            () -> drawn.withBordersFrom(drawn.picture().orElseThrow(), region, () -> free));
+
+    // then
+    assertThat(refused)
+        .as("refused in plain words once the search grows past the region")
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Looking for territories in")
+        .hasMessageNotContaining("40 × 40");
+    assertThat(drawn.withBordersFrom(drawn.picture().orElseThrow(), region, () -> Long.MAX_VALUE))
+        .as("with room the island and its sea are found")
+        .satisfies(r -> assertThat(r.added()).isNotEmpty());
+  }
 
   @DisplayName("Land painted across a coast moves it: Make territories starts it taken")
   @Test
@@ -537,30 +570,77 @@ final class DrawEditorTest {
 
     // then
     assertThat(seen)
-        .as("the chosen step's sentence alone, then its controls: the coast and Create relief (no"
-            + " relief yet); Place points; Fill sea and Place points; the looks and labels; Done")
+        .as("the reference picture's Load above the steps; the chosen step's sentence alone, then"
+            + " its controls: geodata, the coast and Create relief (no relief yet); Grid and Place"
+            + " points; Grid, Fill sea and Place points; the looks and labels; Done")
         .containsExactly(
             List.of("Choose Land or Sea"),
-            List.of("Waves", "Create relief…"),
+            List.of(
+                "Load…",
+                "From a picture…",
+                "Borders from geodata…",
+                "From another map…",
+                "Waves",
+                "Create relief…"),
             List.of("Choose Border"),
-            List.of("Place points"),
+            List.of("Load…", "Grid…", "Place points"),
             List.of("Divide the sea"),
-            List.of("Fill sea", "Place points"),
+            List.of("Load…", "Grid…", "Fill sea", "Place points"),
             List.of("Paint forests"),
             List.of(
+                "Load…",
                 "Terrain",
                 "Labels & pictures",
                 "+ Add text",
                 "+ Add picture…",
                 "+ Add stamp ▾",
+                "+ Add river",
                 "Copy labels from another map…",
                 "Create relief…"),
             List.of("Press Done"),
-            List.of("Done: make territories"));
+            List.of("Load…", "Done: make territories"));
     assertThat(done[0]).as("the window's Done ran once").isEqualTo(1);
     assertThat(enabled)
         .as("off while the window's Done is, eg while it runs")
         .containsExactly(false);
+  }
+
+  @DisplayName("Paint and Tool show as icons, their names in tool tip and accessible name")
+  @Test
+  void paintsAndToolsAreIcons() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+    final List<AbstractButton> shown = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  map,
+                  (region, taken, dropped, failed) -> {},
+                  () -> {},
+                  new DefaultButtonModel());
+          editor.showing();
+          all(map)
+              .filter(javax.swing.JToggleButton.class::isInstance)
+              .map(AbstractButton.class::cast)
+              .filter(b -> b.getIcon() instanceof MakerIcon)
+              .forEach(shown::add);
+        });
+
+    // then
+    assertThat(shown.stream().map(DrawEditorTest::nameOf))
+        .as("every paint and tool, by its name")
+        .containsSubsequence(
+            "Land", "Sea", "Border", "Brush", "Bucket", "Line", "Rectangle", "Ellipse",
+            "Polygon", "Shape", "Eraser");
+    assertThat(shown)
+        .as("no text beside the icon, the name in the tool tip")
+        .allMatch(b -> b.getText() == null || b.getText().isEmpty())
+        .allMatch(b -> b.getToolTipText().startsWith(nameOf(b) + ":"));
   }
 
   /** The steps' titles in plain words, as screen readers have them, joined. */
@@ -1474,6 +1554,58 @@ final class DrawEditorTest {
     assertThat(editor.points()).as("some").isNotEmpty().allMatch(p -> isLand(project, p.x, p.y));
   }
 
+  @DisplayName("Drawing the points' borders again replaces those drawn last, as one step")
+  @Test
+  void pointsDrawnAgainReplaceTheirBorders() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    givenIsland(project);
+    final MapFiles island = project.getFiles();
+    final DrawEditor editor =
+        givenPoints(project, List.of(new Point(130, 100), new Point(170, 100)));
+    SwingUtilities.invokeAndWait(editor::drawPoints);
+    final MapFiles first = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.addPoint(new Point(150, 85));
+          editor.drawPoints();
+        });
+    final MapFiles again = project.getFiles();
+    project.undo();
+
+    // then
+    assertThat(first).as("drawn the first time").isNotSameAs(island);
+    assertThat(again).as("drawn again").isNotSameAs(first);
+    assertThat(project.getFiles()).as("one undo: before any of them").isSameAs(island);
+  }
+
+  @DisplayName("After Clear, new points' borders come beside those drawn before")
+  @Test
+  void clearedPointsDrawBesideEarlierBorders() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    givenIsland(project);
+    final DrawEditor editor =
+        givenPoints(project, List.of(new Point(130, 100), new Point(170, 100)));
+    SwingUtilities.invokeAndWait(editor::drawPoints);
+    final MapFiles first = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.clearPoints();
+          editor.addPoint(new Point(150, 85));
+          editor.addPoint(new Point(150, 115));
+          editor.drawPoints();
+        });
+    project.undo();
+
+    // then
+    assertThat(project.getFiles()).as("one undo: the first borders stay").isSameAs(first);
+  }
+
   @DisplayName("Cells found while the map changed are not drawn: the step made meanwhile stays")
   @Test
   void cellsNotDrawnAfterChange() throws Exception {
@@ -1570,6 +1702,291 @@ final class DrawEditorTest {
         .containsExactly(new Point(135, 100), new Point(170, 100));
     assertThat(seen.get(2)).as("right-click removed it").containsExactly(new Point(135, 100));
     assertThat(seen.get(3)).as("Delete removed the chosen one").isEmpty();
+  }
+
+  @DisplayName("A grid on land only: one step of square lands, the sea untouched, step 2's ✓")
+  @Test
+  void gridOnLandBecomesTerritories() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    givenLand(project);
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    final DrawEditor editor = givenPoints(project, List.of());
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () ->
+            editor.drawGrid(
+                new GridChoice.Request(TerritoryGrid.Pattern.SQUARES, 40),
+                Optional.of(Surface.LAND)));
+    final MapFiles drawn = project.getFiles();
+    final MapFiles.Redrawn redrawn =
+        drawn.withBordersFrom(drawn.picture().orElseThrow(), project.drawnRegion().orElseThrow());
+    final String titles = stepTitles(editor);
+
+    // then
+    final List<MapPicture.DetectedTerritory> cells =
+        Stream.of(new Point(100, 100), new Point(140, 100), new Point(100, 140))
+            .map(c -> areaAt(redrawn, c))
+            .toList();
+    assertThat(cells.stream().map(t -> t.name()).distinct())
+        .as("a territory per cell")
+        .hasSize(3);
+    assertThat(cells.stream().map(t -> t.water())).as("all land").containsOnly(false);
+    assertThat(changedPixels(project, before, false)).as("the sea untouched").isZero();
+    assertThat(changedPixels(project, before, true)).as("lines on the land").isPositive();
+    assertThat(titles).as("step 2 done").contains("Divide into territories  ✓");
+    project.undo();
+    assertThat(project.getFiles().picture()).as("one step: undone").contains(before);
+  }
+
+  @DisplayName("Borders from geodata: land, names and the border between, a step each")
+  @Test
+  void drawsCountriesFromGeodata() throws Exception {
+    // given two countries side by side, 10° each, on 300 x 200 at 10 px a degree: A at x 50 to
+    // 150, B at 150 to 250, both at y 50 to 150
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    // its land held, as Draw finds it in the background when it shows
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final GeoData.Request request =
+        givenGeoRequest(
+            "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+            "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+            GeoData.Source.BUILT_IN);
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(isLand(project, 100, 100)).as("A is land").isTrue();
+    assertThat(isLand(project, 200, 100)).as("B is land").isTrue();
+    assertThat(isLand(project, 30, 100)).as("the sea beside stays").isFalse();
+    assertThat(pixel(project, 150, 100)).as("a line between A and B").isNotIn(LAND, SEA);
+    assertThat(pixel(project, 100, 75)).as("no line inside A").isEqualTo(LAND);
+    assertThat(project.getFiles().nameHints())
+        .as("a name each for Done, not a label")
+        .extracting(MapFiles.NameHint::name)
+        .containsExactly("A", "B");
+    assertThat(labels(project)).as("nothing drawn").isEmpty();
+    assertThat(made.choices().added().values())
+        .as("Done names the countries after them")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .contains("A", "B");
+    assertThat(made.redrawn().added().stream().filter(t -> !t.water()))
+        .as("Make territories finds the two countries")
+        .hasSize(2);
+    SwingUtilities.invokeAndWait(
+        () ->
+            editor.drawGeo(
+                new GeoData.Request(
+                    request.countries(),
+                    request.fit(),
+                    Set.of(GeoData.Part.NAMES),
+                    request.source())));
+    assertThat(project.getFiles().nameHints())
+        .as("drawn again: the names are not doubled")
+        .hasSize(2);
+    project.undo();
+    project.undo();
+    project.undo();
+    assertThat(project.getFiles().picture()).as("three steps: all undone").contains(before);
+    assertThat(project.getFiles().nameHints()).as("no names left").isEmpty();
+  }
+
+  @DisplayName("A file's two borders a few pixels apart become one line, no sliver between")
+  @Test
+  void snapsFileBordersTogether() throws Exception {
+    // given B's west side 4 px east of A's east side, as in a file whose neighbours do not
+    // share their points
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final GeoData.Request request =
+        givenGeoRequest(
+            "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+            "[[[10.4, 0], [20, 0], [20, 10], [10.4, 10], [10.4, 0]]]",
+            GeoData.Source.FILE);
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(made.redrawn().added().stream().filter(t -> !t.water()))
+        .as("the two countries")
+        .hasSize(2);
+    assertThat(isLand(project, 152, 100)).as("no strip of sea between them").isTrue();
+  }
+
+  @DisplayName("Countries too small for the map draw nothing and say so")
+  @Test
+  void refusesCountriesTooSmall() throws Exception {
+    // given a country of a hundredth of a degree, under a pixel
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final GeoData.Request request =
+        givenGeoRequest(
+            "[[[0, 0], [0.01, 0], [0.01, 0.01], [0, 0.01], [0, 0]]]",
+            "[[[5, 5], [5.01, 5], [5.01, 5.01], [5, 5.01], [5, 5]]]",
+            GeoData.Source.BUILT_IN);
+    final String[] told = new String[1];
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final JRootPane root = new JRootPane();
+          root.getContentPane().add(editor.page());
+          editor.drawGeo(request);
+          told[0] =
+              Toast.shown(root.getLayeredPane())
+                  .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+                  .orElse("");
+        });
+
+    // then
+    assertThat(told[0]).as("said why").contains("too small for the map");
+    assertThat(project.getFiles().picture()).as("nothing drawn").contains(before);
+  }
+
+  /** Draw with its geodata fitted and its lines found at once. */
+  private static DrawEditor givenGeo(final MapProject project) throws Exception {
+    final DrawEditor editor = givenPoints(project, List.of());
+    editor.fitInBackground =
+        (work, done) -> {
+          try {
+            done.accept(Optional.of(work.call()));
+          } catch (final Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+    return editor;
+  }
+
+  /**
+   * Countries A and B of the polygons, everything drawn, at 10 px a degree on 300 x 200: lon 0 at
+   * x 50, lat 0 at y 150.
+   */
+  private static GeoData.Request givenGeoRequest(
+      final String a, final String b, final GeoData.Source source) throws Exception {
+    final List<GeoData.Country> countries =
+        GeoData.countries(
+            GeoData.features(
+                GeoData.parse(
+                    new java.io.StringReader(
+                        "{\"type\": \"FeatureCollection\", \"features\": ["
+                            + "{\"properties\": {\"NAME\": \"A\"}, \"geometry\":"
+                            + " {\"type\": \"Polygon\", \"coordinates\": "
+                            + a
+                            + "}}, {\"properties\": {\"NAME\": \"B\"}, \"geometry\":"
+                            + " {\"type\": \"Polygon\", \"coordinates\": "
+                            + b
+                            + "}}]}"))),
+            "NAME");
+    final GeoData.Extent extent = new GeoData.Extent(-5, 25, -5, 15);
+    return new GeoData.Request(
+        GeoData.in(countries, extent),
+        GeoData.Fit.of(extent, GeoData.Projection.EQUIRECTANGULAR, new Dimension(300, 200)),
+        Set.of(GeoData.Part.values()),
+        source);
+  }
+
+  @DisplayName("A grid on sea only leaves the island whole; everywhere crosses both, one step")
+  @Test
+  void gridKeepsToItsSide() throws Exception {
+    // given
+    final MapProject atSea = givenBlankSheet(folder.resolve("sea"));
+    givenIsland(atSea);
+    final BufferedImage seaBefore = atSea.getFiles().picture().orElseThrow();
+    final MapProject everywhere = givenBlankSheet(folder.resolve("everywhere"));
+    givenIsland(everywhere);
+    final BufferedImage everywhereBefore = everywhere.getFiles().picture().orElseThrow();
+
+    // when
+    final String seaTold = grid(atSea, Optional.of(Surface.SEA));
+    final String everywhereTold = grid(everywhere, Optional.empty());
+
+    // then
+    assertThat(changedPixels(atSea, seaBefore, true)).as("the island untouched").isZero();
+    assertThat(changedPixels(atSea, seaBefore, false)).as("lines at sea").isPositive();
+    assertThat(seaTold).as("said it drew").startsWith("✓ Grid drawn");
+    assertThat(changedPixels(everywhere, everywhereBefore, true)).as("lines on land").isPositive();
+    assertThat(changedPixels(everywhere, everywhereBefore, false)).as("and at sea").isPositive();
+    assertThat(everywhereTold).as("said it drew").startsWith("✓ Grid drawn");
+    everywhere.undo();
+    assertThat(everywhere.getFiles().picture()).as("one step").contains(everywhereBefore);
+  }
+
+  @DisplayName("A grid on a side the map has none of draws nothing and says so")
+  @Test
+  void gridWithoutItsSideSaysSo() throws Exception {
+    // given an all-sea sheet and an all-land one
+    final MapProject sea = givenBlankSheet(folder.resolve("sea"));
+    // its land held as Draw finds it, all sea, so the grid does not wait for the search
+    sea.holdLand(
+        sea.getFiles().picture().orElseThrow(),
+        new BufferedImage(300, 200, BufferedImage.TYPE_BYTE_BINARY));
+    final MapFiles seaBefore = sea.getFiles();
+    final MapProject land = givenBlankSheet(folder.resolve("land"));
+    land.paintSurface(List.of(new Point(150, 100), new Point(151, 100)), 800, Surface.LAND, COAST);
+    final MapFiles landBefore = land.getFiles();
+
+    // when
+    final String noLand = grid(sea, Optional.of(Surface.LAND));
+    final String noSea = grid(land, Optional.of(Surface.SEA));
+
+    // then
+    assertThat(noLand)
+        .as("told")
+        .isEqualTo("! Not drawn: the map has no land under the grid. Paint land first.");
+    assertThat(noSea).as("told").isEqualTo("! Not drawn: the map has no sea under the grid.");
+    assertThat(sea.getFiles()).as("nothing drawn on the sea sheet").isSameAs(seaBefore);
+    assertThat(land.getFiles()).as("nothing drawn on the land sheet").isSameAs(landBefore);
+  }
+
+  @DisplayName("Grid… offers no squares with diagonals and counts cells, not territories")
+  @Test
+  void gridDialogOffersWhatLinesCanSay() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenPoints(project, List.of());
+
+    // when
+    final GridChoice[] choice = new GridChoice[1];
+    SwingUtilities.invokeAndWait(() -> choice[0] = editor.gridChoice());
+
+    // then
+    assertThat(
+            all(choice[0].content())
+                .filter(AbstractButton.class::isInstance)
+                .map(c -> ((AbstractButton) c).getText()))
+        .as("no diagonals: drawn lines give a square 4 neighbours")
+        .contains("Squares", "Hexagons in straight rows")
+        .doesNotContain(TerritoryGrid.Pattern.SQUARES_DIAGONAL.label);
+    assertThat(choice[0].resultText()).as("cells, as a side may have fewer").contains(" cells, ");
+  }
+
+  /** Squares of 40 px drawn by Grid… on the side; the toast it showed, else "". */
+  private static String grid(final MapProject project, final Optional<Surface> side)
+      throws Exception {
+    final DrawEditor editor = givenPoints(project, List.of());
+    final String[] told = new String[1];
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final JRootPane root = new JRootPane();
+          root.getContentPane().add(editor.page());
+          editor.drawGrid(new GridChoice.Request(TerritoryGrid.Pattern.SQUARES, 40), side);
+          told[0] =
+              Toast.shown(root.getLayeredPane())
+                  .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+                  .orElse("");
+        });
+    return told[0];
   }
 
   /** Draw's Borders layer with Points, these clicked, its cells found at once. */
@@ -1704,6 +2121,27 @@ final class DrawEditorTest {
     assertThat(terrainAt(project, 220, 100)).as("the same number").isEqualTo(forest);
     assertThat(terrainAt(project, 180, 100)).as("the rest stays").isEqualTo(forest);
     assertThat(project.getFiles().terrainNames()).as("one texture, once").hasSize(1);
+  }
+
+  @DisplayName("Draw's Terrain menu imports a texture of the map maker's own, as Territories does")
+  @Test
+  void terrainMenuImportsTextures() throws Exception {
+    // given
+    final DrawEditor editor = givenDraw(givenBlankSheet());
+
+    // when
+    final List<JMenuItem> items = new ArrayList<>();
+    SwingUtilities.invokeAndWait(
+        () ->
+            Arrays.stream(editor.texturesMenu().getComponents())
+                .filter(JMenuItem.class::isInstance)
+                .map(JMenuItem.class::cast)
+                .forEach(items::add));
+
+    // then
+    assertThat(items)
+        .as("Import texture… on, as the map has a folder")
+        .anyMatch(item -> item.getText().equals("Import texture…") && item.isEnabled());
   }
 
   @DisplayName("The terrain is saved as draw/terrain.png with its names, listed, and read on open")
@@ -1995,6 +2433,48 @@ final class DrawEditorTest {
     assertThat(undone)
         .as("each undo one step back")
         .containsExactly(after.get(4), after.get(3), after.get(2), after.get(1), after.get(0));
+    assertThat(labels(project)).as("before the first: none").isEmpty();
+  }
+
+  @DisplayName("Adding, moving, widening and removing a river are steps each, undone one by one")
+  @Test
+  void riversAreSteps() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final List<Point> line = List.of(new Point(20, 20), new Point(100, 40), new Point(160, 120));
+    final List<List<Labels.Item>> after = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor = givenEditor(project, (region, taken, dropped, failed) -> {});
+          editor.startRiver();
+          editor.riverDrawn(line);
+          after.add(labels(project));
+          editor.overlay.moved(0, new Point(10, 5));
+          after.add(labels(project));
+          spinner(editor.page()).setValue(9);
+          after.add(labels(project));
+          editor.overlay.remove(0);
+          after.add(labels(project));
+        });
+    final List<List<Labels.Item>> undone = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      project.undo();
+      undone.add(labels(project));
+    }
+    project.undo();
+
+    // then
+    assertThat(after.get(0)).as("a river along the line").containsExactly(Labels.River.of(line));
+    assertThat(((Labels.River) after.get(1).getFirst()).points())
+        .as("moved, every point")
+        .containsExactly(new Point(30, 25), new Point(110, 45), new Point(170, 125));
+    assertThat(((Labels.River) after.get(2).getFirst()).width()).as("wider").isEqualTo(9);
+    assertThat(after.get(3)).as("removed").isEmpty();
+    assertThat(undone)
+        .as("each undo one step back")
+        .containsExactly(after.get(2), after.get(1), after.get(0));
     assertThat(labels(project)).as("before the first: none").isEmpty();
   }
 
@@ -2625,5 +3105,960 @@ final class DrawEditorTest {
             own,
             Arrays.stream(container.getComponents()).flatMap(DrawEditorTest::texts))
         : own;
+  }
+
+  @DisplayName("The reference's key reads back as written; Fit to map centers it at its size")
+  @Test
+  void referenceKeyAndFit() {
+    // given
+    final DrawEditor.Reference moved = new DrawEditor.Reference(-20, 35, 62.5, 40, false);
+    final Properties properties = new Properties();
+    properties.setProperty(DrawEditor.Reference.KEY, moved.text());
+
+    // when
+    final Optional<DrawEditor.Reference> read = DrawEditor.Reference.of(properties);
+    final DrawEditor.Reference fitted =
+        DrawEditor.Reference.FIRST.fittedTo(new Dimension(300, 200), new Dimension(600, 100));
+
+    // then
+    assertThat(moved.text()).as("written plainly").isEqualTo("-20,35,62.5,40,hidden");
+    assertThat(read).as("read back as written").contains(moved);
+    assertThat(fitted)
+        .as("half its size fits 300 wide, 50 high in the middle of 200")
+        .isEqualTo(new DrawEditor.Reference(0, 75, 50, 50, true));
+  }
+
+  @DisplayName("Scaling the reference keeps the point under the mouse over the same part of it")
+  @Test
+  void referenceScalesAboutTheMouse() {
+    // given
+    final DrawEditor.Reference reference = new DrawEditor.Reference(100, 50, 100, 50, true);
+    final Point mouse = new Point(300, 150);
+    final Dimension picture = new Dimension(400, 400);
+
+    // when
+    final DrawEditor.Reference scaled = reference.scaledAbout(mouse, 2);
+    final DrawEditor.Reference moved = scaled.movedBy(new Point(10, -5));
+
+    // then
+    assertThat(scaled.scale()).as("twice as big").isEqualTo(200);
+    // the picture's pixel (200, 100) was under the mouse and stays there
+    assertThat(scaled.at(picture).getX() + 200 * 2).as("x under the mouse").isEqualTo(300);
+    assertThat(scaled.at(picture).getY() + 100 * 2).as("y under the mouse").isEqualTo(150);
+    assertThat(new Point(moved.x(), moved.y()))
+        .as("a drag moves it by as many map pixels")
+        .isEqualTo(new Point(scaled.x() + 10, scaled.y() - 5));
+  }
+
+  @DisplayName("A loaded reference is copied into draw/, fitted as a step and saved only as a key")
+  @Test
+  void loadsReference() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final Path picture = givenReferencePicture();
+    final Path map = project.getFolder().orElseThrow();
+    final DrawEditor editor = givenDraw(project);
+    final List<Path> reads = givenReadsCounted(editor);
+
+    // when
+    final Optional<String> refused = editor.loadReference(picture);
+    final List<Path> listed = project.filesToSave();
+    project.save();
+    SwingUtilities.invokeAndWait(editor::showing);
+    final MapProject opened = MapProject.open(project.getXmlFile().orElseThrow());
+
+    // then
+    assertThat(refused).as("taken").isEmpty();
+    assertThat(map.resolve("draw/reference.png")).as("copied into draw/").exists();
+    assertThat(reads)
+        .as("read once: the copy is not read again after a step, a save or showing Draw")
+        .containsExactly(picture);
+    assertThat(editor.reference())
+        .as("fitted to the 300 x 200 sheet")
+        .contains(new DrawEditor.Reference(0, 75, 50, 50, true));
+    assertThat(listed)
+        .as("the save writes only map.properties: no picture, tile or small map with it")
+        .containsExactly(map.resolve("map.properties"));
+    assertThat(pixel(project, 150, 100)).as("the sheet stays blank sea").isEqualTo(SEA);
+    assertThat(DrawEditor.Reference.of(opened.getFiles().properties()))
+        .as("opened again, the map has it")
+        .contains(new DrawEditor.Reference(0, 75, 50, 50, true));
+    project.undo();
+    assertThat(editor.reference()).as("undone: no reference").isEmpty();
+  }
+
+  @DisplayName("A reference that does not read changes nothing and says why")
+  @Test
+  void refusesUnreadReference() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final Path notPicture = folder.resolve("europe.png");
+    Files.writeString(notPicture, "no picture");
+    final DrawEditor editor = givenDraw(project);
+    final MapFiles before = project.getFiles();
+
+    // when
+    final Optional<String> refused = editor.loadReference(notPicture);
+
+    // then
+    assertThat(refused)
+        .as("told")
+        .hasValueSatisfying(why -> assertThat(why).contains("europe.png"));
+    assertThat(project.getFiles()).as("no step").isSameAs(before);
+    assertThat(project.getFolder().orElseThrow().resolve("draw/reference.png"))
+        .as("nothing copied")
+        .doesNotExist();
+  }
+
+  @DisplayName("A reference Java's memory has no room for is refused before it is read")
+  @Test
+  void refusesReferenceWithoutRoom() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final Path picture = givenReferencePicture();
+    final DrawEditor editor = givenDraw(project);
+    final List<Path> reads = givenReadsCounted(editor);
+    editor.freeMemory = () -> 0;
+    final MapFiles before = project.getFiles();
+
+    // when
+    final Optional<String> refused = editor.loadReference(picture);
+
+    // then
+    assertThat(refused)
+        .as("told in plain words")
+        .hasValueSatisfying(why -> assertThat(why).contains("too big for the memory left"));
+    assertThat(reads).as("not read").isEmpty();
+    assertThat(project.getFiles()).as("no step").isSameAs(before);
+    assertThat(project.getFolder().orElseThrow().resolve("draw/reference.png"))
+        .as("nothing copied")
+        .doesNotExist();
+  }
+
+  @DisplayName("Step 1's From a picture… takes from the reference, shown again if it was hidden")
+  @Test
+  void stepOneTakesFromPicture() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenDraw(project);
+    assertThat(editor.loadReference(givenReferencePicture())).as("loaded").isEmpty();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          button(editor.page(), "Show").doClick();
+          editor.chooseStep(DrawEditor.Step.LAND_AND_SEA);
+        });
+
+    // when
+    SwingUtilities.invokeAndWait(() -> button(editor.page(), "From a picture…").doClick());
+
+    // then
+    assertThat(editor.reference().orElseThrow().shown()).as("shown again").isTrue();
+    assertThat(button(editor.page(), "Take from reference").isSelected())
+        .as("taking from it")
+        .isTrue();
+  }
+
+  @DisplayName("A wheel scaling waiting when Draw's page hides is one step, and shows no more")
+  @Test
+  void takesPendingScaleOnHide() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final Path picture = givenReferencePicture();
+    final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+    final DrawEditor editor = givenDraw(project, map);
+    final List<Optional<MapCanvas.Reference>> drawn = new ArrayList<>();
+    final List<Optional<DrawEditor.Reference>> stepped = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.loadReference(picture);
+          editor.showing();
+          drawn.add(map.shownReference());
+          editor.referenceOverlay.wheeled(new Point(150, 100), -1);
+          stepped.add(editor.reference());
+          // another tool took the map: Draw's page no longer shows
+          final JComponent page = editor.page();
+          page.dispatchEvent(
+              new HierarchyEvent(
+                  page,
+                  HierarchyEvent.HIERARCHY_CHANGED,
+                  page,
+                  page.getParent(),
+                  HierarchyEvent.SHOWING_CHANGED));
+          stepped.add(editor.reference());
+          drawn.add(map.shownReference());
+          project.undo();
+          drawn.add(map.shownReference());
+        });
+
+    // then
+    assertThat(drawn.getFirst()).as("shown while Draw has the map").isPresent();
+    assertThat(stepped.get(0).orElseThrow().scale()).as("the wheel waits").isEqualTo(50);
+    assertThat(stepped.get(1).orElseThrow().scale())
+        .as("taken as a step when the page hides")
+        .isEqualTo(55);
+    assertThat(drawn.subList(1, 3))
+        .as("then not drawn over the other tool, also not after an undo")
+        .containsExactly(Optional.empty(), Optional.empty());
+  }
+
+  @DisplayName("Unticking Show ends Move/scale")
+  @Test
+  void hidingReferenceEndsMoving() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final Path picture = givenReferencePicture();
+    final DrawEditor editor = givenDraw(project);
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.loadReference(picture);
+          editor.showing();
+          final AbstractButton move = button(editor.page(), "Move/scale");
+          move.doClick();
+          seen.add(editor.chosenMode());
+          button(editor.page(), "Show").doClick();
+          seen.add(editor.chosenMode());
+          seen.add(move.isSelected());
+        });
+
+    // then
+    assertThat(seen)
+        .as("moving, then painting again with Move/scale off")
+        .containsExactly(DrawEditor.Mode.REFERENCE, DrawEditor.Mode.PAINT, false);
+  }
+
+  /** The pictures the editor reads from now on, each as it reads it. */
+  private static List<Path> givenReadsCounted(final DrawEditor editor) {
+    final List<Path> reads = new ArrayList<>();
+    final Function<Path, Optional<BufferedImage>> read = editor.readPicture;
+    editor.readPicture =
+        file -> {
+          reads.add(file);
+          return read.apply(file);
+        };
+    return reads;
+  }
+
+  /** A 600 x 100 picture outside the map's folder. */
+  private Path givenReferencePicture() throws Exception {
+    final BufferedImage europe = new BufferedImage(600, 100, BufferedImage.TYPE_INT_RGB);
+    final Path file = folder.resolve("europe.png");
+    ImageIO.write(europe, "png", file.toFile());
+    return file;
+  }
+
+  private static DrawEditor givenDraw(final MapProject project) throws Exception {
+    return givenDraw(project, new MapView(project, () -> {}, () -> {}, () -> {}));
+  }
+
+  private static DrawEditor givenDraw(final MapProject project, final MapView map)
+      throws Exception {
+    final DrawEditor[] editor = new DrawEditor[1];
+    SwingUtilities.invokeAndWait(
+        () ->
+            editor[0] =
+                new DrawEditor(
+                    project,
+                    map,
+                    (region, taken, dropped, failed) -> {},
+                    () -> {},
+                    new DefaultButtonModel()));
+    return editor[0];
+  }
+
+  @DisplayName("A click selects the reference's country of that color where the reference lies")
+  @Test
+  void selectsFromReference() throws Exception {
+    // given a 40 x 30 reference at (10, 20), scaled 200 %, its square at 10..19, 5..14
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<String> told = givenTold(editor);
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.picked(click(new Point(40, 40))));
+
+    // then
+    assertThat(told).as("nothing refused").isEmpty();
+    assertThat(editor.selected())
+        .as("one area, the square through the reference's place and scale")
+        .singleElement()
+        .satisfies(
+            area ->
+                assertThat(area.getBounds())
+                    .as("map pixels 30 to 50")
+                    .isEqualTo(new Rectangle(30, 30, 20, 20)));
+  }
+
+  @DisplayName("Shift adds a pick, a lasso selects the area inside it, a plain pick replaces")
+  @Test
+  void addsAndReplacesSelection() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<Integer> counts = new ArrayList<>();
+    final List<Point> lasso =
+        List.of(
+            new Point(200, 100),
+            new Point(260, 100),
+            new Point(260, 150),
+            new Point(200, 150),
+            new Point(200, 100));
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(click(new Point(40, 40)));
+          editor.picked(new MapCanvas.Pick(lasso, true));
+          counts.add(editor.selected().size());
+          editor.picked(click(new Point(40, 40)));
+          counts.add(editor.selected().size());
+        });
+
+    // then
+    assertThat(counts).as("two with Shift, then one again").containsExactly(2, 1);
+  }
+
+  @DisplayName("Take as land paints exactly the selected area as land, as one step")
+  @Test
+  void takesSelectionAsLand() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final MapFiles before = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(click(new Point(40, 40)));
+          editor.takeAsLand();
+        });
+
+    // then
+    for (int y = 25; y < 55; y++) {
+      for (int x = 25; x < 55; x++) {
+        final boolean inside = x >= 30 && x < 50 && y >= 30 && y < 50;
+        assertThat(isLand(project, x, y)).as("land exactly inside the square: %d, %d", x, y)
+            .isEqualTo(inside);
+      }
+    }
+    assertThat(project.drawnStrokes())
+        .as("painted on purpose")
+        .singleElement()
+        .extracting(MapProject.Stroke::kind)
+        .isEqualTo(MapProject.Kind.PAINTED);
+    project.undo();
+    assertThat(project.getFiles()).as("one undo takes it back").isSameAs(before);
+  }
+
+  @DisplayName("Take as borders draws closed lines that Make territories turns into a territory")
+  @Test
+  void takesSelectionAsBorders() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final MapFiles before = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(click(new Point(40, 40)));
+          editor.takeAsBorders();
+        });
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(pixel(project, 30, 40)).as("a line on the square's edge").isEqualTo(COAST_RGB);
+    assertThat(made.redrawn().added())
+        .as("the square's inside becomes a territory")
+        .anyMatch(area -> area.outlines().stream().anyMatch(o -> o.contains(40, 40)));
+    project.undo();
+    assertThat(project.getFiles()).as("one undo takes the lines back").isSameAs(before);
+  }
+
+  @DisplayName("An area taken beside one taken before lies on its line: no sliver between them")
+  @Test
+  void snapsToLineTakenBefore() throws Exception {
+    // given the square taken as borders, its right line at x 49 and 50
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<Point> beside =
+        List.of(
+            new Point(53, 30),
+            new Point(90, 30),
+            new Point(90, 50),
+            new Point(53, 50),
+            new Point(53, 30));
+
+    // when an area 3 px right of it is taken as borders too
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(click(new Point(40, 40)));
+          editor.takeAsBorders();
+          editor.picked(new MapCanvas.Pick(beside, false));
+          editor.takeAsBorders();
+        });
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(pixel(project, 53, 40)).as("no second line beside the first").isEqualTo(SEA);
+    assertThat(made.redrawn().added())
+        .as("the two areas and the sea around them, no sliver between")
+        .hasSize(3)
+        .allSatisfy(
+            area ->
+                assertThat(area.outlines().getFirst().getBounds().width)
+                    .as("no area a few pixels wide")
+                    .isGreaterThan(10));
+  }
+
+  @DisplayName("A click off the reference, on a hidden one or on its background selects nothing")
+  @Test
+  void refusesPicks() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<String> told = givenTold(editor);
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(click(new Point(200, 150)));
+          editor.picked(click(new Point(12, 22)));
+          project.editFiles(
+              f ->
+                  f.withProperty(
+                      DrawEditor.Reference.KEY,
+                      new DrawEditor.Reference(10, 20, 200, 50, false).text()));
+          editor.picked(click(new Point(40, 40)));
+          editor.takeAsLand();
+        });
+
+    // then
+    assertThat(told)
+        .as("each told in plain words")
+        .containsExactly(
+            "! Click on the reference picture.",
+            "! Not selected: that color covers most of the reference, eg its sea, or the"
+                + " click ran through a gap in a line. Raise Gaps, lower Tolerance, or drag"
+                + " around the area.",
+            "! Show the reference picture first.",
+            "! Select an area first: click a country in the reference.");
+    assertThat(editor.selected()).as("nothing selected").isEmpty();
+  }
+
+  @DisplayName("A pick found after the reference changed is not selected, and says so")
+  @Test
+  void refusesPickAfterReferenceChanged() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<String> told = givenTold(editor);
+    final var findAtOnce = editor.pickInBackground;
+    editor.pickInBackground =
+        (work, done) -> {
+          // moved while the area is found
+          project.editFiles(
+              f ->
+                  f.withProperty(
+                      DrawEditor.Reference.KEY,
+                      new DrawEditor.Reference(30, 20, 200, 50, true).text()));
+          findAtOnce.accept(work, done);
+        };
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.picked(click(new Point(40, 40))));
+
+    // then
+    assertThat(told)
+        .as("told")
+        .containsExactly("! Not selected: the reference changed meanwhile. Click again.");
+    assertThat(editor.selected()).as("nothing selected").isEmpty();
+  }
+
+  @DisplayName("A pick found after Take stopped or Draw hid is dropped")
+  @Test
+  void dropsLatePick() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<String> told = givenTold(editor);
+    final var findAtOnce = editor.pickInBackground;
+    final List<Integer> selected = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // stopped while the area is found: painting with a tool again
+          editor.pickInBackground =
+              (work, done) -> {
+                editor.choose(DrawEditor.Paint.LAND, DrawEditor.Tool.BRUSH);
+                findAtOnce.accept(work, done);
+              };
+          editor.picked(click(new Point(40, 40)));
+          selected.add(editor.selected().size());
+          // Draw's page hidden while the area is found
+          editor.startTaking();
+          editor.pickInBackground =
+              (work, done) -> {
+                final JComponent page = editor.page();
+                page.dispatchEvent(
+                    new HierarchyEvent(
+                        page,
+                        HierarchyEvent.HIERARCHY_CHANGED,
+                        page,
+                        page.getParent(),
+                        HierarchyEvent.SHOWING_CHANGED));
+                findAtOnce.accept(work, done);
+              };
+          editor.picked(click(new Point(40, 40)));
+          selected.add(editor.selected().size());
+        });
+
+    // then
+    assertThat(selected).as("nothing selected either time").containsExactly(0, 0);
+    assertThat(told).as("nothing to say").isEmpty();
+  }
+
+  @DisplayName("Take as both is land, then borders: two steps, undone one by one")
+  @Test
+  void takesBothAsTwoSteps() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final MapFiles before = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(click(new Point(40, 40)));
+          editor.takeAsBoth();
+        });
+    final List<MapProject.Kind> strokes =
+        project.drawnStrokes().stream().map(MapProject.Stroke::kind).toList();
+    project.undo();
+    final List<MapProject.Kind> afterOne =
+        project.drawnStrokes().stream().map(MapProject.Stroke::kind).toList();
+    final boolean landAfterOne = isLand(project, 40, 40);
+    project.undo();
+
+    // then
+    assertThat(strokes)
+        .as("land painted, then its outline drawn")
+        .startsWith(MapProject.Kind.PAINTED)
+        .contains(MapProject.Kind.DRAWN);
+    assertThat(afterOne).as("one undo takes the borders").containsOnly(MapProject.Kind.PAINTED);
+    assertThat(landAfterOne).as("and leaves the land").isTrue();
+    assertThat(project.getFiles()).as("the second takes the land").isSameAs(before);
+  }
+
+  @DisplayName("An area too small for the lines is not drawn as borders, and says so")
+  @Test
+  void refusesTooSmallForLines() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final DrawEditor editor = givenTaking(project, new DrawEditor.Reference(10, 20, 200, 50, true));
+    final List<String> told = givenTold(editor);
+    final MapFiles before = project.getFiles();
+    final List<Point> speck =
+        List.of(
+            new Point(200, 100),
+            new Point(203, 100),
+            new Point(203, 103),
+            new Point(200, 103),
+            new Point(200, 100));
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.picked(new MapCanvas.Pick(speck, false));
+          editor.takeAsBorders();
+        });
+
+    // then
+    assertThat(told)
+        .as("told")
+        .containsExactly("! Not drawn: the selection is too small for lines this wide.");
+    assertThat(project.getFiles()).as("no step").isSameAs(before);
+  }
+
+  private static MapCanvas.Pick click(final Point at) {
+    return new MapCanvas.Pick(List.of(at), false);
+  }
+
+  private static List<String> givenTold(final DrawEditor editor) {
+    final List<String> told = new ArrayList<>();
+    editor.tell = told::add;
+    return told;
+  }
+
+  /**
+   * Draw taking from a 40 x 30 white reference with a square in a country's color at 10..19,
+   * 5..14, lying where given; the areas found at once.
+   */
+  private DrawEditor givenTaking(final MapProject project, final DrawEditor.Reference at)
+      throws Exception {
+    final BufferedImage europe = new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = europe.createGraphics();
+    g.setColor(Color.WHITE);
+    g.fillRect(0, 0, 40, 30);
+    g.setColor(new Color(200, 120, 120));
+    g.fillRect(10, 5, 10, 10);
+    g.dispose();
+    final Path file = folder.resolve("europe.png");
+    ImageIO.write(europe, "png", file.toFile());
+    final DrawEditor editor = givenDraw(project);
+    editor.pickInBackground =
+        (work, done) -> {
+          try {
+            done.accept(Optional.of(work.call()));
+          } catch (final Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.loadReference(file);
+          project.editFiles(f -> f.withProperty(DrawEditor.Reference.KEY, at.text()));
+          editor.startTaking();
+        });
+    return editor;
+  }
+
+  @DisplayName("From another map: picture, land, names and borders, a step each; Done names them")
+  @Test
+  void copiesFromAnotherMap() throws Exception {
+    // given land A and the sea zone Gulf of another map, at their own size: A at 70..150 x
+    // 70..130, Gulf at 155..230
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final List<String> told = givenTold(editor);
+    final OtherMap.Request request =
+        givenCopyRequest(List.of("A", "Gulf"), Set.of(OtherMap.Part.values()));
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.copyFrom(request));
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(told).as("said so").last().asString().startsWith("✓ Copied 2 territories");
+    assertThat(pixel(project, 100, 100))
+        .as("A's picture")
+        .isEqualTo(OtherMapTest.A_COLOR.getRGB());
+    assertThat(pixel(project, 200, 100))
+        .as("Gulf's picture")
+        .isEqualTo(OtherMapTest.GULF_COLOR.getRGB());
+    assertThat(pixel(project, 30, 100)).as("the sheet beside stays").isEqualTo(SEA);
+    assertThat(isLand(project, 100, 100)).as("A is land").isTrue();
+    assertThat(isLand(project, 200, 100)).as("Gulf is sea").isFalse();
+    assertThat(isLand(project, 215, 95)).as("the unticked island in Gulf is land").isTrue();
+    assertThat(project.getFiles().nameHints())
+        .as("a name each, of its kind")
+        .extracting(MapFiles.NameHint::name, MapFiles.NameHint::surface)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("A", Surface.LAND),
+            org.assertj.core.groups.Tuple.tuple("Gulf", Surface.SEA));
+    assertThat(labels(project)).as("no label, so nothing in the relief").isEmpty();
+    assertThat(made.choices().added().values())
+        .as("Done's Make territories names the areas after them")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .contains("A", "Gulf");
+    final MapFiles drawn = project.getFiles();
+    project.takeRedrawn(drawn, made.redrawn(), made.choices());
+    assertThat(project.getFiles().nameHints()).as("taken by Done").isEmpty();
+    assertThat(Labels.Layer.of(project.getFiles()).items())
+        .as("nothing for the relief to draw")
+        .isEmpty();
+    project.undo();
+    project.undo();
+    project.undo();
+    project.undo();
+    assertThat(project.getFiles().picture())
+        .as("three steps and Done: all undone")
+        .contains(before);
+    assertThat(project.getFiles().nameHints()).as("no names left").isEmpty();
+    assertThat(isLand(project, 100, 100)).as("no land left").isFalse();
+  }
+
+  @DisplayName("Draw's names are saved in draw/names.txt and read again")
+  @Test
+  void savesNameHints() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final List<MapFiles.NameHint> hints =
+        List.of(
+            new MapFiles.NameHint("Rome; old", new Point(10, 20), Surface.LAND),
+            new MapFiles.NameHint("Sea Zone 1", new Point(30, 40), Surface.SEA));
+    project.editFiles(f -> f.withNameHints(hints));
+
+    // when
+    project.save();
+    final MapProject opened = MapProject.open(project.getXmlFile().orElseThrow());
+
+    // then
+    assertThat(opened.getFiles().nameHints()).as("read again, with their kind").isEqualTo(hints);
+  }
+
+  @DisplayName("From another map: two outlines a few pixels apart are drawn as one line")
+  @Test
+  void copiedBordersShareOneLine() throws Exception {
+    // given A's east side at 150 and Gulf's west side at 155, borders only
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final OtherMap.Request request =
+        givenCopyRequest(List.of("A", "Gulf"), Set.of(OtherMap.Part.BORDERS));
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.copyFrom(request));
+
+    // then
+    final List<Integer> lines = new ArrayList<>();
+    for (int x = 140; x < 165; x++) {
+      if (pixel(project, x, 100) != SEA) {
+        lines.add(x);
+      }
+    }
+    assertThat(lines).as("a line between them").isNotEmpty();
+    assertThat(lines.getLast() - lines.getFirst() + 1)
+        .as("one line, no second one beside it")
+        .isEqualTo(lines.size());
+  }
+
+  @DisplayName("From another map: none ticked, off the map, no memory, map changed: nothing")
+  @Test
+  void refusesCopies() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final List<String> told = givenTold(editor);
+    final List<String> refused = new ArrayList<>();
+    final OtherMap.Request all =
+        givenCopyRequest(List.of("A", "Gulf"), Set.of(OtherMap.Part.values()));
+    final OtherMap.Request offMap =
+        new OtherMap.Request(
+            all.from(),
+            all.territories(),
+            new OtherMap.Place(all.place().bounds(), 1, new Point(1000, 1000)),
+            all.parts());
+    final MapFiles held = project.getFiles();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.copyFrom(
+              new OtherMap.Request(all.from(), List.of(), all.place(), all.parts()));
+          editor.copyFrom(offMap);
+          editor.refuse = refused::add;
+          editor.freeMemory = () -> 0;
+          editor.copyFrom(all);
+          editor.freeMemory = () -> Long.MAX_VALUE;
+        });
+    final boolean noStep = project.getFiles() == held;
+    editor.copyInBackground =
+        (work, done) -> {
+          try {
+            final MapFiles.TerritoryPicture read = work.call();
+            project.editFiles(f -> f.withProperty("changed", "meanwhile"));
+            done.accept(Optional.of(read));
+          } catch (final Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+    SwingUtilities.invokeAndWait(() -> editor.copyFrom(all));
+
+    // then
+    assertThat(told.get(0)).as("none ticked").contains("tick a territory");
+    assertThat(told.get(1)).as("off the map").contains("off the map");
+    assertThat(refused).as("no memory").singleElement().asString().contains("MB more");
+    assertThat(noStep).as("nothing copied so far").isTrue();
+    assertThat(told.getLast()).as("the map changed").contains("changed meanwhile");
+    assertThat(project.getFiles().picture()).as("nothing copied").contains(before);
+  }
+
+  @DisplayName("A name goes to the smallest area around it: an enclave's is not its surrounder's")
+  @Test
+  void namesTheSmallestArea() throws Exception {
+    // given a square at sea with a smaller one inside it, the name Inner in the smaller one and a
+    // name cut to nothing in the bigger one
+    final MapProject project = givenBlankSheet();
+    project.drawBorders(
+        List.of(givenSquareLine(60, 30, 240, 170), givenSquareLine(120, 80, 180, 120)));
+    project.editFiles(
+        f ->
+            f.withNameHints(
+                List.of(
+                    new MapFiles.NameHint("Inner", new Point(150, 100), Surface.SEA),
+                    new MapFiles.NameHint("(none)", new Point(80, 50), Surface.SEA))));
+
+    // when
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(made.choices().added().values())
+        .as("the enclave named, the area around it not after it")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .contains("Inner", "Sea Zone 1")
+        .doesNotContain("Inner 2", "(none)");
+  }
+
+  @DisplayName("A land name inside a sea zone, eg an islet's, does not name the sea zone")
+  @Test
+  void landNameNamesNoSeaZone() throws Exception {
+    // given a square at sea with the land name Malta inside
+    final MapProject project = givenBlankSheet();
+    project.drawBorders(List.of(givenSquareLine(60, 30, 240, 170)));
+    project.editFiles(
+        f ->
+            f.withNameHints(
+                List.of(new MapFiles.NameHint("Malta", new Point(150, 100), Surface.LAND))));
+
+    // when
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(made.choices().added().values())
+        .as("the sea zone keeps a sea zone's name")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .doesNotContain("Malta");
+  }
+
+  @DisplayName("A land name inside a lake still names the land around the lake")
+  @Test
+  void landNameInLakeNamesTheLand() throws Exception {
+    // given land with a lake in its middle, and the land name Gondor in the lake
+    final MapProject project = givenBlankSheet();
+    project.paintSurface(
+        List.of(new Point(100, 100), new Point(200, 100)), 100, Surface.LAND, COAST);
+    project.paintSurface(
+        List.of(new Point(145, 100), new Point(155, 100)), 24, Surface.SEA, COAST);
+    project.editFiles(
+        f ->
+            f.withNameHints(
+                List.of(new MapFiles.NameHint("Gondor", new Point(150, 100), Surface.LAND))));
+
+    // when
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(made.choices().added().values())
+        .as("the land is named, the lake is not")
+        .filteredOn(area -> area.name().equals("Gondor"))
+        .singleElement()
+        .matches(area -> !area.water(), "land");
+  }
+
+  @DisplayName("Copies of two maps' alike names both stay; Make territories numbers the second")
+  @Test
+  void keepsAlikeNamesOfTwoCopies() throws Exception {
+    // given Gulf copied at its size in the middle, then again near the top left corner
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final OtherMap.Request first =
+        givenCopyRequest(List.of("Gulf"), Set.of(OtherMap.Part.BORDERS, OtherMap.Part.NAMES));
+    final OtherMap.Request second =
+        new OtherMap.Request(
+            first.from(),
+            first.territories(),
+            new OtherMap.Place(first.place().bounds(), 1, new Point(10, 10)),
+            first.parts());
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.copyFrom(first);
+          editor.copyFrom(second);
+          editor.copyFrom(second);
+        });
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(project.getFiles().nameHints())
+        .as("both kept, the same copied again not")
+        .extracting(MapFiles.NameHint::name)
+        .containsExactly("Gulf", "Gulf");
+    assertThat(made.choices().added().values())
+        .as("the second numbered")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .contains("Gulf", "Gulf 2");
+  }
+
+  private static MapProject.BorderLine givenSquareLine(
+      final int left, final int top, final int right, final int bottom) {
+    return new MapProject.BorderLine(
+        List.of(
+            new Point(left, top),
+            new Point(right, top),
+            new Point(right, bottom),
+            new Point(left, bottom),
+            new Point(left, top)),
+        2,
+        Color.BLACK);
+  }
+
+  @DisplayName("Make territories names an area after its name label, a taken name numbered")
+  @Test
+  void namesAreasAfterLabels() throws Exception {
+    // given a closed border at sea with the Sea name label "Red", the nation's name, inside
+    final MapProject project = givenBlankSheet();
+    project.drawBorder(
+        new MapProject.BorderLine(
+            List.of(
+                new Point(100, 50),
+                new Point(200, 50),
+                new Point(200, 150),
+                new Point(100, 150),
+                new Point(100, 50)),
+            2,
+            Color.BLACK));
+    project.setLabels(
+        List.of(Labels.Text.of(new Point(150, 100), "Red", Labels.Preset.SEA_NAME)));
+
+    // when
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(made.choices().added().values())
+        .as("named after the label, with a number as the nation has the name")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .contains("Red 2");
+  }
+
+  /** Draw copying from another map, its picture read at once. */
+  private static DrawEditor givenCopying(final MapProject project) throws Exception {
+    final DrawEditor editor = givenDraw(project);
+    editor.copyInBackground =
+        (work, done) -> {
+          try {
+            done.accept(Optional.of(work.call()));
+          } catch (final Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+    return editor;
+  }
+
+  /** The territories of {@link OtherMapTest#givenOtherMap} at their own size on 300 x 200. */
+  private OtherMap.Request givenCopyRequest(
+      final List<String> territories, final Set<OtherMap.Part> parts) throws Exception {
+    final OtherMap other =
+        OtherMap.read(
+            OtherMapTest.givenOtherMap(Files.createDirectories(folder.resolve("from"))),
+            Optional.empty());
+    return new OtherMap.Request(
+        other,
+        territories,
+        OtherMap.Place.keepSize(other.bounds(territories), new Dimension(300, 200)),
+        parts);
   }
 }

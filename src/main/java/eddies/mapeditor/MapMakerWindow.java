@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.annotation.Nullable;
@@ -173,6 +174,8 @@ public final class MapMakerWindow extends JFrame {
   private transient @Nullable Sidebar allTools;
   // Draw, only while a new map is drawn (drawing mode), which ends with its territories made
   private transient Optional<DrawEditor> drawing = Optional.empty();
+  // the bytes Java may still take, asked before territories are looked for; tests give their own
+  transient LongSupplier freeMemory = MapFiles::freeMemory;
   // off while its Make territories runs, so it runs once
   private final JButton doneButton = new JButton("Done: make territories");
   private final JPanel drawingBar = newDrawingBar();
@@ -817,7 +820,7 @@ public final class MapMakerWindow extends JFrame {
    * the ones there are, then takes them as one step.
    */
   private void findTerritories() {
-    if (refusesWholePicture("Make territories")) {
+    if (refusesToFind("Make territories", new Rectangle(project.getFiles().size()))) {
       return;
     }
     final Optional<BufferedImage> picture = project.getFiles().picture();
@@ -963,19 +966,34 @@ public final class MapMakerWindow extends JFrame {
       final Optional<Rectangle> region,
       final Runnable taken,
       final Runnable ended) {
-    if (region.isEmpty() && refusesWholePicture("Redraw borders")) {
+    final Rectangle whole = new Rectangle(project.getFiles().size());
+    if (refusesToFind(
+        region.isEmpty() ? "Redraw borders" : "Make territories",
+        region.map(whole::intersection).orElse(whole))) {
       ended.run();
       return;
     }
     final MapProject redrawing = project;
     final MapFiles from = redrawing.getFiles();
+    final LongSupplier free = freeMemory;
     inBackground(
         "Could not redraw the borders",
         () -> {
           final BufferedImage image = picture.call();
-          return region.isPresent()
-              ? from.withBordersFrom(image, region.get())
-              : from.withBordersFrom(image, MapPicture.detect(image, from.centers().values()));
+          if (region.isPresent()) {
+            return from.withBordersFrom(image, region.get(), free);
+          }
+          // a picture from a file may be bigger than the map
+          final Optional<String> noRoom =
+              MapFiles.refusedAfterCollecting(
+                  bytes ->
+                      MapFiles.whyNoRoomToFind(
+                          new Rectangle(image.getWidth(), image.getHeight()), bytes),
+                  free);
+          if (noRoom.isPresent()) {
+            throw new IOException(noRoom.get());
+          }
+          return from.withBordersFrom(image, MapPicture.detect(image, from.centers().values()));
         },
         redrawn -> {
           try {
@@ -1124,9 +1142,7 @@ public final class MapMakerWindow extends JFrame {
       return;
     }
     final double factor = request.get().factor();
-    final Dimension now = asked.size();
-    final long pixels = Math.round(now.width * factor) * Math.round(now.height * factor);
-    if (pixels > MapFiles.MAX_HELD_PICTURE) {
+    if (asked.resizesTileByTile(factor)) {
       resizeInTiles(resizing, asked, request.get());
       return;
     }
@@ -1311,25 +1327,14 @@ public final class MapMakerWindow extends JFrame {
   }
 
   /**
-   * Whether the map holds a picture so big that it is drawn into in place: looking for
-   * territories in all of it takes several times its memory beside it, so it is refused, told.
+   * Whether Java's memory has no room to look for territories in the area of the picture, which
+   * takes many times its pixels beside it; refused, told, rather than run out of memory.
    */
-  private boolean refusesWholePicture(final String title) {
-    if (!project.drawsInPlace()) {
-      return false;
-    }
-    final Dimension size = project.getFiles().size();
-    Dialogs.warn(
-        this,
-        title,
-        "This map's picture is very large ("
-            + size.width
-            + " × "
-            + size.height
-            + "): the editor cannot look for territories in all of it at once.\nDraw or erase"
-            + " the borders in Territories' Draw borders: its Make territories looks only"
-            + " where lines changed.");
-    return true;
+  private boolean refusesToFind(final String title, final Rectangle area) {
+    final Optional<String> noRoom =
+        MapFiles.refusedAfterCollecting(free -> MapFiles.whyNoRoomToFind(area, free), freeMemory);
+    noRoom.ifPresent(why -> Dialogs.warn(this, title, why));
+    return noRoom.isPresent();
   }
 
   private void tellMapChangedWhileRedrawing() {

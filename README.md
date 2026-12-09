@@ -74,8 +74,15 @@ editor's Backups folder.
   shapes (hexagons, squares, …) clicked as borders or into cells around points, the sea into
   sea zones at a click, then Done makes the territories (later changes in Territories).
   Paint terrain (forest, mountains, …) across borders, and place names, pictures and stamps
-  (cities, ports, mountains, a compass rose, …), into the relief; copy them from another map.
+  (cities, ports, mountains, a compass rose, …) and draw rivers (look only), into the relief;
+  copy them from another map.
   Set the coast's waves and strength there too.
+  Trace a real map: a reference picture shows see-through over the sheet, moved and scaled
+  on the map, and never goes into the map; click its countries to take them as land and
+  borders. Or draw real borders without tracing: *Borders from geodata…* paints the countries
+  of an area (Natural Earth's built in, or any GeoJSON file) as land, borders and names. Or
+  copy territories from another TripleA map: *From another map…* brings their part of its
+  picture, their borders and their names, which Done gives the new territories.
 - Set owners, PUs, capitals and starting units, one territory at a time or with a paint brush.
 - Neighbours, canals and terrain effects, with a check that finds missing connections.
 - Place units, names, flags and markers by dragging them, or right-click a territory to add or

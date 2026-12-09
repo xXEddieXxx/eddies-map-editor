@@ -213,7 +213,7 @@ final class DrawingModeTest {
             window.get().showProject(taken);
             button(window.get(), DONE).doClick();
           });
-      answer("Redraw borders");
+      answer("Make territories");
       final AtomicReference<List<String>> afterTaken = new AtomicReference<>(List.of());
       for (int i = 0; i < 100 && !afterTaken.get().contains("Home"); i++) {
         Thread.sleep(100);
@@ -252,8 +252,8 @@ final class DrawingModeTest {
             window.get().showProject(reopened);
             button(window.get(), DONE).doClick();
           });
-      // then: the dialog of the territories, not "The map changed while the borders were redrawn"
-      answer("Redraw borders");
+      // then: the names of the territories, not "The map changed while the borders were redrawn"
+      answer("Make territories");
       for (int i = 0; i < 100 && !reopened.getFiles().hasOutlines(); i++) {
         Thread.sleep(100);
       }
@@ -290,6 +290,49 @@ final class DrawingModeTest {
         .singleElement()
         .extracting(item -> ((Labels.Text) item).text())
         .isEqualTo("Ruritania");
+  }
+
+  @DisplayName("Done without memory to look for territories says so and changes nothing")
+  @Test
+  void doneRefusedWithoutMemory() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // given an island drawn, and Java with nothing free
+    final MapProject project = givenDrawnSheet("NoRoom");
+    final AtomicReference<MapMakerWindow> window = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(() -> window.set(new MapMakerWindow()));
+    try {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            window.get().freeMemory = () -> 0L;
+            window.get().showProject(project);
+          });
+
+      // when: the dialog is modal, so the click is not waited for
+      SwingUtilities.invokeLater(() -> button(window.get(), DONE).doClick());
+      final List<String> told = new ArrayList<>();
+      for (int i = 0; i < 100 && told.isEmpty(); i++) {
+        Thread.sleep(100);
+        SwingUtilities.invokeAndWait(
+            () ->
+                Stream.of(Window.getWindows())
+                    .filter(JDialog.class::isInstance)
+                    .filter(Window::isVisible)
+                    .flatMap(DrawingModeTest::texts)
+                    .filter(t -> t != null && t.contains("Looking for territories"))
+                    .forEach(told::add));
+      }
+      answer("Close");
+      awaitNoDialog();
+      final AtomicBoolean doneAgain = new AtomicBoolean();
+      SwingUtilities.invokeAndWait(() -> doneAgain.set(button(window.get(), DONE).isEnabled()));
+
+      // then
+      assertThat(told).as("says it lacks the memory").isNotEmpty();
+      assertThat(project.getFiles().hasOutlines()).as("nothing made").isFalse();
+      assertThat(doneAgain.get()).as("Done on again").isTrue();
+    } finally {
+      SwingUtilities.invokeAndWait(() -> window.get().dispose());
+    }
   }
 
   @DisplayName("Done pressed twice makes the territories once")

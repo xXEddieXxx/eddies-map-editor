@@ -7,6 +7,7 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
+import java.awt.geom.Area;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.util.List;
@@ -739,5 +740,111 @@ final class MapPictureTest {
         Color.BLACK.getRGB());
     assertThat(picture.getRGB(160, 48)).as("the line along the coast stays").isEqualTo(
         Color.BLACK.getRGB());
+  }
+
+  @DisplayName("A pick runs through a gap wider than its gaps, and not with gaps as wide as it")
+  @Test
+  void picksAcrossWiderGapsOnlyWhenAsked() {
+    // given a line down the middle, open for 6 px
+    final BufferedImage picture = new BufferedImage(100, 60, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(Color.WHITE);
+    g.fillRect(0, 0, 100, 60);
+    g.setColor(Color.BLACK);
+    g.fillRect(49, 0, 2, 25);
+    g.fillRect(49, 31, 2, 29);
+    g.dispose();
+
+    // when
+    final MapPicture.Picked usual =
+        MapPicture.pickedArea(picture, new Point(10, 10), 30, Long.MAX_VALUE).orElseThrow();
+    final MapPicture.Picked closed =
+        MapPicture.pickedArea(picture, new Point(10, 10), 30, 6, Long.MAX_VALUE).orElseThrow();
+
+    // then
+    assertThat(usual.area().contains(80.5, 10.5)).as("through the 6 px gap at first").isTrue();
+    assertThat(closed.area().contains(80.5, 10.5)).as("not with gaps of 6").isFalse();
+    assertThat(closed.area().contains(20.5, 50.5)).as("its own side whole").isTrue();
+  }
+
+  @DisplayName("A pick takes the area of the clicked color within the tolerance, not through a gap")
+  @Test
+  void picksAreaByColor() {
+    // given
+    final BufferedImage picture = givenTwoAreasWithGap();
+
+    // when
+    final MapPicture.Picked loose =
+        MapPicture.pickedArea(picture, new Point(5, 30), 30, Long.MAX_VALUE).orElseThrow();
+    final MapPicture.Picked strict =
+        MapPicture.pickedArea(picture, new Point(5, 30), 10, Long.MAX_VALUE).orElseThrow();
+    final Optional<MapPicture.Picked> sea =
+        MapPicture.pickedArea(picture, new Point(5, 30), 30, 100);
+
+    // then
+    assertThat(loose.area().contains(15.5, 5.5))
+        .as("a shade 15 off the clicked color is taken with tolerance 30")
+        .isTrue();
+    assertThat(strict.area().contains(15.5, 5.5)).as("but not with tolerance 10").isFalse();
+    assertThat(loose.area().contains(60.5, 30.5))
+        .as("the area of the same color beyond the line is not reached through its 1 px gap")
+        .isFalse();
+    assertThat(loose.area().contains(49.5, 10.5))
+        .as("the area grows into the line up to its middle")
+        .isTrue();
+    assertThat(loose.area().contains(50.5, 10.5))
+        .as("and leaves the other half to the area beyond it")
+        .isFalse();
+    assertThat(sea.orElseThrow().pixels())
+        .as("past the most pixels it stops")
+        .isGreaterThan(100);
+    assertThat(sea.orElseThrow().area().isEmpty()).as("with no area").isTrue();
+  }
+
+  @DisplayName("A pick fills its holes, and an odd line's middle pixel goes only to the left area")
+  @Test
+  void picksWithHolesFilledAndSharedMiddle() {
+    // given 100x60: two colors either side of a black line 3 px wide at x 49 to 51, a black
+    // ring like a letter in the left one
+    final BufferedImage image = new BufferedImage(100, 60, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = image.createGraphics();
+    g.setColor(new Color(200, 120, 120));
+    g.fillRect(0, 0, 49, 60);
+    g.setColor(new Color(120, 200, 120));
+    g.fillRect(52, 0, 48, 60);
+    g.setColor(Color.BLACK);
+    g.fillRect(49, 0, 3, 60);
+    g.drawRect(15, 20, 10, 10);
+    g.dispose();
+
+    // when
+    final Area left =
+        MapPicture.pickedArea(image, new Point(5, 5), 30, Long.MAX_VALUE).orElseThrow().area();
+    final Area right =
+        MapPicture.pickedArea(image, new Point(80, 5), 30, Long.MAX_VALUE).orElseThrow().area();
+
+    // then
+    assertThat(left.contains(20.5, 25.5)).as("inside the ring: the hole filled").isTrue();
+    assertThat(left.contains(50.5, 30.5)).as("the line's middle pixel the left area's").isTrue();
+    assertThat(right.contains(50.5, 30.5)).as("not the right one's too").isFalse();
+    assertThat(right.contains(51.5, 30.5)).as("which takes its own half").isTrue();
+  }
+
+  /**
+   * 100x60: one color left and right of a black line 2 px wide at x 49 and 50, which has a gap of
+   * one pixel at y 30; a block of a shade 15 off at the top edge, x 10 to 19.
+   */
+  private static BufferedImage givenTwoAreasWithGap() {
+    final BufferedImage image = new BufferedImage(100, 60, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = image.createGraphics();
+    g.setColor(new Color(200, 120, 120));
+    g.fillRect(0, 0, 100, 60);
+    g.setColor(new Color(215, 120, 120));
+    g.fillRect(10, 0, 10, 10);
+    g.setColor(Color.BLACK);
+    g.fillRect(49, 0, 2, 30);
+    g.fillRect(49, 31, 2, 29);
+    g.dispose();
+    return image;
   }
 }

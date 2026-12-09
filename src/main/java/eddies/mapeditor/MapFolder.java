@@ -289,11 +289,6 @@ class MapFolder {
     return tiles;
   }
 
-  /** For a picture changed in place: its tiles are found again when the save is next listed. */
-  static void forgetListedTiles(final BufferedImage image) {
-    LISTED_TILES.remove(image);
-  }
-
   /** The tiles of the picture that differ from the same tile of the one before, as (column, row). */
   private static List<Point> changedTiles(final BufferedImage image, final BufferedImage before) {
     final int size = MapFiles.tileSize();

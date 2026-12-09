@@ -5,7 +5,9 @@ import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
@@ -39,9 +41,19 @@ final class GridChoice {
   // counted once per change, and only up to just past MAX_CELLS
   private TerritoryGrid.Shape shape = new TerritoryGrid.Shape(0, 0, 0);
   private Runnable changed = () -> {};
+  private final String noun;
 
   GridChoice(final Dimension size) {
+    this(size, EnumSet.allOf(Pattern.class), "territories");
+  }
+
+  /**
+   * Only the patterns offered, eg not those whose neighbours lines alone cannot say, counted as
+   * the noun says, eg "cells" for a grid drawn on one side only.
+   */
+  GridChoice(final Dimension size, final Set<Pattern> offered, final String noun) {
     this.size = new Dimension(size);
+    this.noun = noun;
     widthModel =
         new SpinnerNumberModel(
             Math.min(widestCell(), Math.max(TerritoryGrid.MIN_CELL_WIDTH, size.width / 20)),
@@ -56,7 +68,7 @@ final class GridChoice {
     content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
     content.setOpaque(false);
     final ButtonGroup kinds = new ButtonGroup();
-    for (final Pattern p : Pattern.values()) {
+    for (final Pattern p : EnumSet.copyOf(offered)) {
       final JRadioButton button = new JRadioButton(p.label);
       button.setToolTipText(p.neighbours);
       button.setSelected(p == pattern);
@@ -159,7 +171,7 @@ final class GridChoice {
     shape = TerritoryGrid.shape(size, pattern, cellWidth(), MAX_CELLS);
     if (shape.cells() > MAX_CELLS) {
       result.setText(
-          "More than " + MAX_CELLS + " territories: too many. Make the cells wider.");
+          "More than " + MAX_CELLS + " " + noun + ": too many. Make the cells wider.");
     } else {
       final String about =
           shape.columns()
@@ -167,7 +179,9 @@ final class GridChoice {
               + shape.rows()
               + " rows, "
               + shape.cells()
-              + " territories, cells "
+              + " "
+              + noun
+              + ", cells "
               + cellWidth()
               + " pixels wide";
       result.setText(shape.cells() < 2 ? about + ": too few. Make the cells smaller." : about);

@@ -293,13 +293,17 @@ final class MapView extends JPanel {
       int x = views.isVisible() ? place(views, insets.left, y) : insets.left;
       if (editorTools.isVisible()) {
         final boolean sameLine = x + editorToolsWidth() <= right;
-        if (beforeEditorTools.isVisible() != sameLine) {
-          beforeEditorTools.setVisible(sameLine);
+        // a line parts the tool's controls from the views, none without them, eg while drawing
+        final boolean parted = sameLine && views.isVisible();
+        if (beforeEditorTools.isVisible() != parted) {
+          beforeEditorTools.setVisible(parted);
         }
-        if (sameLine) {
+        if (parted) {
           final int separatorY = y + (lineHeight - beforeEditorTools.getPreferredSize().height) / 2;
           x = place(beforeEditorTools, x + Theme.GAP_S, separatorY);
           x = place(editorTools, x + Theme.GAP_S, y);
+        } else if (sameLine) {
+          x = place(editorTools, x, y);
         } else {
           y += lineHeight + Theme.GAP_XS;
           laidLines++;
@@ -316,6 +320,13 @@ final class MapView extends JPanel {
                           / (float) (lineHeight + Theme.GAP_XS)))
               : 1;
       laidLines += rows - 1;
+      // beside rows of their own the map's controls need room only beside the first
+      if (rows > 1
+          && editorTools.getComponentCount() > 0
+          && editorTools.getComponent(0) instanceof Container tool
+          && tool.getComponentCount() > 0) {
+        x = editorTools.getX() + tool.getComponent(0).getPreferredSize().width;
+      }
       final int toolsWidth = mapTools.getPreferredSize().width;
       if (x + Theme.GAP_S + toolsWidth > right) {
         y += (lineHeight + Theme.GAP_XS) * rows;
@@ -786,6 +797,7 @@ final class MapView extends JPanel {
     canvas.hideEffects();
     canvas.hideTextures();
     canvas.hideOverlay();
+    canvas.hideReference();
     canvas.showRelief();
     hideBanner();
   }
@@ -1025,6 +1037,20 @@ final class MapView extends JPanel {
   }
 
   /** Shows the picture without the relief, until showRelief or another editor takes the map. */
+  /** Draws Draw's reference picture over the map's picture, until another editor takes the map. */
+  void showReference(final MapCanvas.Reference reference) {
+    canvas.showReference(reference);
+  }
+
+  /** Draw's reference picture drawn now, eg for a test. */
+  Optional<MapCanvas.Reference> shownReference() {
+    return canvas.shownReference();
+  }
+
+  void hideReference() {
+    canvas.hideReference();
+  }
+
   void hideRelief() {
     canvas.hideRelief();
   }
@@ -1068,6 +1094,14 @@ final class MapView extends JPanel {
     canvas.drawLineByPoints(onLine);
   }
 
+  /**
+   * A line dragged, or set point by point with clicks, goes to onLine, {@link
+   * MapCanvas#drawLineFreehandOrByPoints}.
+   */
+  void drawLineFreehandOrByPoints(final Consumer<List<Point>> onLine) {
+    canvas.drawLineFreehandOrByPoints(onLine);
+  }
+
   /** An ellipse dragged from corner to corner goes to onLine, {@link MapCanvas#drawCircle}. */
   void drawCircle(final Consumer<List<Point>> onLine) {
     canvas.drawCircle(onLine);
@@ -1092,6 +1126,11 @@ final class MapView extends JPanel {
   /** A closed line set by clicks or dragged goes to onLine, {@link MapCanvas#drawPolygon}. */
   void drawPolygon(final Consumer<List<Point>> onLine) {
     canvas.drawPolygon(onLine);
+  }
+
+  /** A click or a lasso goes to onPick, {@link MapCanvas#pickAreas}. */
+  void pickAreas(final Consumer<MapCanvas.Pick> onPick) {
+    canvas.pickAreas(onPick);
   }
 
   /** A click gives the shape around it to onLine, {@link MapCanvas#stampShape}. */

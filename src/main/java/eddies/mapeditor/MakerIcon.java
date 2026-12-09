@@ -70,6 +70,9 @@ record MakerIcon(Glyph glyph, int size) implements Icon {
     POLYGON,
     BRUSH,
     BUCKET,
+    LAND,
+    SEA,
+    SHAPES,
     SELECT,
     DECORATIONS,
     PENCIL,
@@ -339,6 +342,27 @@ record MakerIcon(Glyph glyph, int size) implements Icon {
         g.drawPolygon(new Polygon(new int[] {2, 11, 10, 3}, new int[] {6, 6, 14, 14}, 4));
         g.drawArc(3, 2, 7, 8, 0, 180);
         g.fillOval(12, 9, 3, 5);
+      }
+      case LAND ->
+          // two hills on the ground
+          g.drawPolyline(
+              new int[] {1, 5, 8, 10, 12, 15}, new int[] {13, 5, 11, 8, 10, 13}, 6);
+      case SHAPES -> {
+        // a circle, a square and a triangle, the shapes a click stamps
+        g.drawOval(1, 1, 6, 6);
+        g.drawRect(9, 1, 6, 6);
+        g.drawPolygon(new Polygon(new int[] {4, 8, 12}, new int[] {15, 9, 15}, 3));
+      }
+      case SEA -> {
+        // three waves
+        for (final int y : new int[] {4, 8, 12}) {
+          final Path2D wave = new Path2D.Double();
+          wave.moveTo(1, y);
+          wave.curveTo(3, y - 2, 5, y - 2, 6, y);
+          wave.curveTo(7, y + 2, 9, y + 2, 10, y);
+          wave.curveTo(11, y - 2, 13, y - 2, 15, y);
+          g.draw(wave);
+        }
       }
       case SELECT ->
           // a mouse pointer

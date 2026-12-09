@@ -55,6 +55,8 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.IntConsumer;
+import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
@@ -96,6 +98,12 @@ import eddies.mapeditor.MapPicture.DetectedTerritory;
  *     in {@link #terrainNames}; saved as {@value #TERRAIN_FILE}; empty until read or first painted
  * @param labels the Draw tool's labels and pictures, saved as {@value Labels#FILE}; empty without
  *     that file, or for one that does not read, until the first is added
+ * @param nameHints names Draw keeps for the territories to come, by a point inside each and
+ *     whether they are land or sea, eg copied from another map or geodata: Make territories names
+ *     the area of that kind around a point after it and takes those it used; saved as {@value
+ *     #NAMES_FILE}, never drawn into the map
+ * @param pictureTiles the held picture as this step has it, once lines went into a picture too
+ *     big to copy per step ({@link #drawsInPlace}); empty before, and for another picture
  */
 @Slf4j
 record MapFiles(
@@ -111,7 +119,14 @@ record MapFiles(
     Optional<Path> tiles,
     Optional<BufferedImage> land,
     Optional<BufferedImage> terrain,
-    Optional<List<Labels.Item>> labels) {
+    Optional<List<Labels.Item>> labels,
+    List<NameHint> nameHints,
+    Optional<PictureTiles> pictureTiles) {
+
+  MapFiles {
+    // tiles of a picture these files no longer hold, eg before a new one, would keep it in memory
+    pictureTiles = pictureTiles.filter(t -> picture.filter(p -> p == t.picture()).isPresent());
+  }
 
   /**
    * The map's files with their tiles in the map's folder; {@code tiles} is a folder holding
@@ -141,6 +156,8 @@ record MapFiles(
         Optional.empty(),
         Optional.empty(),
         Optional.empty(),
+        Optional.empty(),
+        List.of(),
         Optional.empty());
   }
 
@@ -182,6 +199,7 @@ record MapFiles(
   // the Draw tool's land and sea, in a folder of the editor's own that the game does not read
   static final String LAND_FILE = "draw/land.png";
   static final String TERRAIN_FILE = "draw/terrain.png";
+  static final String NAMES_FILE = "draw/names.txt";
   // the texture of each number in the terrain, eg draw.terrain.1=Forest; the game does not read it
   static final String TERRAIN_NAME = "draw.terrain.";
   static final String CENTERS = "centers.txt";
@@ -209,16 +227,24 @@ record MapFiles(
   private static final int ISLAND_BOX = 256;
   // found effects side by side, about as wide as the game's effect pictures
   private static final int EFFECT_SPACING = 32;
-  private static final String MAP_PROPERTIES = "map.properties";
+  static final String MAP_PROPERTIES = "map.properties";
   private static final String WIDTH = "map.width";
   private static final String HEIGHT = "map.height";
   // outlines this far apart somewhere differ, less is a line followed a pixel or two off
   private static final int DIFFERS_PIXELS = 2;
-  // 50 million pixels, 200 MB: a picture in tiles bigger than this is not held to draw into
-  static final long MAX_HELD_PICTURE = 50_000_000L;
-  // a held picture of more pixels is drawn into itself, with no copy per line for undo
+  // 50 million pixels, 200 MB: a picture this big is held whole whatever memory Java says it has
+  static final long HELD_PICTURE_FLOOR = 50_000_000L;
+  // a held picture's uses take up to four copies of it at once, eg a resize: picture, relief and
+  // both resized
+  private static final long HELD_BYTES_PER_PIXEL = 16;
+  // a held picture of more pixels is drawn into itself, undo keeping the tiles a line changes
   // ({@link #drawsInPlace}); not final, as tests lower it rather than make such a picture
-  private static long undoPictureLimit = MAX_HELD_PICTURE;
+  private static long undoPictureLimit = HELD_PICTURE_FLOOR;
+  // looking for territories (MapPicture.detect, withBordersFrom): its rasters, measured about 34
+  // bytes a pixel of the area searched on a 16000 x 8000 sheet
+  private static final long FIND_BYTES_PER_PIXEL = 36;
+  // a sheet to draw on: its picture, 4 bytes a pixel, and Make territories over all of it
+  private static final long SHEET_BYTES_PER_PIXEL = 4 + FIND_BYTES_PER_PIXEL;
   // beside a big picture's own bytes: the canvas's smaller copy and squares, tiles being read
   private static final long BESIDE_PICTURE_BYTES = 256_000_000L;
   // a resized map's sides at least: below it territories fall together
@@ -257,6 +283,8 @@ record MapFiles(
         Optional.empty(),
         Optional.empty(),
         Optional.empty(),
+        Optional.empty(),
+        List.of(),
         Optional.empty());
   }
 
@@ -279,10 +307,60 @@ record MapFiles(
           Optional.empty(),
           readLand(folder),
           readTerrain(folder, properties),
-          Labels.read(folder));
+          Labels.read(folder),
+          readNameHints(folder),
+          Optional.empty());
     } catch (final IOException e) {
       log.warn("Could not read the outlines of the map in {}", folder, e);
       return none();
+    }
+  }
+
+  /**
+   * A name Draw keeps for a territory to come: Make territories names the smallest area of the
+   * surface around the point after it.
+   */
+  record NameHint(String name, Point at, MapPicture.Surface surface) {
+    NameHint {
+      at = new Point(at);
+    }
+
+    @Override
+    public Point at() {
+      return new Point(at);
+    }
+
+    /** Its line in {@value #NAMES_FILE}: surface, x, y, then the name, which may hold ";". */
+    String line() {
+      return surface + ";" + at.x + ";" + at.y + ";" + name;
+    }
+
+    static NameHint of(final String line) {
+      final String[] parts = line.split(";", 4);
+      return new NameHint(
+          parts[3],
+          new Point(Integer.parseInt(parts[1].strip()), Integer.parseInt(parts[2].strip())),
+          MapPicture.Surface.valueOf(parts[0].strip()));
+    }
+  }
+
+  /**
+   * Draw's names for the territories to come as saved, a line each ({@link NameHint#line}); none
+   * without the file or for one that does not read, which the next save then writes anew.
+   */
+  private static List<NameHint> readNameHints(final Path folder) {
+    final Path file = folder.resolve(NAMES_FILE);
+    if (!Files.isRegularFile(file)) {
+      return List.of();
+    }
+    try {
+      return Files.readAllLines(file, StandardCharsets.UTF_8).stream()
+          .filter(line -> !line.isBlank())
+          .map(NameHint::of)
+          .toList();
+    } catch (final IOException | RuntimeException e) {
+      log.warn("Could not read {}", file, e);
+      return List.of();
     }
   }
 
@@ -403,7 +481,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -428,7 +508,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -461,7 +543,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -521,7 +605,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** Whether the map maker marked the problem "Fine as it is": it then counts nowhere. */
@@ -592,7 +678,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -646,7 +734,9 @@ record MapFiles(
             tiles,
             land,
             terrain,
-            labels);
+            labels,
+            nameHints,
+            pictureTiles);
   }
 
   /** The nations that have no capital on purpose, so the guide asks for none. */
@@ -693,7 +783,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files with the picture and the outlines and centers found in it, the map of its size. */
@@ -719,7 +811,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -739,9 +833,20 @@ record MapFiles(
    * As {@link #withBordersFrom(BufferedImage, DetectedMap)}, only where borders were drawn: the
    * territories with an outline reaching into the region, from the areas found in the part of the
    * picture they cover; the others keep their outlines and places, and no area beyond the region
-   * is new.
+   * is new. Refused, an IllegalStateException saying why, when Java's memory has no room to look
+   * in a part, which grows while an area ends on its edge, eg a blank sheet's sea.
    */
   Redrawn withBordersFrom(final BufferedImage image, final Rectangle region) {
+    return withBordersFrom(image, region, MapFiles::freeMemory);
+  }
+
+  /**
+   * As {@link #withBordersFrom(BufferedImage, Rectangle)}, asking freeBytes before each part.
+   *
+   * @param freeBytes the bytes Java may still take, eg {@link #freeMemory}
+   */
+  Redrawn withBordersFrom(
+      final BufferedImage image, final Rectangle region, final LongSupplier freeBytes) {
     final Set<String> near = new HashSet<>();
     final Rectangle box = new Rectangle(region);
     polygons.forEach(
@@ -756,6 +861,12 @@ record MapFiles(
     final Rectangle whole = new Rectangle(image.getWidth(), image.getHeight());
     Rectangle within = box.intersection(whole);
     while (true) {
+      final Rectangle part = within;
+      final Optional<String> noRoom =
+          refusedAfterCollecting(free -> whyNoRoomToFind(part, free), freeBytes);
+      if (noRoom.isPresent()) {
+        throw new IllegalStateException(noRoom.get());
+      }
       final DetectedMap found = MapPicture.detect(image, within, centers.values());
       // an area beyond the region is the territory's it lies in, so a new one gets it as neighbour
       final Map<DetectedTerritory, String> others = new HashMap<>();
@@ -1121,7 +1232,9 @@ record MapFiles(
             tiles,
             land,
             terrain,
-            labels),
+            labels,
+            nameHints,
+            pictureTiles),
         changed,
         List.copyOf(kept),
         detected,
@@ -1356,7 +1469,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -1498,7 +1613,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files in this folder, eg once a new map is saved. */
@@ -1516,7 +1633,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   MapFiles withNationColor(final String nation, final Color color) {
@@ -1537,7 +1656,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   MapFiles withRelief(final BufferedImage image) {
@@ -1554,7 +1675,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files with the Draw tool's land and sea, or none, eg for a new picture. */
@@ -1572,7 +1695,9 @@ record MapFiles(
         tiles,
         painted,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files with the Draw tool's terrain, or none. */
@@ -1590,7 +1715,9 @@ record MapFiles(
         tiles,
         land,
         painted,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files with the Draw tool's labels and pictures. */
@@ -1608,7 +1735,29 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        Optional.of(List.copyOf(items)));
+        Optional.of(List.copyOf(items)),
+        nameHints,
+        pictureTiles);
+  }
+
+  /** The files with Draw's names for the territories to come, by a point inside each. */
+  MapFiles withNameHints(final List<NameHint> hints) {
+    return new MapFiles(
+        folder,
+        polygons,
+        centers,
+        properties,
+        picture,
+        unitPictures,
+        nationUnitPictures,
+        relief,
+        places,
+        tiles,
+        land,
+        terrain,
+        labels,
+        List.copyOf(hints),
+        pictureTiles);
   }
 
   /** With the map.properties entry set, or removed for an empty value, eg units.scale. */
@@ -1632,7 +1781,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files with the territory's texture, or with none. */
@@ -1661,7 +1812,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   MapFiles withUnitPicture(final String unitType, final UnitPicture unitPicture) {
@@ -1680,7 +1833,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The files without the unit type's uploaded picture: its units look as the game draws them. */
@@ -1700,7 +1855,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -1726,7 +1883,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** A unit type as one nation's units show it. */
@@ -1764,6 +1923,15 @@ record MapFiles(
    * that does not read would keep its places where they were, off the resized map.
    */
   Optional<String> whyNotResized(final double factor) {
+    return whyNotResized(factor, freeMemory());
+  }
+
+  /**
+   * As {@link #whyNotResized(double)}, with so many bytes free for a picture held whole.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  Optional<String> whyNotResized(final double factor, final long freeBytes) {
     if (!places.unread().isEmpty()) {
       return Optional.of(
           String.join(", ", new TreeSet<>(places.unread()))
@@ -1776,9 +1944,9 @@ record MapFiles(
     }
     final long width = Math.round(size.width * factor);
     final long height = Math.round(size.height * factor);
-    if (width * height > MAX_HELD_PICTURE && !resizesInTiles()) {
-      final int most =
-          (int) (100 * Math.sqrt(MAX_HELD_PICTURE / ((double) size.width * size.height)));
+    final long mostHeld = mostHeldPixels(freeBytes);
+    if (width * height > mostHeld && !resizesInTiles()) {
+      final int most = (int) (100 * Math.sqrt(mostHeld / ((double) size.width * size.height)));
       // a map already bigger than the editor holds can only be made smaller
       return Optional.of(
           "Too big: "
@@ -1803,7 +1971,7 @@ record MapFiles(
     if (reliefTile(0, 0).isEmpty()
         || size.width <= 0
         || size.height <= 0
-        || (long) size.width * size.height > MAX_HELD_PICTURE) {
+        || (long) size.width * size.height > mostHeldPixels()) {
       return Optional.empty();
     }
     final BufferedImage whole =
@@ -2045,7 +2213,18 @@ record MapFiles(
         readFrom,
         land.map(l -> scaledLand(l, width, height)),
         terrain.map(t -> scaledTerrain(t, width, height)),
-        labels.map(l -> Labels.scaled(l, fx, fy)));
+        labels.map(l -> Labels.scaled(l, fx, fy)),
+        nameHints.stream()
+            .map(
+                hint ->
+                    new NameHint(
+                        hint.name(),
+                        new Point(
+                            (int) Math.round(hint.at().x * fx),
+                            (int) Math.round(hint.at().y * fy)),
+                        hint.surface()))
+            .toList(),
+            pictureTiles);
   }
 
   /**
@@ -2803,7 +2982,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -3391,7 +3572,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** The size of a unit on the map as the game draws it: units.width and height by units.scale. */
@@ -4030,7 +4213,7 @@ record MapFiles(
    * reach); empty without tiles, for one that does not read, or one too big to hold in memory.
    */
   Optional<BufferedImage> tilesPicture() {
-    return tilesPicture(MAX_HELD_PICTURE);
+    return tilesPicture(mostHeldPixels());
   }
 
   /**
@@ -4045,16 +4228,13 @@ record MapFiles(
   /**
    * As {@link #tilesPicture} to draw borders into, also a picture too big for the other uses,
    * which make copies of it, while the memory Java may take has room for it ({@link
-   * #memoryMissing}); lines are then drawn into it without undo ({@link #drawsInPlace}).
+   * #memoryMissing}); lines are then drawn into it by tiles ({@link #drawsInPlace}).
    */
   Optional<BufferedImage> tilesPictureToDrawInto() {
     final Dimension size = size();
     final long pixels = (long) size.width * size.height;
-    if (pixels <= MAX_HELD_PICTURE) {
-      return tilesPicture();
-    }
     try {
-      return memoryMissing(pixels, freeMemory()) > 0
+      return pixels > HELD_PICTURE_FLOOR && memoryMissing(pixels, freeMemory()) > 0
           ? Optional.empty()
           : tilesPicture(Long.MAX_VALUE);
     } catch (final OutOfMemoryError e) {
@@ -4088,6 +4268,111 @@ record MapFiles(
     return runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory();
   }
 
+  /** The most pixels a picture may have to be held whole now, {@link #mostHeldPixels(long)}. */
+  static long mostHeldPixels() {
+    return mostHeldPixels(freeMemory());
+  }
+
+  /**
+   * The most pixels a picture may have to be held whole, eg put together from its tiles: as many
+   * as the memory has room for with what is made of it, at least {@link #HELD_PICTURE_FLOOR}, so
+   * a computer with little memory holds what it always held.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  static long mostHeldPixels(final long freeBytes) {
+    // a picture is one int array: no more pixels than it may have
+    return Math.min(
+        Integer.MAX_VALUE,
+        Math.max(HELD_PICTURE_FLOOR, (freeBytes - BESIDE_PICTURE_BYTES) / HELD_BYTES_PER_PIXEL));
+  }
+
+  /**
+   * Whether a resize by the factor goes tile by tile, which takes little memory at any size: a
+   * result over {@link #HELD_PICTURE_FLOOR} of a map whose tiles allow it; else it is held whole.
+   */
+  boolean resizesTileByTile(final double factor) {
+    final Dimension size = size();
+    return Math.round(size.width * factor) * Math.round(size.height * factor) > HELD_PICTURE_FLOOR
+        && resizesInTiles();
+  }
+
+  /**
+   * The check's refusal, asked once more after a garbage collection: garbage not collected yet
+   * counts as used, so a first no may be wrong. Only a refusal pays for the collection.
+   *
+   * @param check a refusal, given the bytes Java may still take
+   * @param freeBytes asked for those bytes, eg {@link #freeMemory}
+   */
+  static Optional<String> refusedAfterCollecting(
+      final LongFunction<Optional<String>> check, final LongSupplier freeBytes) {
+    final Optional<String> first = check.apply(freeBytes.getAsLong());
+    if (first.isEmpty()) {
+      return first;
+    }
+    System.gc();
+    return check.apply(freeBytes.getAsLong());
+  }
+
+  /**
+   * Why a new sheet or picture of this size, eg Draw a map's, finds no room to be drawn on: held
+   * whole, with Make territories over all of it, it takes about 40 bytes a pixel; empty when there
+   * is room, or it is no bigger than {@link #HELD_PICTURE_FLOOR}.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  static Optional<String> whyNoRoomForSheet(final Dimension size, final long freeBytes) {
+    final long pixels = (long) size.width * size.height;
+    final long needed = SHEET_BYTES_PER_PIXEL * pixels + BESIDE_PICTURE_BYTES;
+    return pixels <= HELD_PICTURE_FLOOR || needed <= freeBytes
+        ? Optional.empty()
+        : Optional.of(
+            "Too big for the memory: needs about "
+                + gigabytes(needed)
+                + ", Java has "
+                + gigabytes(freeBytes)
+                + " free. Make it smaller or give the editor more memory.");
+  }
+
+  /**
+   * Why territories cannot be looked for in an area this big of the picture: how much memory is
+   * missing; empty when there is room.
+   *
+   * @param area the part of the picture searched, eg the region lines were drawn in
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  static Optional<String> whyNoRoomToFind(final Rectangle area, final long freeBytes) {
+    return whyNoRoomToFind(
+        area,
+        freeBytes,
+        "Give the editor more memory, or make territories of a smaller part at a time.");
+  }
+
+  /** Like {@link #whyNoRoomToFind(Rectangle, long)}, ending with this advice. */
+  static Optional<String> whyNoRoomToFind(
+      final Rectangle area, final long freeBytes, final String advice) {
+    final long needed =
+        FIND_BYTES_PER_PIXEL * area.width * (long) area.height + BESIDE_PICTURE_BYTES;
+    return needed <= freeBytes
+        ? Optional.empty()
+        : Optional.of(
+            "Looking for territories in "
+                + area.width
+                + " × "
+                + area.height
+                + " pixels needs about "
+                + gigabytes(needed)
+                + " of memory, Java has "
+                + gigabytes(freeBytes)
+                + " free. "
+                + advice);
+  }
+
+  /** Bytes in plain words, eg "1.6 GB". */
+  private static String gigabytes(final long bytes) {
+    return String.format(Locale.ENGLISH, "%.1f GB", Math.max(0, bytes) / 1e9);
+  }
+
   /**
    * How many bytes are missing to hold a picture of so many pixels (4 bytes each) with what the
    * map on screen needs beside it; 0 when it fits.
@@ -4108,11 +4393,8 @@ record MapFiles(
     return before;
   }
 
-  /**
-   * These files as a value of their own, with all they have: background work tells a change
-   * of the map by the files being others, also after the picture itself was drawn into.
-   */
-  MapFiles again() {
+  /** These files with the held picture as the tiles have it ({@link PictureTiles#picture}). */
+  MapFiles withPictureTiles(final PictureTiles changed) {
     return new MapFiles(
         folder,
         polygons,
@@ -4126,7 +4408,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        Optional.of(changed));
   }
 
   /**
@@ -4180,10 +4464,10 @@ record MapFiles(
 
   /**
    * Why an area filled with land or sea finds no room beside a picture held to draw into in place:
-   * the part around it is cut out and compared, about 16 bytes a pixel, and the land, a bit a
-   * pixel, found when not held yet and copied ({@link MapProject#paintArea}), with a bit a pixel
-   * for the lines a bucket fill reads ({@link MapProject#fillSurface}); empty when there is room,
-   * or the picture is of usual size.
+   * the part around it is cut out and compared, about 22 bytes a pixel (measured for a whole
+   * 16000 x 8000 sheet), and the land, a bit a pixel, found when not held yet and copied ({@link
+   * MapProject#paintArea}), with a bit a pixel for the lines a bucket fill reads ({@link
+   * MapProject#fillSurface}); empty when there is room, or the picture is of usual size.
    *
    * @param bounds the area's bounds in the picture's pixels
    * @param freeBytes the bytes Java may still take, {@link #freeMemory}
@@ -4198,7 +4482,7 @@ record MapFiles(
     final long missing =
         Math.max(
             0,
-            16 * partPixels
+            22 * partPixels
                 + 3 * ((long) size.width * size.height / 8)
                 + BESIDE_PICTURE_BYTES
                 - freeBytes);
@@ -4212,7 +4496,7 @@ record MapFiles(
   }
 
   /**
-   * Why Draw these borders has no room to find and draw points' cells, if so: about 11 bytes a
+   * Why Draw these borders or Grid… has no room to find and draw the cells, if so: about 11 bytes a
    * pixel to find them ({@link PointCells#borders}), then a copy of the picture to draw into, 4
    * bytes a pixel, or drawn in place a part of it as big as the lines' bounds, at most the
    * picture, 12 bytes a pixel ({@link MapProject#drawCellBorders}).
@@ -4233,8 +4517,8 @@ record MapFiles(
   }
 
   /**
-   * Whether lines are drawn into the picture held itself: it has more pixels than a copy per
-   * line, which an undo needs, may take.
+   * Whether lines are drawn into the picture held itself, undo keeping only the tiles they change
+   * ({@link PictureTiles}): it has more pixels than a copy per line may take.
    */
   boolean drawsInPlace() {
     return picture
@@ -4330,7 +4614,7 @@ record MapFiles(
     if (!hasPictureOrRelief()
         || size.width <= 0
         || size.height <= 0
-        || (long) size.width * size.height > MAX_HELD_PICTURE) {
+        || (long) size.width * size.height > mostHeldPixels()) {
       return Optional.empty();
     }
     final BufferedImage shown =
@@ -4427,7 +4711,9 @@ record MapFiles(
         staged,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /**
@@ -4448,7 +4734,9 @@ record MapFiles(
         tiles,
         land,
         terrain,
-        labels);
+        labels,
+        nameHints,
+        pictureTiles);
   }
 
   /** Whether the game draws the relief, as map.properties says; it does unless told not to. */

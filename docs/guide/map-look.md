@@ -130,7 +130,8 @@ the territories, and a relief picture over it. Everything here goes into map.pro
       so any size works. A progress bar above the map and a spinner beside the button show it
       working; a big map takes a few minutes. The new tiles show at once; a save moves them into the
       map's folder and keeps the old ones aside, so an undo after the save still has them.
-    - A picture not saved yet is held whole, up to 50 million pixels: save first for a bigger size.
+    - A picture not saved yet is held whole, as big as the memory has room for (at least 50
+      million pixels): save first for a bigger size.
     - A picture with lines drawn that are not saved yet asks for a save first, so the tiles have the
       lines.
     - A map enlarged by an odd factor such as 120 % looks softer than before: a painted relief

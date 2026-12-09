@@ -1,6 +1,8 @@
 package eddies.mapeditor;
 
 import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.geom.Area;
@@ -12,6 +14,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import eddies.mapeditor.MapPicture.Surface;
 
@@ -182,6 +185,45 @@ final class PointCells {
     nearest(labels, land, width, height, xs, ys);
     final long least = (long) MapPicture.minArea(landMask) * SMALL;
     joinSmall(labels, land, width, height, (int) Math.ceil(least * scale * scale));
+    return new Borders(width, height, lines(labels, land, width, height), land);
+  }
+
+  /**
+   * The lines of a grid of territories ({@link TerritoryGrid}) over the land's picture, at scale
+   * 1, only on the side given, else everywhere: each cell's pixels of a side labelled as a point's
+   * cell is, so a piece the coast cuts too small joins a cell beside it, as there.
+   */
+  static Borders grid(
+      final BufferedImage landMask,
+      final TerritoryGrid.Pattern pattern,
+      final int cellWidth,
+      final Optional<Surface> side) {
+    final int width = landMask.getWidth();
+    final int height = landMask.getHeight();
+    final BufferedImage cells = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = cells.createGraphics();
+    final List<MapPicture.DetectedTerritory> grid =
+        TerritoryGrid.grid(new Dimension(width, height), pattern, cellWidth).territories();
+    for (int i = 0; i < grid.size(); i++) {
+      // the cell's index + 1, as black is no cell
+      g.setColor(new Color(i + 1));
+      g.fillPolygon(grid.get(i).outlines().getFirst());
+    }
+    g.dispose();
+    final boolean[] land = sides(landMask, width, height);
+    final int[] labels = cells.getRGB(0, 0, width, height, null, 0, width);
+    final boolean everywhere = side.isEmpty();
+    final boolean onLand = side.filter(s -> s == Surface.LAND).isPresent();
+    for (int p = 0; p < labels.length; p++) {
+      labels[p] = everywhere || land[p] == onLand ? (labels[p] & 0xffffff) - 1 : -1;
+    }
+    joinSmall(labels, land, width, height, MapPicture.minArea(landMask) * SMALL);
+    return new Borders(width, height, lines(labels, land, width, height), land);
+  }
+
+  /** A line on the higher label's pixel where two cells of a side meet. */
+  private static boolean[] lines(
+      final int[] labels, final boolean[] land, final int width, final int height) {
     final boolean[] line = new boolean[labels.length];
     for (int p = 0; p < labels.length; p++) {
       final int x = p % width;
@@ -194,7 +236,7 @@ final class PointCells {
                   || (y > 0 && lower(labels, land, p, p - width))
                   || (y < height - 1 && lower(labels, land, p, p + width)));
     }
-    return new Borders(width, height, line, land);
+    return line;
   }
 
   private static boolean lower(final int[] labels, final boolean[] land, final int p, final int q) {
@@ -202,7 +244,7 @@ final class PointCells {
   }
 
   /** Whether each pixel of a grid of the size given is land, read from the mask's nearest. */
-  private static boolean[] sides(final BufferedImage landMask, final int width, final int height) {
+  static boolean[] sides(final BufferedImage landMask, final int width, final int height) {
     final Raster raster = landMask.getRaster();
     final boolean[] land = new boolean[width * height];
     final int[] row = new int[landMask.getWidth()];
@@ -287,8 +329,8 @@ final class PointCells {
   }
 
   /**
-   * Gives each piece of a cell under the least area the cell beside it, if any, again until no
-   * piece changes, so small pieces side by side end in a big one.
+   * Gives each piece of a cell under the least area the cell beside it that it touches most, if
+   * any, again until no piece changes, so small pieces side by side end in a big one.
    */
   static void joinSmall(
       final int[] labels,
@@ -296,13 +338,14 @@ final class PointCells {
       final int width,
       final int height,
       final int least) {
-    final boolean[] seen = new boolean[labels.length];
+    // which piece's fill reached a pixel: its start + 1, 0 none yet
+    final int[] seen = new int[labels.length];
     // the piece's pixels, also the queue its fill works through
     final int[] piece = new int[labels.length];
     boolean joined = true;
     for (int pass = 0; joined && pass < JOIN_PASSES; pass++) {
       joined = false;
-      Arrays.fill(seen, false);
+      Arrays.fill(seen, 0);
       for (int start = 0; start < labels.length; start++) {
         joined |= joinIfSmall(labels, land, width, height, least, seen, piece, start);
       }
@@ -316,18 +359,23 @@ final class PointCells {
       final int width,
       final int height,
       final int least,
-      final boolean[] seen,
+      final int[] seen,
       final int[] piece,
       final int start) {
-    if (seen[start] || labels[start] < 0) {
+    if (seen[start] != 0 || labels[start] < 0) {
       return false;
     }
     final int label = labels[start];
+    final int stamp = start + 1;
     int head = 0;
     int tail = 0;
     piece[tail++] = start;
-    seen[start] = true;
-    int beside = -1;
+    seen[start] = stamp;
+    // part of a piece of its cell filled before, eg one it joined earlier in this pass: counted
+    boolean partOfFilled = false;
+    // the cells beside the piece by how much of it they touch: a sliver along a coast joins the
+    // cell it lies against, not the sliver next to it
+    final Map<Integer, Integer> touching = new HashMap<>();
     while (head < tail) {
       final int p = piece[head++];
       final int x = p % width;
@@ -343,20 +391,26 @@ final class PointCells {
           continue;
         }
         if (labels[q] != label) {
-          beside = labels[q];
-        } else if (!seen[q]) {
-          seen[q] = true;
+          if (tail < least) {
+            touching.merge(labels[q], 1, Integer::sum);
+          }
+        } else if (seen[q] == 0) {
+          seen[q] = stamp;
           piece[tail++] = q;
+        } else if (seen[q] != stamp) {
+          partOfFilled = true;
         }
       }
     }
-    if (tail >= least || beside < 0) {
+    if (tail >= least || touching.isEmpty() || partOfFilled) {
       return false;
     }
+    final int beside =
+        touching.entrySet().stream().max(Map.Entry.comparingByValue()).orElseThrow().getKey();
     for (int i = 0; i < tail; i++) {
       labels[piece[i]] = beside;
       // unseen again, so the piece it joined counts it when that is filled in this pass
-      seen[piece[i]] = false;
+      seen[piece[i]] = 0;
     }
     return true;
   }

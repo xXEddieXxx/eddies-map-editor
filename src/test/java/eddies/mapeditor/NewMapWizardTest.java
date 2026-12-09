@@ -3,13 +3,20 @@ package eddies.mapeditor;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Color;
+import java.awt.Component;
+import java.awt.Container;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import javax.swing.JTextField;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -245,7 +252,86 @@ final class NewMapWizardTest {
     // then
     assertThat(nextWithDefault).as("the size it starts with is fine").isTrue();
     assertThat(wizard.next.isEnabled()).as("no Next with a sheet too narrow").isFalse();
-    assertThat(wizard.widthError.getText()).as("says the range").contains("200 to 7000");
+    assertThat(wizard.widthError.getText()).as("says the range").contains("200 to 40000");
+  }
+
+  @DisplayName("A sheet's area is checked against the memory as typed: too big says what is missing")
+  @Test
+  void checksSheetAgainstMemory() {
+    // given Java with 1.1 GB free, then with 16 GB
+    final NewMapWizard small = givenDrawWizard();
+    small.freeMemory = () -> 1_100_000_000L;
+    final NewMapWizard big = givenDrawWizard();
+    big.freeMemory = () -> 16_000_000_000L;
+
+    // when a sheet of 16000 x 8000, about the size of real big maps
+    for (final NewMapWizard wizard : List.of(small, big)) {
+      wizard.sheetWidth.setText("16000");
+      wizard.sheetHeight.setText("8000");
+    }
+
+    // then
+    assertThat(small.next.isEnabled()).as("1.1 GB: too big to draw on").isFalse();
+    assertThat(small.heightError.getText())
+        .as("says what it needs and what Java has")
+        .contains(
+            "Too big for the memory: needs about 5.4 GB, Java has 1.1 GB free",
+            "give the editor more memory");
+    assertThat(big.next.isEnabled()).as("16 GB: over 7000 px a side is fine").isTrue();
+    assertThat(big.heightError.isVisible()).as("no problem told").isFalse();
+  }
+
+  @DisplayName("A sheet no bigger than 7000 x 7000 is made whatever Java says is free, with a warning")
+  @Test
+  void smallSheetNeedsNoMemoryCheck() {
+    // given Java that says nothing is free
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.freeMemory = () -> 0L;
+
+    // when
+    wizard.sheetWidth.setText("7000");
+    wizard.sheetHeight.setText("7000");
+
+    // then
+    assertThat(wizard.next.isEnabled()).as("as before memory was asked").isTrue();
+    assertThat(wizard.sheetNote.getText())
+        .as("warned that Done may lack the memory")
+        .contains("Done may fail", "Java has 0.0 GB free");
+  }
+
+  @DisplayName("A picture too big for the memory is refused by its size, before it is decoded")
+  @Test
+  void refusesPictureTooBigForMemory() throws IOException {
+    // given a PNG whose head says 8000 x 7000, 56 million pixels, and Java with nothing free
+    final Path png = givenPngHead(8000, 7000);
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.fromPicture.doClick();
+    wizard.freeMemory = () -> 0L;
+
+    // when
+    wizard.readPicture(png);
+
+    // then
+    assertThat(wizard.status.getText())
+        .as("says the memory it needs and has")
+        .contains("Too big for the memory: needs about 2.5 GB, Java has 0.0 GB free");
+    assertThat(wizard.next.isEnabled()).as("no picture: no Create").isFalse();
+  }
+
+  /** Only a PNG's head: its size, which is all a picture reader reads for it. */
+  private Path givenPngHead(final int width, final int height) throws IOException {
+    final java.nio.ByteBuffer ihdr = java.nio.ByteBuffer.allocate(17);
+    ihdr.put("IHDR".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    ihdr.putInt(width).putInt(height).put((byte) 8).put((byte) 2).put((byte) 0).put((byte) 0);
+    ihdr.put((byte) 0);
+    final java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+    crc.update(ihdr.array());
+    final java.nio.ByteBuffer file = java.nio.ByteBuffer.allocate(8 + 4 + 17 + 4);
+    file.put(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 0x1a, 10});
+    file.putInt(13).put(ihdr.array()).putInt((int) crc.getValue());
+    final Path png = maps.resolve("big.png");
+    Files.write(png, file.array());
+    return png;
   }
 
   @DisplayName("Draw a map's grid makes the grid's territories, named A1, with their neighbours")
@@ -309,5 +395,140 @@ final class NewMapWizardTest {
     assertThat(taken.added())
         .as("on a map without territories yet every new area starts taken")
         .hasSize(2);
+  }
+
+  @DisplayName("On a map without territories Make territories names every area in reading order")
+  @Test
+  void firstMakeTerritoriesNamesAreas() throws Exception {
+    // given three islands, one with Draw's name Gondor, and two sea zones drawn on a blank sheet
+    final MapProject made = givenSheetWithIslandsAndSeaZones();
+    final MapFiles drawn = made.getFiles();
+    final MapFiles.Redrawn redrawn =
+        drawn.withBordersFrom(drawn.picture().orElseThrow(), made.drawnRegion().orElseThrow());
+
+    // when
+    final RedrawDialog.Content content = RedrawDialog.content(made, drawn, redrawn);
+    final Map<Point, String> first = namesAt(content.choices().get());
+    textFields(content.root()).stream()
+        .filter(f -> f.getText().equals(first.get(new Point(300, 330))))
+        .findFirst()
+        .orElseThrow()
+        .setText("Mare Nostrum");
+    textFields(content.root()).stream()
+        .filter(f -> "Sea zones are named".equals(f.getAccessibleContext().getAccessibleName()))
+        .findFirst()
+        .orElseThrow()
+        .setText("Ocean");
+    final Map<Point, String> renamed = namesAt(content.choices().get());
+
+    // then
+    assertThat(first)
+        .as("land numbered top left to bottom right, Draw's name kept; sea zones numbered alike")
+        .containsEntry(new Point(100, 100), "Territory 1")
+        .containsEntry(new Point(500, 100), "Gondor")
+        .containsEntry(new Point(100, 300), "Territory 2")
+        .containsEntry(new Point(300, 70), "Sea Zone 1")
+        .containsEntry(new Point(300, 330), "Sea Zone 2");
+    assertThat(renamed)
+        .as("the prefix renames the numbered sea zones, not one typed over")
+        .containsEntry(new Point(300, 70), "Ocean 1")
+        .containsEntry(new Point(300, 330), "Mare Nostrum")
+        .containsEntry(new Point(100, 100), "Territory 1");
+    assertThat(content.problem().get()).as("every name free").isEmpty();
+  }
+
+  @DisplayName("A sea zone prefix no name may hold, eg typed as far as \"Sea (\", is refused")
+  @Test
+  void refusedPrefixDoesNotHang() throws Exception {
+    // given
+    final MapProject made = givenSheetWithIslandsAndSeaZones();
+    final MapFiles drawn = made.getFiles();
+    final RedrawDialog.Content content =
+        RedrawDialog.content(
+            made,
+            drawn,
+            drawn.withBordersFrom(
+                drawn.picture().orElseThrow(), made.drawnRegion().orElseThrow()));
+
+    // when
+    textFields(content.root()).stream()
+        .filter(f -> "Sea zones are named".equals(f.getAccessibleContext().getAccessibleName()))
+        .findFirst()
+        .orElseThrow()
+        .setText("Sea (");
+
+    // then
+    assertThat(namesAt(content.choices().get()))
+        .as("numbered all the same")
+        .containsEntry(new Point(300, 70), "Sea ( 1");
+    assertThat(content.problem().get()).as("told").isPresent();
+  }
+
+  private MapProject givenSheetWithIslandsAndSeaZones() throws Exception {
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.sheetWidth.setText("600");
+    wizard.sheetHeight.setText("400");
+    final MapProject made = wizard.making().call().project();
+    final MapPicture.LineStyle coast = new MapPicture.LineStyle(2, Color.BLACK);
+    for (final Point island : List.of(new Point(100, 100), new Point(500, 100), new Point(100, 300))) {
+      made.paintSurface(
+          List.of(new Point(island.x - 5, island.y), new Point(island.x + 5, island.y)),
+          60,
+          MapPicture.Surface.LAND,
+          coast);
+    }
+    made.editFiles(
+        f ->
+            f.withNameHints(
+                List.of(
+                    new MapFiles.NameHint(
+                        "Gondor", new Point(500, 100), MapPicture.Surface.LAND))));
+    for (final int top : List.of(20, 280)) {
+      made.drawBorder(
+          new MapProject.BorderLine(
+              List.of(
+                  new Point(250, top),
+                  new Point(350, top),
+                  new Point(350, top + 100),
+                  new Point(250, top + 100),
+                  new Point(250, top)),
+              3,
+              Color.BLACK));
+    }
+    return made;
+  }
+
+  /** Each name taken by the point it holds, of the points the test looks at. */
+  private static Map<Point, String> namesAt(final MapProject.RedrawChoices choices) {
+    final Map<Point, String> names = new HashMap<>();
+    for (final Point at :
+        List.of(
+            new Point(100, 100),
+            new Point(500, 100),
+            new Point(100, 300),
+            new Point(300, 70),
+            new Point(300, 330))) {
+      // the smallest outline around the point, as the sea around an island holds it too
+      choices.added().values().stream()
+          .flatMap(a -> a.outlines().stream().filter(o -> o.contains(at)).map(o -> Map.entry(a, o)))
+          .min(
+              Comparator.comparingDouble(
+                  e -> e.getValue().getBounds().getWidth() * e.getValue().getBounds().getHeight()))
+          .ifPresent(e -> names.put(at, e.getKey().name()));
+    }
+    return names;
+  }
+
+  private static List<JTextField> textFields(final Component in) {
+    final List<JTextField> found = new ArrayList<>();
+    if (in instanceof JTextField field) {
+      found.add(field);
+    }
+    if (in instanceof Container container) {
+      for (final Component child : container.getComponents()) {
+        found.addAll(textFields(child));
+      }
+    }
+    return found;
   }
 }

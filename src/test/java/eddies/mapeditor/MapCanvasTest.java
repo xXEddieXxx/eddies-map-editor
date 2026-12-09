@@ -14,6 +14,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -381,6 +382,35 @@ final class MapCanvasTest {
     assertThat(brightness.get(0)).as("another territory as it was").isZero();
   }
 
+  @DisplayName("Picking areas: a click gives its point, a drag a closed lasso")
+  @Test
+  void picksByClickAndLasso() throws Exception {
+    // given
+    final List<MapCanvas.Pick> picks = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.pickAreas(picks::add);
+          click(canvas, new Point(50, 50), 1);
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_PRESSED, new Point(10, 10)));
+          for (final Point at : List.of(new Point(60, 10), new Point(60, 60), new Point(10, 60))) {
+            canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_DRAGGED, at));
+          }
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_RELEASED, new Point(10, 60)));
+        });
+
+    // then
+    assertThat(picks).as("one pick each").hasSize(2);
+    assertThat(picks.get(0).isClick()).as("the click's point").isTrue();
+    assertThat(picks.get(0).adds()).as("without Shift it replaces").isFalse();
+    assertThat(picks.get(1).isClick()).as("the drag a lasso").isFalse();
+    assertThat(picks.get(1).points().getFirst())
+        .as("closed: its last point its first")
+        .isEqualTo(picks.get(1).points().getLast());
+  }
+
   /** A click whose hand shakes a pixel or two, so AWT would send no MOUSE_CLICKED. */
   private static void click(final MapCanvas canvas, final Point at, final int count) {
     for (final int id : new int[] {MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED}) {
@@ -493,6 +523,41 @@ final class MapCanvasTest {
     assertThat(lines)
         .as("one line, a drag and a shaky second click adding nothing, at zoom 0.5 in map px")
         .containsExactly(List.of(new Point(20, 20), new Point(200, 20), new Point(200, 160)));
+  }
+
+  @DisplayName("A click on a point set before ends the line there; a polygon's first corner closes"
+      + " it")
+  @Test
+  void clickOnEarlierPointEndsLine() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.drawLineByPoints(lines::add);
+          click(canvas, new Point(10, 10), 1);
+          click(canvas, new Point(100, 10), 1);
+          click(canvas, new Point(100, 80), 1);
+          click(canvas, new Point(14, 13), 1);
+          canvas.drawPolygon(lines::add);
+          click(canvas, new Point(10, 10), 1);
+          click(canvas, new Point(100, 10), 1);
+          click(canvas, new Point(100, 80), 1);
+          click(canvas, new Point(12, 9), 1);
+        });
+
+    // then
+    assertThat(lines)
+        .as("the line back at its first point; the polygon closed, in map px at zoom 0.5")
+        .containsExactly(
+            List.of(
+                new Point(20, 20),
+                new Point(200, 20),
+                new Point(200, 160),
+                new Point(20, 20)),
+            List.of(new Point(20, 20), new Point(200, 20), new Point(200, 160), new Point(20, 20)));
   }
 
   @DisplayName("Backspace takes back a point, Esc the unfinished line, Enter ends the line")
@@ -735,6 +800,43 @@ final class MapCanvasTest {
     assertThat(pixels)
         .as("a map without picture shows the fixed map background, not the theme's")
         .containsExactly(MapCanvas.MAP_BACKGROUND.getRGB() & 0xFFFFFF);
+  }
+
+  @DisplayName("Draw's reference picture shows over the map while set, and goes when hidden")
+  @Test
+  void drawsReferenceOnlyWhileSet() throws Exception {
+    // given
+    final BufferedImage blue = new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = blue.createGraphics();
+    g.setColor(Color.BLUE);
+    g.fillRect(0, 0, 10, 10);
+    g.dispose();
+    final List<Integer> pixels = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = new MapCanvas(MapProject.newEmpty());
+          canvas.setSize(100, 100);
+          pixels.add(shown(canvas).getRGB(25, 25) & 0xFFFFFF);
+          // a small picture scaled up to 80 x 80 at (10, 10), half see-through; at zoom 0.5
+          canvas.showReference(
+              new MapCanvas.Reference(blue, new Rectangle2D.Double(10, 10, 80, 80), 0.5f));
+          pixels.add(shown(canvas).getRGB(25, 25) & 0xFFFFFF);
+          pixels.add(shown(canvas).getRGB(2, 2) & 0xFFFFFF);
+          canvas.hideReference();
+          pixels.add(shown(canvas).getRGB(25, 25) & 0xFFFFFF);
+        });
+
+    // then
+    final Color under = new Color(pixels.get(0));
+    final Color over = new Color(pixels.get(1));
+    assertThat(over.getBlue())
+        .as("half blue over the map where it lies")
+        .isGreaterThan(under.getBlue())
+        .isLessThan(255);
+    assertThat(pixels.get(2)).as("nothing beyond its edge").isEqualTo(pixels.get(0));
+    assertThat(pixels.get(3)).as("gone once hidden").isEqualTo(pixels.get(0));
   }
 
   /** The picture map saved and opened again, Territory 1 a Forest, so it has a folder. */
@@ -1809,5 +1911,36 @@ final class MapCanvasTest {
                 new Point(160, 120),
                 new Point(44, 40),
                 new Point(40, 40)));
+  }
+
+  @DisplayName("A river's line is a drag drawn freehand, open, or points clicked to a double-click")
+  @Test
+  void lineFreehandOrByPoints() throws Exception {
+    // given
+    final List<List<Point>> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.drawLineFreehandOrByPoints(lines::add);
+          stroke(
+              canvas,
+              MouseEvent.BUTTON1,
+              new Point(20, 20),
+              new Point(80, 20),
+              new Point(80, 60),
+              new Point(80, 60));
+          click(canvas, new Point(10, 10), 1);
+          click(canvas, new Point(100, 10), 1);
+          click(canvas, new Point(102, 11), 2);
+        });
+
+    // then
+    assertThat(lines)
+        .as("the drag's points, not closed, then the clicked ones, in map px at zoom 0.5")
+        .containsExactly(
+            List.of(new Point(40, 40), new Point(160, 40), new Point(160, 120)),
+            List.of(new Point(20, 20), new Point(200, 20)));
   }
 }

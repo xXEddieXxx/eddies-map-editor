@@ -8,7 +8,9 @@ import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.Shape;
+import java.awt.geom.Area;
 import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.WritableRaster;
@@ -17,10 +19,12 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +34,8 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 
 /**
  * Finds the territories in a picture of a map: areas separated by dark or thin grey border lines,
@@ -67,6 +73,8 @@ final class MapPicture {
   // the widest gap in a line closed where it joins areas the map knows apart; an eraser's band is
   // wider, so a border erased on purpose stays open
   private static final int GAP = 1;
+  // how far Take from reference looks for a line's other side, at first: gaps of up to 2 px
+  static final int PICK_GAP = GAP + 1;
   // how far around a pixel is looked to tell whether it is on the land or the sea side of a coast
   private static final int COAST_RADIUS = 2;
   // the 8 neighbours of a pixel, clockwise on the screen, starting west
@@ -118,6 +126,31 @@ final class MapPicture {
       throw new IOException(file.getFileName() + " is no picture the map maker can read");
     }
     return image;
+  }
+
+  /**
+   * The picture's size as a picture reader gives it, without decoding its pixels; empty when none
+   * takes the file.
+   */
+  static Optional<Dimension> sizeOf(final Path file) {
+    try (ImageInputStream in = ImageIO.createImageInputStream(file.toFile())) {
+      if (in == null) {
+        return Optional.empty();
+      }
+      final Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
+      if (!readers.hasNext()) {
+        return Optional.empty();
+      }
+      final ImageReader reader = readers.next();
+      try {
+        reader.setInput(in);
+        return Optional.of(new Dimension(reader.getWidth(0), reader.getHeight(0)));
+      } finally {
+        reader.dispose();
+      }
+    } catch (final IOException e) {
+      return Optional.empty();
+    }
   }
 
   /** How the picture's border lines are drawn: their width in pixels and their color. */
@@ -1040,7 +1073,7 @@ final class MapPicture {
         ring.add(new Point(x, y));
       }
     }
-    final List<Point> simplified = simplify(ring);
+    final List<Point> simplified = simplify(ring, EPSILON);
     return new Polygon(
         simplified.stream().mapToInt(p -> p.x).toArray(),
         simplified.stream().mapToInt(p -> p.y).toArray(),
@@ -1068,7 +1101,7 @@ final class MapPicture {
   }
 
   /** Douglas–Peucker on the closed ring, with a stack of index pairs instead of recursion. */
-  private static List<Point> simplify(final List<Point> ring) {
+  private static List<Point> simplify(final List<Point> ring, final double epsilon) {
     if (ring.size() < 4) {
       return ring;
     }
@@ -1089,7 +1122,7 @@ final class MapPicture {
           index = i;
         }
       }
-      if (index >= 0 && farthest > EPSILON) {
+      if (index >= 0 && farthest > epsilon) {
         keep[index] = true;
         stack.add(new int[] {span[0], index});
         stack.add(new int[] {index, span[1]});
@@ -1682,5 +1715,513 @@ final class MapPicture {
         && x < land.getWidth()
         && y < land.getHeight()
         && !isLand(land, x, y);
+  }
+
+  // how far, in pixels, a picked area grows into the line around it, up to the line's middle
+  private static final int PICK_REACH = 3;
+
+  /**
+   * A picked area in the picture's pixels, along their edges ({@link #pickedArea}), and how many
+   * pixels of the clicked color it has.
+   */
+  record Picked(Area area, long pixels) {}
+
+  /**
+   * The area at the seed in the color of the seed's pixel, as a political map colors each country:
+   * the pixels reached from it whose channels are each at most tolerance off that color, not
+   * through a gap of up to 2 px across or down between other pixels (as {@link #inGapOf} for the
+   * bucket), so an anti-aliased border or a name's letters do not let it leak. Then grown into the
+   * lines around it (dark pixels, or pixels clearly darker or lighter than both sides, as a thin
+   * line is) up to their middle, a middle pixel taken when the area lies left of it and the other
+   * right, or above and below, so two areas picked one after the other meet on the line between
+   * them; its holes, eg a name or a lake, filled. A scanline flood over the color's pixels, a bit
+   * each, read row by row, as the picture may be big.
+   *
+   * @param most past so many pixels of the color it stops and gives an empty area, eg the sea
+   * @return empty for a seed off the picture or in such a gap
+   */
+  static Optional<Picked> pickedArea(
+      final BufferedImage picture, final Point seed, final int tolerance, final long most) {
+    return pickedArea(picture, seed, tolerance, PICK_GAP, most);
+  }
+
+  /**
+   * As {@link #pickedArea(BufferedImage, Point, int, long)}, a line left open by a gap of up to
+   * about gap px across or down counting as closed, eg a scanned drawing's.
+   */
+  static Optional<Picked> pickedArea(
+      final BufferedImage picture,
+      final Point seed,
+      final int tolerance,
+      final int gap,
+      final long most) {
+    final int w = picture.getWidth();
+    final int h = picture.getHeight();
+    if (seed.x < 0 || seed.y < 0 || seed.x >= w || seed.y >= h) {
+      return Optional.empty();
+    }
+    // a bit a pixel per row read, and a bit a pixel for the visited ones: the sea of a big
+    // reference floods without a copy of its colors
+    final Likeness like = new Likeness(picture, picture.getRGB(seed.x, seed.y), tolerance);
+    final IntPredicate open = p -> like.test(p) && !inColorGap(like, w, h, p, gap);
+    if (!open.test(seed.y * w + seed.x)) {
+      return Optional.empty();
+    }
+    final BitSet in = new BitSet();
+    int[] stack = new int[64];
+    int top = 0;
+    stack[top++] = seed.y * w + seed.x;
+    long pixels = 0;
+    final Rectangle bounds = new Rectangle(seed.x, seed.y, 1, 1);
+    while (top > 0) {
+      final int p = stack[--top];
+      if (in.get(p) || !open.test(p)) {
+        continue;
+      }
+      final int y = p / w;
+      int left = p % w;
+      int right = left;
+      while (left > 0 && !in.get(y * w + left - 1) && open.test(y * w + left - 1)) {
+        left--;
+      }
+      while (right < w - 1 && !in.get(y * w + right + 1) && open.test(y * w + right + 1)) {
+        right++;
+      }
+      in.set(y * w + left, y * w + right + 1);
+      pixels += right - left + 1;
+      if (pixels > most) {
+        return Optional.of(new Picked(new Area(), pixels));
+      }
+      bounds.add(new Rectangle(left, y, right - left + 1, 1));
+      // a seed per run of open pixels in the rows above and below
+      for (final int row : new int[] {y - 1, y + 1}) {
+        if (row < 0 || row >= h) {
+          continue;
+        }
+        boolean inRun = false;
+        for (int x = left; x <= right; x++) {
+          final int n = row * w + x;
+          final boolean isOpen = !in.get(n) && open.test(n);
+          if (isOpen && !inRun) {
+            if (top == stack.length) {
+              stack = Arrays.copyOf(stack, 2 * top);
+            }
+            stack[top++] = n;
+          }
+          inRun = isOpen;
+        }
+      }
+    }
+    final Rectangle box = new Rectangle(bounds);
+    box.grow(2 * PICK_REACH + 1, 2 * PICK_REACH + 1);
+    box.setBounds(box.intersection(new Rectangle(w, h)));
+    final boolean[] taken = grownIntoLines(picture, in, like, box, gap);
+    filledHoles(taken, box.width, box.height);
+    final Path2D runs = new Path2D.Float();
+    final List<Rectangle> rowRuns = new ArrayList<>();
+    for (int y = 0; y < box.height; y++) {
+      int from = -1;
+      for (int x = 0; x <= box.width; x++) {
+        final boolean set = x < box.width && taken[y * box.width + x];
+        if (set && from < 0) {
+          from = x;
+        } else if (!set && from >= 0) {
+          rowRuns.add(new Rectangle(box.x + from, box.y + y, x - from, 1));
+          from = -1;
+        }
+      }
+    }
+    joined(rowRuns).forEach(run -> runs.append(run, false));
+    return Optional.of(new Picked(new Area(runs), pixels));
+  }
+
+  /**
+   * Whether a pixel, by its index, is of the color within the tolerance ({@link #isLike}); each
+   * row read once and kept as bits.
+   */
+  private static final class Likeness implements IntPredicate {
+    private final BufferedImage picture;
+    private final int color;
+    private final int tolerance;
+    private final long[][] rows;
+
+    Likeness(final BufferedImage picture, final int color, final int tolerance) {
+      this.picture = picture;
+      this.color = color;
+      this.tolerance = tolerance;
+      rows = new long[picture.getHeight()][];
+    }
+
+    @Override
+    public boolean test(final int p) {
+      final int w = picture.getWidth();
+      final int y = p / w;
+      final int x = p % w;
+      if (rows[y] == null) {
+        final int[] rgb = picture.getRGB(0, y, w, 1, null, 0, w);
+        final long[] row = new long[(w + 63) / 64];
+        for (int i = 0; i < w; i++) {
+          if (isLike(rgb[i], color, tolerance)) {
+            row[i >> 6] |= 1L << i;
+          }
+        }
+        rows[y] = row;
+      }
+      return (rows[y][x >> 6] & 1L << x) != 0;
+    }
+  }
+
+  /** Whether each channel, alpha too, is at most tolerance off. */
+  private static boolean isLike(final int argb, final int other, final int tolerance) {
+    for (int shift = 0; shift < 32; shift += 8) {
+      if (Math.abs((argb >>> shift & 0xFF) - (other >>> shift & 0xFF)) > tolerance) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Whether the pixel lies in a gap between pixels not of the color, left and right of it or
+   * above and below, at most gap px off; the picture's edge is no such pixel.
+   */
+  private static boolean inColorGap(
+      final IntPredicate like, final int w, final int h, final int p, final int gap) {
+    final int x = p % w;
+    final int y = p / w;
+    return unlikeNear(like, w, h, x, y, 1, 0, gap) && unlikeNear(like, w, h, x, y, -1, 0, gap)
+        || unlikeNear(like, w, h, x, y, 0, 1, gap) && unlikeNear(like, w, h, x, y, 0, -1, gap);
+  }
+
+  private static boolean unlikeNear(
+      final IntPredicate like,
+      final int w,
+      final int h,
+      final int x,
+      final int y,
+      final int dx,
+      final int dy,
+      final int gap) {
+    for (int step = 1; step <= gap; step++) {
+      final int nx = x + dx * step;
+      final int ny = y + dy * step;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
+        return false;
+      }
+      if (!like.test(ny * w + nx)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The flooded pixels in the box, with the line pixels and the gaps beside them that lie nearer
+   * to them than to any other area, at most {@link #PICK_REACH} px; a middle pixel as near to both
+   * taken when they lie left of it and the other right, or above and below, so the area beyond
+   * does not take it too.
+   */
+  private static boolean[] grownIntoLines(
+      final BufferedImage picture,
+      final BitSet in,
+      final IntPredicate like,
+      final Rectangle box,
+      final int gap) {
+    final int w = picture.getWidth();
+    final int bw = box.width;
+    final int size = bw * box.height;
+    // 2 flooded, 1 line or a gap of the color, 0 another area, also one of the same color
+    final byte[] kind = new byte[size];
+    for (int y = 0; y < box.height; y++) {
+      for (int x = 0; x < bw; x++) {
+        final int p = (box.y + y) * w + box.x + x;
+        kind[y * bw + x] =
+            in.get(p)
+                ? (byte) 2
+                : like.test(p) && inColorGap(like, w, picture.getHeight(), p, gap)
+                        || !like.test(p) && isPickLine(picture, box.x + x, box.y + y)
+                    ? (byte) 1
+                    : (byte) 0;
+      }
+    }
+    final int[] fromArea = distancesOverLines(kind, bw, box.height, 2);
+    final int[] fromOthers = distancesOverLines(kind, bw, box.height, 0);
+    final boolean[] taken = new boolean[size];
+    for (int i = 0; i < size; i++) {
+      final int own = fromArea[i];
+      final int x = i % bw;
+      final int y = i / bw;
+      // the line's middle pixel: the area's when it lies left and the other right, or above and
+      // below, so the other area, picked too, does not take it
+      final boolean middle =
+          own == fromOthers[i]
+              && (x > 0 && x < bw - 1 && fromArea[i - 1] < own && fromOthers[i + 1] < own
+                  || y > 0
+                      && y < box.height - 1
+                      && fromArea[i - bw] < own
+                      && fromOthers[i + bw] < own);
+      taken[i] =
+          kind[i] == 2
+              || kind[i] == 1 && own <= PICK_REACH && (own < fromOthers[i] || middle);
+    }
+    return taken;
+  }
+
+  /**
+   * Each pixel's distance in steps across or down from the pixels of the kind, over line pixels
+   * (kind 1) only, up to {@link #PICK_REACH}; farther ones get one more.
+   */
+  private static int[] distancesOverLines(
+      final byte[] kind, final int bw, final int bh, final int from) {
+    final int[] distance = new int[kind.length];
+    Arrays.fill(distance, PICK_REACH + 1);
+    // breadth first, so each pixel is queued once, at its least distance
+    final int[] next = new int[kind.length];
+    int head = 0;
+    int tail = 0;
+    for (int i = 0; i < kind.length; i++) {
+      if (kind[i] == from) {
+        distance[i] = 0;
+        next[tail++] = i;
+      }
+    }
+    while (head < tail) {
+      final int i = next[head++];
+      if (distance[i] >= PICK_REACH) {
+        continue;
+      }
+      final int x = i % bw;
+      final int y = i / bw;
+      for (int d = 0; d < 4; d++) {
+        final int nx = x + SIDE_DX[d];
+        final int ny = y + SIDE_DY[d];
+        final int n = ny * bw + nx;
+        if (nx >= 0
+            && ny >= 0
+            && nx < bw
+            && ny < bh
+            && kind[n] == 1
+            && distance[n] > distance[i] + 1) {
+          distance[n] = distance[i] + 1;
+          next[tail++] = n;
+        }
+      }
+    }
+    return distance;
+  }
+
+  /**
+   * Whether the pixel is part of a line: dark or see-through ({@link #isBorder}), or, across, down
+   * or on a diagonal, at least {@link #LINE_CONTRAST} darker or lighter than a pixel within
+   * {@link #LINE_REACH} on each side, eg a thin grey, white or anti-aliased border.
+   */
+  private static boolean isPickLine(final BufferedImage picture, final int x, final int y) {
+    final int own = picture.getRGB(x, y);
+    if (isBorder(own)) {
+      return true;
+    }
+    final int lum = luminance(own);
+    for (int d = 0; d < LINE_DX.length; d++) {
+      // per side the lightest and the darkest pixel within reach
+      final int[] lightest = new int[2];
+      final int[] darkest = new int[2];
+      boolean seen = true;
+      for (int side = 0; side < 2; side++) {
+        final int sign = side == 0 ? -1 : 1;
+        lightest[side] = Integer.MIN_VALUE;
+        darkest[side] = Integer.MAX_VALUE;
+        for (int k = 1; k <= LINE_REACH; k++) {
+          final int px = x + sign * LINE_DX[d] * k;
+          final int py = y + sign * LINE_DY[d] * k;
+          if (px >= 0 && py >= 0 && px < picture.getWidth() && py < picture.getHeight()) {
+            final int other = luminance(picture.getRGB(px, py));
+            lightest[side] = Math.max(lightest[side], other);
+            darkest[side] = Math.min(darkest[side], other);
+          }
+        }
+        seen &= lightest[side] != Integer.MIN_VALUE;
+      }
+      if (seen
+          && (Math.min(lightest[0], lightest[1]) >= lum + LINE_CONTRAST
+              || Math.max(darkest[0], darkest[1]) <= lum - LINE_CONTRAST)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The pixels not taken that the box's edge does not reach without crossing taken ones. */
+  private static void filledHoles(final boolean[] taken, final int bw, final int bh) {
+    final boolean[] outside = new boolean[taken.length];
+    final int[] next = new int[taken.length];
+    int head = 0;
+    int tail = 0;
+    for (int i = 0; i < taken.length; i++) {
+      final int x = i % bw;
+      final int y = i / bw;
+      if ((x == 0 || y == 0 || x == bw - 1 || y == bh - 1) && !taken[i]) {
+        outside[i] = true;
+        next[tail++] = i;
+      }
+    }
+    while (head < tail) {
+      final int i = next[head++];
+      final int x = i % bw;
+      final int y = i / bw;
+      for (int d = 0; d < 4; d++) {
+        final int nx = x + SIDE_DX[d];
+        final int ny = y + SIDE_DY[d];
+        final int n = ny * bw + nx;
+        if (nx >= 0 && ny >= 0 && nx < bw && ny < bh && !taken[n] && !outside[n]) {
+          outside[n] = true;
+          next[tail++] = n;
+        }
+      }
+    }
+    for (int i = 0; i < taken.length; i++) {
+      taken[i] |= !outside[i];
+    }
+  }
+
+  /**
+   * The closed rings, each without its last point, with each pixel along them moved onto the
+   * nearest line pixel within reach, of the picture ({@link #isBorderAt}, beyond its edge too) or
+   * of a ring before it, so an outline beside a line drawn before lies on it instead of leaving a
+   * sliver between; then simplified to within a pixel. The lines are found once, in the rings'
+   * bounds, a bit a pixel, read in bands of rows.
+   */
+  static List<List<Point>> snappedToLines(
+      final BufferedImage image, final List<List<Point>> rings, final int reach) {
+    return snappedEach(image, rings, reach).stream().filter(ring -> !ring.isEmpty()).toList();
+  }
+
+  /**
+   * As {@link #snappedToLines}, a ring left with fewer than 3 points empty, so each stays at its
+   * index.
+   */
+  static List<List<Point>> snappedEach(
+      final BufferedImage image, final List<List<Point>> rings, final int reach) {
+    if (rings.isEmpty()) {
+      return List.of();
+    }
+    final Rectangle box = new Rectangle(-1, -1);
+    rings.forEach(ring -> ring.forEach(p -> box.add(new Rectangle(p.x, p.y, 1, 1))));
+    box.grow(reach + 1, reach + 1);
+    final BitSet line = linesIn(image, box);
+    final List<List<Point>> snapped = new ArrayList<>();
+    for (final List<Point> ring : rings) {
+      final List<Point> closedRing = new ArrayList<>(ring);
+      closedRing.add(ring.getFirst());
+      final List<Point> moved = new ArrayList<>();
+      for (final Point at : everyPixel(closedRing)) {
+        final Point to = nearestLine(line, box, at, reach).orElse(at);
+        if (moved.isEmpty() || !moved.getLast().equals(to)) {
+          moved.add(to);
+        }
+      }
+      // the ring as drawn is a line for the rings after it
+      for (final Point p : everyPixel(moved)) {
+        if (box.contains(p)) {
+          line.set((p.y - box.y) * box.width + p.x - box.x);
+        }
+      }
+      if (moved.size() > 1 && moved.getFirst().equals(moved.getLast())) {
+        moved.removeLast();
+      }
+      final List<Point> simplified = simplify(moved, EPSILON);
+      snapped.add(simplified.size() >= 3 ? List.copyOf(simplified) : List.of());
+    }
+    return snapped;
+  }
+
+  /** The picture's line pixels ({@link #lines}) in the box, those beyond its edge too. */
+  private static BitSet linesIn(final BufferedImage image, final Rectangle box) {
+    // a bit a pixel, as the bounds of many countries may be most of a big map
+    final BitSet line = new BitSet(box.width * box.height);
+    line.set(0, box.width * box.height);
+    final Rectangle sheet = new Rectangle(image.getWidth(), image.getHeight());
+    final Rectangle inside = box.intersection(sheet);
+    if (inside.isEmpty()) {
+      return line;
+    }
+    for (int top = inside.y; top < inside.y + inside.height; top += LAND_BAND) {
+      final int end = Math.min(inside.y + inside.height, top + LAND_BAND);
+      // the band with the pixels around it a thin line is told by
+      final Rectangle read = new Rectangle(inside.x, top, inside.width, end - top);
+      read.grow(LINE_REACH, LINE_REACH);
+      read.setBounds(read.intersection(sheet));
+      final int[] rgb = image.getRGB(read.x, read.y, read.width, read.height, null, 0, read.width);
+      final boolean[] found = lines(rgb, read.width, read.height);
+      for (int y = top; y < end; y++) {
+        for (int x = inside.x; x < inside.x + inside.width; x++) {
+          line.set(
+              (y - box.y) * box.width + x - box.x, found[(y - read.y) * read.width + x - read.x]);
+        }
+      }
+    }
+    return line;
+  }
+
+  /**
+   * The line pixel nearest the point within reach, looked for square by square outwards, ending
+   * once no nearer one can come.
+   */
+  private static Optional<Point> nearestLine(
+      final BitSet line, final Rectangle box, final Point at, final int reach) {
+    Optional<Point> nearest = Optional.empty();
+    double best = reach + 0.5;
+    for (int r = 0; r <= reach && r < best; r++) {
+      for (int y = at.y - r; y <= at.y + r; y++) {
+        // the square's edge only: its top and bottom rows whole, else its two sides
+        final int step = y == at.y - r || y == at.y + r ? 1 : Math.max(1, 2 * r);
+        for (int x = at.x - r; x <= at.x + r; x += step) {
+          final double distance = at.distance(x, y);
+          if (distance < best
+              && box.contains(x, y)
+              && line.get((y - box.y) * box.width + x - box.x)) {
+            best = distance;
+            nearest = Optional.of(new Point(x, y));
+          }
+        }
+      }
+    }
+    return nearest;
+  }
+
+  /**
+   * The area's outlines, each a closed ring of whole pixels without its last point, simplified
+   * (Douglas-Peucker) so no point is more than epsilon off, eg the stairs of pixel edges.
+   */
+  static List<List<Point>> outlinesOf(final Shape area, final double epsilon) {
+    final List<List<Point>> rings = new ArrayList<>();
+    List<Point> ring = new ArrayList<>();
+    final double[] at = new double[6];
+    for (final PathIterator path = area.getPathIterator(null); !path.isDone(); path.next()) {
+      switch (path.currentSegment(at)) {
+        case PathIterator.SEG_MOVETO -> {
+          ring = new ArrayList<>();
+          ring.add(new Point((int) Math.round(at[0]), (int) Math.round(at[1])));
+        }
+        case PathIterator.SEG_LINETO -> {
+          final Point p = new Point((int) Math.round(at[0]), (int) Math.round(at[1]));
+          if (!p.equals(ring.getLast())) {
+            ring.add(p);
+          }
+        }
+        case PathIterator.SEG_CLOSE -> {
+          if (ring.size() > 1 && ring.getFirst().equals(ring.getLast())) {
+            ring.removeLast();
+          }
+          final List<Point> simplified = simplify(ring, epsilon);
+          if (simplified.size() >= 3) {
+            rings.add(List.copyOf(simplified));
+          }
+        }
+        default -> {
+          // an Area of straight lines has no curves
+        }
+      }
+    }
+    return rings;
   }
 }
