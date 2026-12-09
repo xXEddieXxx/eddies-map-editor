@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.IntStream;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,6 +46,22 @@ final class LabelsTest {
 
     // then
     assertThat(read).as("the same items").contains(items);
+  }
+
+  @DisplayName("A freehand river keeps its ends and a point every few px, not every mouse move")
+  @Test
+  void thinsFreehandRivers() {
+    // given a line with a point per pixel
+    final List<Point> moves =
+        IntStream.rangeClosed(0, 60).mapToObj(x -> new Point(x, 10)).toList();
+
+    // when
+    final Labels.River river = Labels.River.of(moves);
+
+    // then
+    assertThat(river.points().getFirst()).as("its start").isEqualTo(new Point(0, 10));
+    assertThat(river.points().getLast()).as("its end").isEqualTo(new Point(60, 10));
+    assertThat(river.points()).as("about one point in 6").hasSizeBetween(10, 12);
   }
 
   @DisplayName("Stamps read back from the labels file with kind, size and color")
@@ -271,5 +288,77 @@ final class LabelsTest {
         Map.of(),
         Optional.empty(),
         layer);
+  }
+
+  @DisplayName("A river reads back from its line in the labels file; one of a single point does not")
+  @Test
+  void riverRoundTrips() {
+    // given
+    final List<Labels.Item> items =
+        List.of(
+            new Labels.River(
+                List.of(new Point(10, 20), new Point(-5, 40), new Point(90, 41)),
+                6,
+                new Color(0x3366AA)));
+
+    // when
+    final String text = Labels.text(items);
+    final Optional<List<Labels.Item>> read = Labels.parse(text);
+    final Optional<List<Labels.Item>> single = Labels.parse("river;4;3366aa;10,20\n");
+
+    // then
+    assertThat(text).as("its line").contains("river;6;3366aa;10,20 -5,40 90,41\n");
+    assertThat(read).as("the same river").contains(items);
+    assertThat(single).as("a river of one point is no river").isEmpty();
+  }
+
+  @DisplayName("A resize scales a river's points and its width")
+  @Test
+  void scalesRiver() {
+    // given
+    final Labels.River river =
+        new Labels.River(List.of(new Point(10, 20), new Point(30, 5)), 4, Color.BLUE);
+
+    // when
+    final List<Labels.Item> scaled = Labels.scaled(List.of(river), 2, 3);
+
+    // then
+    assertThat(scaled)
+        .as("each point scaled, the width by the mean factor")
+        .containsExactly(
+            new Labels.River(List.of(new Point(20, 60), new Point(60, 15)), 10, Color.BLUE));
+  }
+
+  @DisplayName("A river is drawn into the relief inside its bounds, and chosen only near its line")
+  @Test
+  void riverDrawnAndChosen() {
+    // given a river from the top left to the bottom right
+    final Labels.River river =
+        new Labels.River(
+            List.of(new Point(20, 20), new Point(100, 30), new Point(180, 130)), 6, Color.BLUE);
+    final Labels.Layer layer = Labels.Layer.of(List.of(river), Optional.empty());
+
+    // when
+    final BufferedImage with = givenRelief(layer);
+    final BufferedImage without = givenRelief(Labels.Layer.NONE);
+
+    // then
+    final Rectangle bounds = layer.bounds(river);
+    int drawn = 0;
+    for (int y = 0; y < MAP.height; y++) {
+      for (int x = 0; x < MAP.width; x++) {
+        final boolean differs = with.getRGB(x, y) != without.getRGB(x, y);
+        assertThat(differs && !bounds.contains(x, y))
+            .as("nothing drawn outside, at %d, %d", x, y)
+            .isFalse();
+        drawn += differs ? 1 : 0;
+      }
+    }
+    assertThat(drawn).as("the river drawn").isGreaterThan(200);
+    assertThat(with.getRGB(20, 20)).as("its color at its start").isEqualTo(Color.BLUE.getRGB());
+    assertThat(layer.itemAt(new Point(22, 23))).as("chosen beside its line").contains(0);
+    assertThat(layer.itemAt(new Point(40, 120)))
+        .as("not chosen far from it, though inside its bounds")
+        .isEmpty();
   }
 }

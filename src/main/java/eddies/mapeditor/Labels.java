@@ -36,9 +36,10 @@ import lombok.With;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * The Draw tool's layer Labels & pictures: texts and pictures over the map, which the relief made
- * here draws last; kept in {@value #FILE}, which the game does not read, the pictures in {@value
- * #PICTURES}. Each item is placed by its middle, in the map's pixels.
+ * The Draw tool's layer Labels & pictures: texts, stamps, pictures and rivers over the map, which
+ * the relief made here draws last; kept in {@value #FILE}, which the game does not read, the
+ * pictures in {@value #PICTURES}. Each item is placed by its middle (a river by its points), in the
+ * map's pixels.
  */
 @Slf4j
 final class Labels {
@@ -49,7 +50,7 @@ final class Labels {
   private static final String HEADER =
       "# Labels and pictures of Eddie's Map Editor's Draw tool; the game does not read this file."
           + "\n# text;x;y;preset;size;color;text   picture;x;y;scale;file in draw/pictures"
-          + "   stamp;x;y;kind;size;color\n";
+          + "   stamp;x;y;kind;size;color   river;width;color;x,y x,y ...\n";
   private static final FontRenderContext MEASURED = new FontRenderContext(null, true, true);
   // the halo around a text keeps it readable on any ground
   private static final Color HALO = new Color(255, 255, 255, 200);
@@ -68,12 +69,14 @@ final class Labels {
   // a stamp in the Add stamp menu
   static final int ICON = 20;
   static final double SMALLEST_SCALE = 0.01;
+  // how far beside a river's line, in the map's pixels, a click still chooses it
+  private static final int RIVER_HIT = 6;
 
   private Labels() {}
 
   /** A label or picture of the layer. */
-  sealed interface Item permits Text, Picture, Stamp {
-    /** Its middle, in the map's pixels. */
+  sealed interface Item permits Text, Picture, Stamp, River {
+    /** Its middle, in the map's pixels; a river's first point. */
     Point at();
 
     Item movedTo(Point to);
@@ -121,6 +124,71 @@ final class Labels {
     @Override
     public Picture movedTo(final Point to) {
       return new Picture(to, file, scale);
+    }
+  }
+
+  /**
+   * A river: a line through its points, drawn smooth with round ends at its width. Look only, as
+   * Done never sees it: a river that is a border is painted as sea.
+   */
+  @With
+  record River(List<Point> points, int width, Color color) implements Item {
+    static final int WIDTH = 4;
+    // a freehand river's points at least this far apart, in map px
+    private static final int KEPT_APART = 6;
+    static final Color BLUE = new Color(0x4A7FB5);
+
+    River {
+      points = points.stream().map(Point::new).toList();
+      color = new Color(color.getRGB() & 0xFFFFFF);
+    }
+
+    @Override
+    public List<Point> points() {
+      return points.stream().map(Point::new).toList();
+    }
+
+    /** Its first point. */
+    @Override
+    public Point at() {
+      return new Point(points.getFirst());
+    }
+
+    @Override
+    public River movedTo(final Point to) {
+      final int dx = to.x - points.getFirst().x;
+      final int dy = to.y - points.getFirst().y;
+      return withPoints(points.stream().map(p -> new Point(p.x + dx, p.y + dy)).toList());
+    }
+
+    /** A new river along the points at the first width and color. */
+    static River of(final List<Point> points) {
+      // a freehand line sends a point per mouse move: those near the one kept before go
+      final List<Point> kept = new ArrayList<>(List.of(points.getFirst()));
+      for (final Point p : points.subList(1, points.size() - 1)) {
+        if (p.distance(kept.getLast()) >= KEPT_APART) {
+          kept.add(p);
+        }
+      }
+      kept.add(points.getLast());
+      return new River(List.copyOf(kept), WIDTH, BLUE);
+    }
+
+    /** Its line, smooth: curves through the middles of its segments, the points as controls. */
+    private Path2D path() {
+      final Path2D path = new Path2D.Double();
+      path.moveTo(points.getFirst().x, points.getFirst().y);
+      for (int i = 1; i < points.size() - 1; i++) {
+        final Point p = points.get(i);
+        final Point next = points.get(i + 1);
+        path.quadTo(p.x, p.y, (p.x + next.x) / 2.0, (p.y + next.y) / 2.0);
+      }
+      path.lineTo(points.getLast().x, points.getLast().y);
+      return path;
+    }
+
+    private BasicStroke stroke(final float width) {
+      return new BasicStroke(width, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
     }
   }
 
@@ -422,7 +490,13 @@ final class Labels {
     /** The item on top at the point of the map, by its place in the list. */
     Optional<Integer> itemAt(final Point at) {
       for (int i = items.size() - 1; i >= 0; i--) {
-        if (bounds(items.get(i)).contains(at)) {
+        final Item item = items.get(i);
+        // a river only near its line, as its bounds cover much of the map
+        final boolean hit =
+            item instanceof River r
+                ? r.stroke(r.width() + 2f * RIVER_HIT).createStrokedShape(r.path()).contains(at)
+                : bounds(item).contains(at);
+        if (hit) {
           return Optional.of(i);
         }
       }
@@ -448,6 +522,12 @@ final class Labels {
           final int w = picture.map(i -> scaled(i.getWidth(), p.scale())).orElse(MISSING);
           final int h = picture.map(i -> scaled(i.getHeight(), p.scale())).orElse(MISSING);
           yield new Rectangle(p.at().x - w / 2, p.at().y - h / 2, w, h);
+        }
+        case River r -> {
+          final Rectangle bounds = r.path().getBounds();
+          final int grow = r.width() / 2 + 2;
+          bounds.grow(grow, grow);
+          yield bounds;
         }
       };
     }
@@ -484,6 +564,11 @@ final class Labels {
                       i ->
                           drawn.drawImage(
                               i, bounds.x, bounds.y, bounds.width, bounds.height, null));
+          case River r -> {
+            drawn.setColor(r.color());
+            drawn.setStroke(r.stroke(r.width()));
+            drawn.draw(r.path());
+          }
         }
       }
       drawn.dispose();
@@ -594,6 +679,24 @@ final class Labels {
         }
         return Optional.of(new Picture(point(parts), unescaped(parts[4]), scale));
       }
+      if (line.startsWith("river;")) {
+        final String[] parts = line.split(";", 4);
+        final int width = Integer.parseInt(parts[1]);
+        if (parts.length < 4 || width <= 0 || !parts[2].matches("[0-9a-fA-F]{6}")) {
+          return Optional.empty();
+        }
+        final List<Point> points = new ArrayList<>();
+        for (final String xy : parts[3].trim().split("\\s+")) {
+          final String[] both = xy.split(",", -1);
+          if (both.length != 2) {
+            return Optional.empty();
+          }
+          points.add(new Point(Integer.parseInt(both[0]), Integer.parseInt(both[1])));
+        }
+        return points.size() < 2
+            ? Optional.empty()
+            : Optional.of(new River(points, width, new Color(Integer.parseInt(parts[2], 16))));
+      }
       return Optional.empty();
     } catch (final NumberFormatException | ArrayIndexOutOfBoundsException e) {
       return Optional.empty();
@@ -638,6 +741,14 @@ final class Labels {
                         String.valueOf(p.at().y),
                         String.valueOf(p.scale()),
                         escaped(p.file()));
+                case River r ->
+                    String.join(
+                        ";",
+                        "river",
+                        String.valueOf(r.width()),
+                        String.format("%06x", r.color().getRGB() & 0xFFFFFF),
+                        String.join(
+                            " ", r.points().stream().map(p -> p.x + "," + p.y).toList()));
               })
           .append('\n');
     }
@@ -663,7 +774,10 @@ final class Labels {
     return plain.toString();
   }
 
-  /** The items of a map resized by these factors: their places, and texts and pictures with it. */
+  /**
+   * The items of a map resized by these factors: their places, and texts, stamps, pictures and
+   * rivers' widths with it.
+   */
   static List<Item> scaled(final List<Item> items, final double fx, final double fy) {
     final double by = (fx + fy) / 2;
     return items.stream()
@@ -684,6 +798,16 @@ final class Labels {
                     new Stamp(
                         at, s.kind(), Math.max(1, (int) Math.round(s.size() * by)), s.color());
                 case Picture p -> new Picture(at, p.file(), p.scale() * by);
+                case River r ->
+                    r.withPoints(
+                            r.points().stream()
+                                .map(
+                                    p ->
+                                        new Point(
+                                            (int) Math.round(p.x * fx),
+                                            (int) Math.round(p.y * fy)))
+                                .toList())
+                        .withWidth(Math.max(1, (int) Math.round(r.width() * by)));
               };
             })
         .toList();
