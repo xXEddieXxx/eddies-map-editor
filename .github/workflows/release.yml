@@ -130,7 +130,7 @@ jobs:
           TAG: ${{ inputs.triplea_release }}
         run: |
           gh release download $TAG -R triplea-game/triplea -p game-headed.zip
-          unzip -q game-headed.zip -d triplea
+          7z x -y game-headed.zip -otriplea > /dev/null
           echo "release=$(ls triplea/bin | sed 's/^game-headed-//; s/\.jar$//')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
