@@ -38,7 +38,7 @@ final class CanalsEditor implements Editor {
   private final MapView map;
   private final JPanel page = new JPanel(new CardLayout());
   private final SearchList list;
-  private final Form inspector = new Form(250);
+  private final Form inspector = new Form(250).body();
   private @Nullable String selected;
   // a new canal before its first sea zone: the game has no place for it until then
   private Optional<Canal> draft = Optional.empty();
@@ -100,7 +100,7 @@ final class CanalsEditor implements Editor {
 
   @Override
   public void showing() {
-    map.useFor(MapMode.GAME, new JPanel(), this::click);
+    map.useFor(MapMode.GAME, this, "click a canal's territories", new JPanel(), this::click);
     map.select(null);
     showOnMap();
   }
@@ -168,7 +168,7 @@ final class CanalsEditor implements Editor {
             .collect(Collectors.toSet()));
     canal.ifPresentOrElse(
         c ->
-            map.showBanner(
+            map.showEditPill(
                 "Editing "
                     + c.name()
                     + ": click sea zones and land territories to add or take them out.",

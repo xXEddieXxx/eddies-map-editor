@@ -51,7 +51,8 @@ tasks.test {
     systemProperty("guide.map", System.getProperty("guide.map") ?: "")
     systemProperty("guide.only", System.getProperty("guide.only") ?: "")
     // it holds three maps with their pictures, for light and again for dark: 512 MB run out
-    if (System.getProperty("guide.screenshots") == "true") maxHeapSize = "2g"
+    // else 1 GB, as Done over a base map of 3000 × 1800 (DrawEditorTest) needs 0.5 GB free
+    maxHeapSize = if (System.getProperty("guide.screenshots") == "true") "2g" else "1g"
     // the editor's Backups folder for the tests, emptied first: the developer's own stays as it is
     val testBackups = layout.buildDirectory.dir("test-backups").get().asFile
     systemProperty("eddies.backups", testBackups.path)

@@ -43,6 +43,68 @@ final class ToastTest {
         .isEqualTo(layers.getHeight() - 16);
   }
 
+  @DisplayName("A long toast wraps onto more lines instead of being cut: every word shows")
+  @Test
+  void longToastWraps() {
+    // given
+    final JRootPane window = givenWindow();
+    final String news =
+        "! Not drawn: start and end a border line near another border, the map's edge, or back at"
+            + " its start, so that the areas beside it close.";
+
+    // when
+    Dialogs.toast(window.getContentPane(), "✓ Saved");
+    final int oneLine = Toast.shown(window.getLayeredPane()).orElseThrow().getHeight();
+    Dialogs.toast(window.getContentPane(), news);
+
+    // then
+    final Toast toast = Toast.shown(window.getLayeredPane()).orElseThrow();
+    final String shown =
+        List.of(toast.getComponents()).stream()
+            .filter(javax.swing.JLabel.class::isInstance)
+            .map(c -> ((javax.swing.JLabel) c).getText())
+            .findFirst()
+            .orElseThrow();
+    assertThat(shown)
+        .as("the whole text, none of it cut")
+        .startsWith("<html>")
+        .contains("so that the areas beside it close.")
+        .doesNotContain("…");
+    assertThat(toast.getHeight()).as("on more than one line").isGreaterThan(oneLine);
+    assertThat(toast.getWidth()).as("no wider than a toast may be").isLessThanOrEqualTo(480);
+  }
+
+  @DisplayName(
+      "A toast's action shows its word under the editor's look: in the toast's light text color,"
+          + " also after the look has styled the button")
+  @Test
+  void actionsWordShows() throws Exception {
+    // given the editor's look, which styles a button again when its style class is set
+    final javax.swing.LookAndFeel before = javax.swing.UIManager.getLookAndFeel();
+    Theme.install();
+    com.formdev.flatlaf.FlatLightLaf.setup();
+    final List<Double> contrasts = new java.util.ArrayList<>();
+
+    // when
+    try {
+      final JRootPane window = givenWindow();
+      Dialogs.toast(window.getContentPane(), "✓ Territories made: 185 added", "Undo", () -> {});
+      final Toast toast = Toast.shown(window.getLayeredPane()).orElseThrow();
+      List.of(toast.getComponents())
+          .forEach(
+              part -> contrasts.add(Theme.contrast(part.getForeground(), toast.getBackground())));
+    } finally {
+      Theme.uninstall();
+      javax.swing.UIManager.setLookAndFeel(before);
+    }
+
+    // then
+    assertThat(contrasts)
+        .as("the text, Undo and the × all read on the toast's dark ground")
+        .hasSize(3)
+        .allMatch(contrast -> contrast >= 4.5);
+  }
+
   @DisplayName("A new toast replaces the one showing")
   @Test
   void oneAtATime() {
@@ -79,7 +141,9 @@ final class ToastTest {
     assertThat(Toast.shown(window.getLayeredPane())).as("the toast is gone").isEmpty();
   }
 
-  @DisplayName("A long text is cut in its middle, so its action and × stay beside it")
+  @DisplayName(
+      "A word too long for a line is cut in its middle, so the toast's action and × stay beside"
+          + " the text")
   @Test
   void longTextKeepsButtonsInSight() {
     final JRootPane window = givenWindow();
@@ -92,14 +156,18 @@ final class ToastTest {
     toast.doLayout();
     final Rectangle inside = new Rectangle(toast.getSize());
     assertThat(List.of(toast.getComponents()))
-        .as("every part on the one row, inside the toast")
+        .as("every part inside the toast")
         .allMatch(part -> inside.contains(part.getBounds()));
     assertThat(List.of(toast.getComponents()))
-        .as("the text cut in its middle, the whole of it in the tool tip")
+        .as("the long word cut in its middle, the words before it whole, all of it in the tool tip")
         .filteredOn(JLabel.class::isInstance)
         .map(JLabel.class::cast)
         .singleElement()
-        .satisfies(label -> assertThat(label.getText()).contains("…").endsWith(".bak"))
+        .satisfies(
+            label ->
+                assertThat(label.getText())
+                    .contains("✓ Saved. The old file stays as very_long", "…")
+                    .endsWith(".bak</div></html>"))
         .satisfies(label -> assertThat(label.getToolTipText()).isEqualTo(text));
   }
 

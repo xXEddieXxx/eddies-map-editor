@@ -1,6 +1,7 @@
 package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import com.formdev.flatlaf.FlatDarculaLaf;
 import com.formdev.flatlaf.FlatDarkLaf;
@@ -18,6 +19,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JToggleButton;
 import javax.swing.LookAndFeel;
 import javax.swing.UIManager;
 import javax.swing.UnsupportedLookAndFeelException;
@@ -196,6 +198,73 @@ final class ThemeTest {
 
   static Stream<LookAndFeel> lightAndDark() {
     return Stream.of(new FlatLightLaf(), new FlatDarkLaf());
+  }
+
+  @DisplayName("Text on a colored ground is near black or white, whichever reads better")
+  @Test
+  void textOnAColorReads() {
+    // given: the map's land, its sea, and a middle grey
+    final Color sand = new Color(0xE9DDB5);
+    final Color sea = new Color(0x3E6A8A);
+
+    // then
+    assertThat(Theme.textOn(sand)).as("dark words on sand").isEqualTo(new Color(0x1F2328));
+    assertThat(Theme.textOn(sea)).as("white words on the sea").isEqualTo(Color.WHITE);
+    assertThat(List.of(sand, sea, Color.GRAY, Color.BLACK, Color.WHITE))
+        .as("at least 4.5:1 on any ground")
+        .allMatch(ground -> Theme.contrast(Theme.textOn(ground), ground) >= 4.5);
+    assertThat(Theme.contrast(Color.BLACK, Color.WHITE))
+        .as("the ratio as WCAG counts it")
+        .isCloseTo(21, within(0.01));
+    assertThat(Theme.mix(Color.BLACK, Color.WHITE, 0.2))
+        .as("a fifth of the other mixed in")
+        .isEqualTo(new Color(51, 51, 51));
+  }
+
+  @DisplayName(
+      "A section's heading shows in capitals and keeps its words as written, eg for the ? beside"
+          + " it and for screen readers")
+  @Test
+  void capsLabelKeepsItsWords() {
+    // given
+    final javax.swing.JLabel heading = Theme.newCapsLabel("Units at the start");
+    final javax.swing.JLabel shouted = new javax.swing.JLabel("UNITS AT THE START");
+    shouted.setFont(heading.getFont());
+
+    // then
+    assertThat(heading.getText()).as("as written").isEqualTo("Units at the start");
+    assertThat(heading.getPreferredSize().width)
+        .as("as wide as its capitals, which it paints")
+        .isEqualTo(shouted.getPreferredSize().width);
+  }
+
+  @DisplayName(
+      "A chosen tool of Draw's row has its name and glyph in its step's color and is higher than"
+          + " the other toolbars' tools")
+  @ParameterizedTest
+  @MethodSource("lightAndDark")
+  void stepToolTakesItsStepsColor(final LookAndFeel theme) throws UnsupportedLookAndFeelException {
+    // given
+    Theme.install();
+    UIManager.setLookAndFeel(theme);
+    final Color brick = new Color(0xA4574A);
+
+    // when
+    final JToggleButton tool = Theme.newStepTool("Pen", MakerIcon.Glyph.PENCIL);
+    Theme.setStepColor(tool, brick);
+
+    // then
+    assertThat(Theme.mapToolSelectedTextColor(tool))
+        .as("its glyph in the step's color, as its name")
+        .isEqualTo(brick);
+    assertThat(tool.getPreferredSize().height)
+        .as("36 px high, a bigger target than the 32 px of the other toolbars")
+        .isEqualTo(UIScale.scale(Theme.DRAW_TOOL));
+    assertThat(tool.getText()).as("by glyph and name").isEqualTo("Pen");
+    assertThat(tool.getIcon()).as("its glyph").isNotNull();
+    assertThat(Theme.mapToolSelectedTextColor(new JToggleButton()))
+        .as("another toolbar's chosen tool keeps the theme's color")
+        .isEqualTo(Theme.getMapToolSelectedTextColor());
   }
 
   @DisplayName("The primary button is filled in the accent with white text, light and dark")

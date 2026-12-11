@@ -11,8 +11,10 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Frame;
 import java.awt.Graphics2D;
+import java.awt.Point;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.Polygon;
 import java.awt.Rectangle;
@@ -26,10 +28,13 @@ import java.io.File;
 import java.io.IOException;
 import java.io.Serial;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -50,6 +55,7 @@ import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -65,8 +71,9 @@ import eddies.mapeditor.MapProject.NewMap;
  * The steps to a new map: its name and folder, its picture, in which the territories are found
  * (or Skip, for a map without one yet), and the nations that play it. Create makes and saves the
  * map ({@link MapProject#newMap}) in the background and hands it on. Draw a map's variant starts
- * instead from a blank sheet, a grid of territories on one ({@link TerritoryGrid}) or a picture,
- * and has no nations step: those come later, in Nations.
+ * instead from a blank sheet, real countries on one (a base map, which Draw brings), a grid of
+ * territories on one ({@link TerritoryGrid}) or a picture, and has no nations step: those come
+ * later, in Nations.
  */
 @Slf4j
 final class NewMapWizard extends JPanel {
@@ -76,7 +83,9 @@ final class NewMapWizard extends JPanel {
   private enum Kind {
     NEW(List.of("Name", "Picture", "Nations")),
     // who plays is chosen in Nations once the territories are drawn
-    DRAW(List.of("Name", "Start"));
+    DRAW(List.of("Name", "Start")),
+    // the tutorial's map: only its name, the sheet and base map are the tutorial's own
+    TUTORIAL(List.of("Name"));
 
     private final List<String> steps;
 
@@ -123,8 +132,9 @@ final class NewMapWizard extends JPanel {
   final JButton skip = new JButton("Skip");
   final JButton next = new JButton("Next");
   final JRadioButton blank = new JRadioButton("Blank sheet", true);
-  final JRadioButton grid = new JRadioButton("Grid of territories");
-  final JRadioButton fromPicture = new JRadioButton("A picture");
+  final JRadioButton grid = new JRadioButton("Grid");
+  final JRadioButton baseMap = new JRadioButton("Base map");
+  final JRadioButton fromPicture = new JRadioButton("Picture with lines");
   private final JLabel startNote = Theme.newSecondaryLabel(" ");
   private final CardLayout startCards = new CardLayout();
   private final JPanel startCard = new JPanel(startCards);
@@ -132,13 +142,27 @@ final class NewMapWizard extends JPanel {
   final JTextField sheetHeight = new JTextField("1000", 5);
   final FieldError widthError = new FieldError(sheetWidth);
   final FieldError heightError = new FieldError(sheetHeight);
-  final GridChoice gridChoice = new GridChoice(new Dimension(1600, 1000));
+  // squares with diagonals are left out: lines give a square four neighbours
+  final GridChoice gridChoice =
+      new GridChoice(
+          new Dimension(1600, 1000),
+          EnumSet.complementOf(EnumSet.of(TerritoryGrid.Pattern.SQUARES_DIAGONAL)),
+          "territories");
   // the bytes Java may still take, asked as a sheet's size is typed; tests give their own
   LongSupplier freeMemory = MapFiles::freeMemory;
   // why the sheet typed is too big for the memory, found as it is typed
   private Optional<String> sheetTooBig = Optional.empty();
   // a sheet allowed whatever the memory, but whose territories Done may lack the room to make
   final JLabel sheetNote = Theme.newSecondaryLabel(" ");
+  // the base map's area, a preset of the built-in countries, and those in it
+  private GeoData.Preset area = GeoData.Preset.EUROPE;
+  private List<GeoData.Country> inArea = List.of();
+  // the built-in countries, read ahead in the background for Draw a map's base map; not final,
+  // as tests give a read that fails or waits
+  CompletableFuture<List<GeoData.Country>> countries;
+  private final JPanel baseMapCard = new JPanel();
+  private final BaseMapPreview baseMapPreview = new BaseMapPreview();
+  final JLabel baseMapLine = Theme.newSecondaryLabel(" ");
   private transient @Nullable BufferedImage picture;
   // what was found in the picture, shown before Create and taken by it
   private transient @Nullable DetectedMap found;
@@ -157,6 +181,11 @@ final class NewMapWizard extends JPanel {
     return new NewMapWizard(Kind.DRAW, location, created);
   }
 
+  /** The tutorial's wizard: a name, then its empty sheet with the template to paint after. */
+  static NewMapWizard forTutorial(final Path location, final Consumer<NewMap> created) {
+    return new NewMapWizard(Kind.TUTORIAL, location, created);
+  }
+
   private NewMapWizard(
       final Kind kind, final Path location, final Consumer<NewMap> created) {
     super(new BorderLayout(0, Theme.GAP_L));
@@ -166,9 +195,15 @@ final class NewMapWizard extends JPanel {
     this.created = created;
     this.mapsFolder = location;
     this.location = location;
+    countries =
+        drawing()
+            ? CompletableFuture.supplyAsync(GeoData::builtIn)
+            : CompletableFuture.completedFuture(List.of());
     steps.add(newNameStep(), stepNames.get(0));
-    steps.add(drawing() ? newStartStep() : newPictureStep(), stepNames.get(1));
-    if (!drawing()) {
+    if (kind != Kind.TUTORIAL) {
+      steps.add(drawing() ? newStartStep() : newPictureStep(), stepNames.get(1));
+    }
+    if (kind == Kind.NEW) {
       steps.add(newNationsStep(), stepNames.get(2));
     }
     final JPanel stepBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
@@ -220,6 +255,19 @@ final class NewMapWizard extends JPanel {
     show(owner, "Draw a map", NewMapWizard::toDraw, created);
   }
 
+  /** Shows the tutorial's wizard, a free name typed in; once the map is made, hands it on. */
+  static void showTutorial(final Frame owner, final Consumer<NewMap> created) {
+    show(
+        owner,
+        Tutorial.MENU_TITLE,
+        (location, made) -> {
+          final NewMapWizard wizard = forTutorial(location, made);
+          wizard.name.setText(Tutorial.freeName(location));
+          return wizard;
+        },
+        created);
+  }
+
   private static void show(
       final Frame owner,
       final String title,
@@ -238,13 +286,17 @@ final class NewMapWizard extends JPanel {
     dialog.getRootPane().setDefaultButton(wizard.next);
     dialog.setMinimumSize(new Dimension(560, 480));
     // the start step's choices above the picture's drop zone
-    dialog.setSize(640, wizard.drawing() ? 660 : 560);
+    dialog.setSize(wizard.drawing() ? 680 : 640, wizard.drawing() ? 720 : 560);
     dialog.setLocationRelativeTo(owner);
     dialog.setVisible(true);
   }
 
   private boolean drawing() {
     return kind == Kind.DRAW;
+  }
+
+  private boolean tutorial() {
+    return kind == Kind.TUTORIAL;
   }
 
   private Optional<JDialog> window() {
@@ -357,7 +409,7 @@ final class NewMapWizard extends JPanel {
     preparePictureZone();
     final ButtonGroup starts = new ButtonGroup();
     final JPanel choices = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-    for (final JRadioButton start : List.of(blank, grid, fromPicture)) {
+    for (final JRadioButton start : List.of(blank, baseMap, grid, fromPicture)) {
       starts.add(start);
       start.addActionListener(e -> showStart());
       spaced(choices, start);
@@ -385,6 +437,7 @@ final class NewMapWizard extends JPanel {
       sheet.add(alignedLeft(part));
     }
     sheet.add(alignedLeft(gridChoice.content()));
+    sheet.add(alignedLeft(newBaseMapCard()));
     gridChoice.onChange(this::updateButtons);
     final JPanel fromFile = new JPanel();
     fromFile.setLayout(new BoxLayout(fromFile, BoxLayout.Y_AXIS));
@@ -395,6 +448,174 @@ final class NewMapWizard extends JPanel {
     startCard.add(fromFile, "picture");
     showStart();
     return newPage("How do you want to start?", choices, startNote, startCard);
+  }
+
+  /** The base map's areas as buttons, a preview of their countries and what Create brings. */
+  private JComponent newBaseMapCard() {
+    final ButtonGroup areas = new ButtonGroup();
+    // in even rows, so every area shows at the dialog's width
+    final JPanel buttons = new JPanel(new GridLayout(0, 4, Theme.GAP_XS, Theme.GAP_XS));
+    for (final GeoData.Preset each : GeoData.Preset.values()) {
+      final JToggleButton button = new JToggleButton(each.title, each == area);
+      areas.add(button);
+      button.addActionListener(e -> useArea(each));
+      buttons.add(button);
+    }
+    baseMapCard.setLayout(new BoxLayout(baseMapCard, BoxLayout.Y_AXIS));
+    baseMapCard.add(alignedLeft(new JLabel("Area")));
+    baseMapCard.add(alignedLeft(buttons));
+    baseMapCard.add(Box.createVerticalStrut(Theme.GAP_S));
+    baseMapCard.add(alignedLeft(baseMapPreview));
+    baseMapCard.add(Box.createVerticalStrut(Theme.GAP_XS));
+    baseMapCard.add(alignedLeft(baseMapLine));
+    return baseMapCard;
+  }
+
+  /**
+   * The base map's area: its countries found, the sheet's height made to fit its shape at the
+   * width typed (the width made smaller when the height would pass the most a side may be), both
+   * rounded to {@value #ROUNDED} px. While the countries are still read, it says so and follows
+   * once they are.
+   */
+  void useArea(final GeoData.Preset chosen) {
+    area = chosen;
+    if (!countries.isDone() || countries.isCompletedExceptionally()) {
+      inArea = List.of();
+      baseMapLine.setText(
+          noteHtml(
+              countries.isCompletedExceptionally()
+                  ? "The built-in countries did not read: " + readError()
+                  : "Reading the countries…"));
+      // once read, or failed, the line follows, while Base map is still the choice
+      countries.whenComplete(
+          (read, failed) ->
+              SwingUtilities.invokeLater(
+                  () -> {
+                    if (baseMap.isSelected() && !inAreaOf(area)) {
+                      useArea(area);
+                    }
+                  }));
+      updateButtons();
+      return;
+    }
+    inArea = GeoData.in(countries.join(), chosen.extent);
+    final double shape = shapeOf(chosen);
+    int width = side(sheetWidth).orElse(1600);
+    int height = (int) Math.round(width / shape);
+    if (height > SHEET_MAX) {
+      height = SHEET_MAX;
+      width = (int) Math.round(height * shape);
+    }
+    sheetWidth.setText(String.valueOf(rounded(width)));
+    sheetHeight.setText(String.valueOf(rounded(height)));
+    showBaseMap();
+  }
+
+  // whether the countries listed are those of the area, so a late read does not redo them
+  private boolean inAreaOf(final GeoData.Preset preset) {
+    return preset == area && !inArea.isEmpty();
+  }
+
+  // why the built-in countries did not read, eg out of memory
+  private String readError() {
+    try {
+      countries.join();
+      return "";
+    } catch (final java.util.concurrent.CompletionException e) {
+      final Throwable cause = Optional.ofNullable(e.getCause()).orElse(e);
+      return Optional.ofNullable(cause.getMessage()).orElse(cause.getClass().getSimpleName());
+    }
+  }
+
+  private static final int ROUNDED = 50;
+
+  private static int rounded(final int pixels) {
+    return Math.clamp(Math.round(pixels / (float) ROUNDED) * ROUNDED, SHEET_MIN, SHEET_MAX);
+  }
+
+  // the area's width over its height as its projection draws it
+  private static double shapeOf(final GeoData.Preset preset) {
+    return Math.toRadians(preset.extent.east() - preset.extent.west())
+        / (preset.projection.y(preset.extent.north()) - preset.projection.y(preset.extent.south()));
+  }
+
+  /**
+   * The base map's line: how many countries come and, when the sheet's shape is far from the
+   * area's, where the sea fills the rest; the preview drawn again.
+   */
+  private void showBaseMap() {
+    if (!countries.isDone() || countries.isCompletedExceptionally()) {
+      return;
+    }
+    final double sheet = sheetSize().map(d -> d.width / (double) d.height).orElse(shapeOf(area));
+    final double ratio = sheet / shapeOf(area);
+    baseMapLine.setText(
+        noteHtml(
+            SearchList.count(inArea.size(), inArea.size(), "country", "countries")
+                + " with their land, borders and names. Change them in Draw; Done makes them"
+                + " territories."
+                + (ratio > 1.15
+                    ? " The sheet is wider than the area: sea on both sides."
+                    : ratio < 1 / 1.15
+                        ? " The sheet is taller than the area: sea above and below."
+                        : "")));
+    baseMapPreview.revalidate();
+    baseMapPreview.repaint();
+    updateButtons();
+  }
+
+  /** The base map's countries in the sheet's shape, as Create brings them. */
+  private final class BaseMapPreview extends JComponent {
+    @Serial private static final long serialVersionUID = 1L;
+    private static final int MOST_WIDE = 600;
+    private static final int MOST_HIGH = 300;
+
+    @Override
+    public Dimension getPreferredSize() {
+      return sheetIn(new Dimension(MOST_WIDE, MOST_HIGH));
+    }
+
+    @Override
+    public Dimension getMaximumSize() {
+      return getPreferredSize();
+    }
+
+    // the start step's page is taller than the dialog, as its picture card counts too, so its
+    // layout gives each part its least size: this one's is still the card's width at most
+    @Override
+    public Dimension getMinimumSize() {
+      return sheetIn(new Dimension(MOST_WIDE - 40, MOST_HIGH - 35));
+    }
+
+    /** The whole sheet, the area fitted into it as Create makes it, in the room it has. */
+    @Override
+    protected void paintComponent(final java.awt.Graphics graphics) {
+      final Dimension sheet = sheetIn(getSize());
+      GeoDialog.paintCountries(
+          graphics,
+          sheet,
+          inArea,
+          Optional.of(GeoData.Fit.of(area.extent, area.projection, sheet)),
+          name -> false);
+    }
+
+    // the sheet's shape as big as fits into the room
+    private Dimension sheetIn(final Dimension room) {
+      final Dimension sheet = sheetSize().orElse(new Dimension(1600, 1000));
+      final double scale =
+          Math.min(room.width / (double) sheet.width, room.height / (double) sheet.height);
+      return new Dimension(
+          Math.max(1, (int) (sheet.width * scale)), Math.max(1, (int) (sheet.height * scale)));
+    }
+  }
+
+  /** The base map's countries for Draw: all in the area, fitted into the sheet. */
+  private GeoData.Request baseMapRequest(final Dimension sheet) {
+    return new GeoData.Request(
+        inArea,
+        GeoData.Fit.of(area.extent, area.projection, sheet),
+        Set.of(GeoData.Part.LAND, GeoData.Part.TERRITORIES),
+        GeoData.Source.BUILT_IN);
   }
 
   private static JLabel labelFor(final String text, final JComponent field) {
@@ -414,14 +635,21 @@ final class NewMapWizard extends JPanel {
             blank.isSelected()
                 ? "All sea. Paint the land and draw the borders on it in Draw; a map to trace"
                     + " loads there as a reference picture."
+                : baseMap.isSelected()
+                    ? "Real countries to change as you like: Natural Earth's, all in the area,"
+                        + " fitted into the sheet."
                 : grid.isSelected()
-                    ? "Land cut into cells, each a territory named by row and column, A1, A2, B1,"
-                        + " with its neighbours. Draw on it or paint sea zones after."
+                    ? "Land cut into cells by lines, each named by row and column, A1, A2, B1;"
+                        + " Done makes them territories. Draw on it or add sea zones after."
                     : "A picture of your map: territories closed in by dark lines, seas in blue."
                         + " The editor finds them. Only to trace? Start with a blank sheet and"
                         + " load the picture in Draw as a reference."));
     startCards.show(startCard, fromPicture.isSelected() ? "picture" : "sheet");
     gridChoice.content().setVisible(grid.isSelected());
+    baseMapCard.setVisible(baseMap.isSelected());
+    if (baseMap.isSelected() && inArea.isEmpty()) {
+      useArea(area);
+    }
     updateButtons();
   }
 
@@ -435,6 +663,7 @@ final class NewMapWizard extends JPanel {
       collectAndCheck.restart();
     }
     sheetSize().ifPresent(gridChoice::resize);
+    showBaseMap();
     updateButtons();
   }
 
@@ -451,7 +680,9 @@ final class NewMapWizard extends JPanel {
                     MapFiles.whyNoRoomToFind(
                         new Rectangle(size), free, "Give the editor more memory to be safe."));
     sheetNote.setText(
-        doneMayFail.map(why -> noteHtml("Done may fail on all of it: " + why)).orElse(" "));
+        doneMayFail
+            .map(why -> noteHtml("Done may run short of memory on a sheet this big. " + why))
+            .orElse(" "));
     return sheetTooBig.isPresent() || doneMayFail.isPresent();
   }
 
@@ -494,7 +725,9 @@ final class NewMapWizard extends JPanel {
         ? picture != null
         : sheetSize().isPresent()
             && sheetTooBig.isEmpty()
-            && (blank.isSelected() || gridChoice.isValid());
+            && (blank.isSelected()
+                || baseMap.isSelected() && !inArea.isEmpty()
+                || grid.isSelected() && gridChoice.isValid());
   }
 
   private TransferHandler newDropHandler() {
@@ -836,34 +1069,66 @@ final class NewMapWizard extends JPanel {
     final String mapName = name.getText().strip();
     final BufferedImage chosen = picture;
     final DetectedMap detected = found;
-    final List<String> playing = drawing() ? List.of() : nations.getText().lines().toList();
+    final List<String> playing =
+        kind == Kind.NEW ? nations.getText().lines().toList() : List.of();
     final Path folder = location;
     final Optional<Dimension> sheet =
-        drawing() && !fromPicture.isSelected() ? sheetSize() : Optional.empty();
+        tutorial()
+            ? Optional.of(Tutorial.SHEET)
+            : drawing() && !fromPicture.isSelected() ? sheetSize() : Optional.empty();
     final Optional<GridChoice.Request> cells =
         grid.isSelected() ? Optional.of(gridChoice.request()) : Optional.empty();
+    final Optional<GeoData.Request> countries =
+        baseMap.isSelected() && drawing() ? sheet.map(this::baseMapRequest) : Optional.empty();
+    final boolean forTutorial = tutorial();
     return () -> {
       if (sheet.isEmpty()) {
         return MapProject.newMap(mapName, chosen, detected, playing, folder);
       }
       final Start start =
           cells.map(c -> gridStart(sheet.get(), c)).orElseGet(() -> blankStart(sheet.get()));
-      return MapProject.newMap(mapName, start.picture(), start.found(), playing, folder);
+      final NewMap made =
+          MapProject.newMap(mapName, start.picture(), start.found(), playing, folder);
+      if (!start.names().isEmpty()) {
+        // saved with the map, so it opens without a change to save
+        made.project().editFiles(f -> f.withNameHints(start.names()));
+        made.project().save();
+      }
+      // the tutorial's template made here, in the background, as the countries take a moment
+      return forTutorial
+          ? Tutorial.withTemplate(made)
+          : countries.map(made::withBaseMap).orElse(made);
     };
   }
 
-  /** A sheet's picture and the territories on it. */
-  private record Start(BufferedImage picture, DetectedMap found) {}
+  /** A sheet's picture, no territories on it, and the names for those Done will make. */
+  record Start(BufferedImage picture, DetectedMap found, List<MapFiles.NameHint> names) {}
 
   /** All sea, no territories: the coasts and borders are drawn on it. */
   private static Start blankStart(final Dimension size) {
-    return new Start(sheet(size, MapCanvas.SEA), new DetectedMap(size, List.of(), List.of()));
+    return new Start(
+        sheet(size, MapCanvas.SEA), new DetectedMap(size, List.of(), List.of()), List.of());
   }
 
-  /** Land cut into the grid's cells, their borders drawn into the picture. */
-  private static Start gridStart(final Dimension size, final GridChoice.Request cells) {
-    final DetectedMap made = TerritoryGrid.grid(size, cells.pattern(), cells.cellWidth());
-    return new Start(TerritoryGrid.withBorders(sheet(size, MapCanvas.LAND), made), made);
+  /**
+   * Land cut into the grid's cells by lines in the picture, as Draw's Grid draws them ({@link
+   * PointCells#grid}), and a name point in each cell, A1, A2, B1…, for Done; no territories yet, so
+   * the map opens in drawing mode. A cell the sheet's edge cuts so small that Done would join it to
+   * the one beside gets no name.
+   */
+  static Start gridStart(final Dimension size, final GridChoice.Request cells) {
+    final BufferedImage picture = sheet(size, MapCanvas.LAND);
+    final BufferedImage land = MapPicture.landOf(picture);
+    PointCells.grid(land, cells.pattern(), cells.cellWidth(), Optional.empty())
+        .drawInto(picture, new Point(), MapPicture.lineStyle(picture));
+    // well over the least size PointCells joins, so no name lands in a joined cell
+    final double least = 3.0 * MapPicture.minArea(picture);
+    final List<MapFiles.NameHint> names =
+        TerritoryGrid.grid(size, cells.pattern(), cells.cellWidth()).territories().stream()
+            .filter(cell -> TerritoryGrid.area(cell.outlines().getFirst()) >= least)
+            .map(cell -> new MapFiles.NameHint(cell.name(), cell.center(), MapPicture.Surface.LAND))
+            .toList();
+    return new Start(picture, new DetectedMap(size, List.of(), List.of()), names);
   }
 
   private static BufferedImage sheet(final Dimension size, final Color color) {

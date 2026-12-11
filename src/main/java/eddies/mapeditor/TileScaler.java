@@ -105,6 +105,9 @@ class TileScaler {
           g.translate(part.x / (double) halved, part.y / (double) halved);
           g.drawImage(smoothed, 0, 0, null);
           g.dispose();
+          // shortcut: a Draw picture made smaller is smoothed here, not kept in its lines as
+          // MapFiles.keepingLines keeps one held whole, so painting over its old coast may leave
+          // blends; give the tiles that filter once Draw's sheets may be over 50 million pixels
           if (flat) {
             final BufferedImage own = MapFiles.inOwnColors(patch, drawn);
             final Graphics2D over = drawn.createGraphics();

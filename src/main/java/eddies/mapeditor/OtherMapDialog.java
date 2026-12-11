@@ -49,8 +49,7 @@ final class OtherMapDialog {
   private final JSpinner y = new JSpinner(new SpinnerNumberModel(0, -99_999, 99_999, 10));
   private final JCheckBox keepSize = new JCheckBox("Keep size");
   private final JCheckBox picture = new JCheckBox("Picture", true);
-  private final JCheckBox borders = new JCheckBox("Borders", true);
-  private final JCheckBox namesBox = new JCheckBox("Names", true);
+  private final JCheckBox territories = new JCheckBox("Territories", true);
   private final Preview preview = new Preview();
   private boolean setting;
   private Runnable changed = () -> {};
@@ -135,27 +134,26 @@ final class OtherMapDialog {
                     "This map is " + sheet.width + " × " + sheet.height + " px"),
                 "X and Y are where the ticked territories' top left corner goes on this map, in"
                     + " its pixels; Scale % is how big they come, 100 % as on their map.")));
-    for (final JCheckBox part : List.of(picture, borders, namesBox)) {
+    for (final JCheckBox part : List.of(picture, territories)) {
       part.setOpaque(false);
       part.addActionListener(e -> changed.run());
     }
     picture.setToolTipText(
         "Their part of that map's picture, see-through outside them; land territories become"
             + " land, sea zones sea");
-    borders.setToolTipText("Their outlines as border lines in this map's line style");
-    namesBox.setToolTipText("Done names the territories after them; not drawn into the map");
+    territories.setToolTipText(
+        "Their borders drawn as lines and their names set; Done makes them territories");
     content.add(
         row(
             new JLabel("Copy"),
             picture,
-            borders,
             Help.with(
-                namesBox,
+                territories,
                 "Only outlines, picture and names are copied: owners, units, PUs and"
-                    + " connections are not. Picture, names and borders are a step each, so Undo"
-                    + " takes them back one by one. Done makes territories of the areas and names"
-                    + " each after the name in it, which Draw shows until then; a name the map has"
-                    + " already gets a number.")));
+                    + " connections are not. Picture and territories are a step each, so Undo"
+                    + " takes them back one by one. The territories show in Draw's steps 2 and 3,"
+                    + " land and sea zones; Done draws their borders and names each after its"
+                    + " territory; a name the map has already gets a number.")));
     ticksChanged();
   }
 
@@ -196,11 +194,8 @@ final class OtherMapDialog {
     if (picture.isSelected()) {
       parts.add(Part.PICTURE);
     }
-    if (borders.isSelected()) {
-      parts.add(Part.BORDERS);
-    }
-    if (namesBox.isSelected()) {
-      parts.add(Part.NAMES);
+    if (territories.isSelected()) {
+      parts.add(Part.TERRITORIES);
     }
     return parts;
   }

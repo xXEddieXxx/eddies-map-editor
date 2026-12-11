@@ -20,7 +20,7 @@ import javax.swing.JPanel;
  */
 final class GoalStrip extends JPanel {
   @Serial private static final long serialVersionUID = 1L;
-  // with the banner's text below it in the banner's one row of MapView.BANNER_HEIGHT
+  // the first line of the map's pill, the mode's sentence below it
   static final int HEIGHT = 18;
 
   private final transient MapProject project;

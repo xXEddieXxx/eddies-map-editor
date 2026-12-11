@@ -2,7 +2,9 @@ package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.formdev.flatlaf.FlatLightLaf;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
@@ -28,7 +30,9 @@ import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
+import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.text.JTextComponent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,11 +41,11 @@ import org.junit.jupiter.api.io.TempDir;
 /** Drawing mode: Draw only while a new map is drawn, until Done makes its territories. */
 final class DrawingModeTest {
   private static final String DONE = "Done: make territories";
-  private static final List<String> DRAWING = List.of("Draw", "Map look");
+  private static final List<String> DRAWING = List.of("Draw");
 
   @TempDir Path folder;
 
-  @DisplayName("A map with territories has no Draw among its tools, nor a drawing bar")
+  @DisplayName("A map with territories has no Draw among its tools")
   @Test
   void normalWindowHasNoDraw() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
@@ -66,7 +70,9 @@ final class DrawingModeTest {
     assertThat(tools.get()).as("not reachable either, eg by a link").doesNotContain("Draw");
   }
 
-  @DisplayName("A drawn map without territories opens in drawing mode: Draw, Map look")
+  @DisplayName(
+      "A drawn map without territories opens in drawing mode: Draw alone, the groups after Done"
+          + " greyed below it")
   @Test
   void blankSheetDraws() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
@@ -75,17 +81,146 @@ final class DrawingModeTest {
 
     // when
     final AtomicReference<List<String>> sidebar = new AtomicReference<>();
+    final AtomicReference<List<String>> later = new AtomicReference<>();
     final AtomicBoolean done = new AtomicBoolean();
     onWindow(
         window -> {
           window.showProject(project);
           sidebar.set(sidebarTools(window));
-          done.set(button(window, DONE).getParent().isVisible());
+          later.set(
+              buttons(window.getContentPane())
+                  .filter(b -> !b.isEnabled())
+                  .filter(b -> String.valueOf(b.getToolTipText()).startsWith("After Done: "))
+                  .map(b -> b.getAccessibleContext().getAccessibleName())
+                  .toList());
+          done.set(button(window, DONE).isVisible());
         });
 
     // then
-    assertThat(sidebar.get()).as("only the tools to draw").containsExactlyElementsOf(DRAWING);
-    assertThat(done.get()).as("the bar with Done shows").isTrue();
+    assertThat(sidebar.get())
+        .as("only Draw to choose: no Map look")
+        .containsExactlyElementsOf(DRAWING);
+    assertThat(later.get())
+        .as("the way after Done as greyed glyphs in the rail, not to choose")
+        .contains("Home", "Map", "Players")
+        .hasSizeGreaterThan(4);
+    assertThat(done.get()).as("Done shows in the header").isTrue();
+  }
+
+  @DisplayName(
+      "While a map is drawn the header has Done at its right, which shares its state with step"
+          + " 5's Done, and says Drawing beside the map's name; no bar of its own for it")
+  @Test
+  void doneIsInTheHeader() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // given
+    final MapProject project = givenDrawnSheet("Header");
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    onWindow(
+        window -> {
+          window.showProject(project);
+          draw(window).chooseStep(DrawEditor.Step.DONE);
+          final List<AbstractButton> done =
+              buttons(window.getContentPane()).filter(b -> DONE.equals(b.getText())).toList();
+          seen.add(done.size());
+          seen.add(done.getFirst().getModel() == done.getLast().getModel());
+          // the header's is not on Draw's page, step 5's is
+          seen.add(SwingUtilities.isDescendingFrom(done.getFirst(), draw(window).page()));
+          seen.add(SwingUtilities.isDescendingFrom(done.getLast(), draw(window).page()));
+          done.getFirst().setEnabled(false);
+          seen.add(done.getLast().isEnabled());
+          seen.add(
+              labels(window.getContentPane())
+                  .filter(Component::isVisible)
+                  .map(JLabel::getText)
+                  .filter(text -> text != null)
+                  .filter(text -> text.equals("Drawing") || text.equals("Drawing a new map"))
+                  .toList());
+        });
+
+    // then
+    assertThat(seen)
+        .as("two Done buttons of one model, the header's and step 5's: off together; the chip"
+            + " Drawing, and no bar titled Drawing a new map")
+        .containsExactly(2, true, false, true, false, List.of("Drawing"));
+  }
+
+  @DisplayName(
+      "At 1280 px the tools of steps 1 to 3 fit their row, none cut; on Windows by glyph and name")
+  @Test
+  void toolsKeepTheirNamesAt1280() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // given: the editor's look, whose font the names are measured in
+    final MapProject project = givenDrawnSheet("Narrow");
+    final List<List<String>> names = new ArrayList<>();
+    final List<Boolean> inside = new ArrayList<>();
+    final LookAndFeel before = UIManager.getLookAndFeel();
+    Theme.install();
+    FlatLightLaf.setup();
+
+    // when
+    try {
+      onWindow(
+          window -> narrowWindowTools(window, project, names, inside));
+    } finally {
+      Theme.uninstall();
+      UIManager.setLookAndFeel(before);
+    }
+
+    // then
+    assertThat(inside).as("every tool of each step inside the row").containsExactly(true, true, true);
+    assumeTrue(
+        System.getProperty("os.name").startsWith("Windows"),
+        "the names' widths are those of Windows' font");
+    assertThat(names)
+        .as("each by its name too, the long ones short")
+        .containsExactly(
+            List.of(
+                "Land", "Sea", "Brush", "Bucket", "Line", "Rectangle", "Ellipse", "Polygon",
+                "Shape"),
+            List.of(
+                "Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser", "Move",
+                "Join", "Names"),
+            List.of(
+                "Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser", "Move",
+                "Join", "Names"));
+  }
+
+  // the tools' names and whether they lie inside their row, for steps 1 to 3 at 1280 x 800
+  private static void narrowWindowTools(
+      final MapMakerWindow window,
+      final MapProject project,
+      final List<List<String>> names,
+      final List<Boolean> inside) {
+          // displayable, so the layout counts
+          window.pack();
+          window.setSize(1280, 800);
+          window.showProject(project);
+          for (final DrawEditor.Step step :
+              List.of(
+                  DrawEditor.Step.LAND_AND_SEA,
+                  DrawEditor.Step.TERRITORIES,
+                  DrawEditor.Step.SEA_ZONES)) {
+            draw(window).chooseStep(step);
+            window.validate();
+            window.validate();
+            final MapView view = map(window);
+            final List<AbstractButton> tools =
+                buttons(view)
+                    .filter(JToggleButton.class::isInstance)
+                    .filter(b -> b.isVisible() && b.getIcon() instanceof MakerIcon)
+                    .toList();
+            names.add(tools.stream().map(AbstractButton::getText).toList());
+            inside.add(
+                tools.stream()
+                    .allMatch(
+                        b ->
+                            SwingUtilities.convertRectangle(b.getParent(), b.getBounds(), view)
+                                    .getMaxX()
+                                <= view.getWidth()));
+          }
   }
 
   @DisplayName(
@@ -109,18 +244,26 @@ final class DrawingModeTest {
     final AtomicReference<List<String>> blankTools = new AtomicReference<>();
     final AtomicReference<List<String>> foundTools = new AtomicReference<>();
     final AtomicReference<List<String>> notDrawnTools = new AtomicReference<>();
+    final AtomicReference<DrawEditor.Step> step = new AtomicReference<>();
     onWindow(
         window -> {
           window.showProject(blank);
           blankTools.set(sidebarTools(window));
+          // left at another step, then opened again
+          draw(window).chooseStep(DrawEditor.Step.SEA_ZONES);
           window.showProject(found);
           foundTools.set(sidebarTools(window));
           window.showProject(notDrawn);
           notDrawnTools.set(sidebarTools(window));
+          window.showProject(blank);
+          step.set(draw(window).chosenStep());
         });
 
     // then
     assertThat(blankTools.get()).as("the drawing goes on").containsExactlyElementsOf(DRAWING);
+    assertThat(step.get())
+        .as("at step 1, not where it was left")
+        .isEqualTo(DrawEditor.Step.LAND_AND_SEA);
     assertThat(foundTools.get()).as("the normal editor").doesNotContain("Draw").contains("Home");
     assertThat(notDrawnTools.get())
         .as("New map without territories found: no draw/ folder, the normal editor")
@@ -128,7 +271,8 @@ final class DrawingModeTest {
         .contains("Home");
   }
 
-  @DisplayName("While drawing the map has no views button and no legend; after Done both show")
+  @DisplayName(
+      "While drawing the map has no views button, legend or picture menu; after Done all show")
   @Test
   void drawingHidesViewsAndLegend() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
@@ -143,14 +287,85 @@ final class DrawingModeTest {
           window.showProject(project);
           window.startDrawing();
           final MapView map = map(window);
-          drawing.addAll(List.of(map.showsViews(), map.showsLegend()));
+          drawing.addAll(List.of(map.showsViews(), map.showsLegend(), map.showsPictureMenu()));
           button(window, DONE).doClick();
-          after.addAll(List.of(map.showsViews(), map.showsLegend()));
+          after.addAll(List.of(map.showsViews(), map.showsLegend(), map.showsPictureMenu()));
         });
 
     // then
-    assertThat(drawing).as("views button and legend hidden").containsExactly(false, false);
-    assertThat(after).as("both back").containsExactly(true, true);
+    assertThat(drawing)
+        .as("views button, legend and picture menu hidden")
+        .containsExactly(false, false, false);
+    assertThat(after).as("all back").containsExactly(true, true, true);
+  }
+
+  @DisplayName("Draw a map's base map opens drawing on step 1 and brings a territory per country")
+  @Test
+  void baseMapOpensOnLandAndSea() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // given Draw a map's base map of Europe on a sheet 800 px wide, made
+    final NewMapWizard wizard = NewMapWizard.toDraw(folder, made -> {});
+    wizard.countries.join();
+    final AtomicReference<MapProject.NewMap> made = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          wizard.name.setText("Europe");
+          wizard.sheetWidth.setText("800");
+          wizard.baseMap.doClick();
+        });
+    made.set(wizard.making().call());
+    final List<MapFiles.NameHint> before = made.get().project().getFiles().nameHints();
+    final AtomicReference<MapMakerWindow> window = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(() -> window.set(new MapMakerWindow()));
+    try {
+      // when
+      final AtomicReference<DrawEditor.Step> step = new AtomicReference<>();
+      final AtomicReference<List<String>> tools = new AtomicReference<>();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            window.get().createdToDraw(made.get());
+            step.set(draw(window.get()).chosenStep());
+            tools.set(sidebarTools(window.get()));
+          });
+      final MapProject project = made.get().project();
+      for (int i = 0; i < 200 && project.getFiles().nameHints().isEmpty(); i++) {
+        Thread.sleep(100);
+      }
+      final List<DrawEditor.Mode> modes = new ArrayList<>();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            final DrawEditor draw = draw(window.get());
+            modes.add(draw.chosenMode());
+            draw.chooseStep(DrawEditor.Step.TERRITORIES);
+            modes.add(draw.chosenMode());
+          });
+
+      // then
+      assertThat(before).as("nothing drawn by Create itself").isEmpty();
+      assertThat(tools.get()).as("drawing mode").containsExactlyElementsOf(DRAWING);
+      assertThat(step.get()).as("on step 1").isEqualTo(DrawEditor.Step.LAND_AND_SEA);
+      assertThat(project.getFiles().nameHints())
+          .as("a name per country, after the background work")
+          .extracting(MapFiles.NameHint::name)
+          .contains("France", "Germany");
+      assertThat(modes)
+          .as("land is painted in step 1; in step 2 the border tools are on")
+          .containsExactly(DrawEditor.Mode.PAINT, DrawEditor.Mode.PAINT);
+    } finally {
+      SwingUtilities.invokeAndWait(() -> window.get().dispose());
+    }
+  }
+
+  private static DrawEditor draw(final MapMakerWindow window) {
+    try {
+      final Field drawing = MapMakerWindow.class.getDeclaredField("drawing");
+      drawing.setAccessible(true);
+      return ((Optional<?>) drawing.get(window))
+          .map(DrawEditor.class::cast)
+          .orElseThrow();
+    } catch (final ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private static MapView map(final MapMakerWindow window) {
@@ -278,6 +493,7 @@ final class DrawingModeTest {
           window.showProject(project);
           window.startDrawing();
           final DrawEditor draw = (DrawEditor) editors(window).get("Draw");
+          draw.chooseStep(DrawEditor.Step.LOOK);
           draw.startText();
           draw.overlay.clicked(new Point(100, 60));
           textArea(draw.page()).orElseThrow().setText("Ruritania");
@@ -393,10 +609,8 @@ final class DrawingModeTest {
 
     // then
     assertThat(shown)
-        .as(
-            "Draw stays for the links, also to Territories, and Alt+3; Alt+2 is the drawing"
-                + " sidebar's Map look")
-        .containsExactly("Draw", "Draw", "Draw", "Map look");
+        .as("Draw stays for the links, also to Territories, and Alt+3 and Alt+2: Draw is alone")
+        .containsExactly("Draw", "Draw", "Draw", "Draw");
   }
 
   /** As Draw a map makes it: a blank sheet, its draw/ folder made by drawing mode. */
@@ -568,6 +782,14 @@ final class DrawingModeTest {
             .flatMap(Optional::stream)
             .findFirst()
         : Optional.empty();
+  }
+
+  private static Stream<JLabel> labels(final Component component) {
+    final Stream<JLabel> own =
+        component instanceof JLabel l ? Stream.of(l) : Stream.empty();
+    return component instanceof Container container
+        ? Stream.concat(own, Stream.of(container.getComponents()).flatMap(DrawingModeTest::labels))
+        : own;
   }
 
   private static Stream<AbstractButton> buttons(final Component component) {

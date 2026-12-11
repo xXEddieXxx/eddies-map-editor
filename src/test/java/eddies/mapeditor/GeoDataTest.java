@@ -173,9 +173,9 @@ final class GeoDataTest {
     assertThat(in.get(1).polygons()).as("B's islet at 30° left out").hasSize(1);
   }
 
-  @DisplayName("Natural Earth is built in; France and Germany's shared border is drawn once")
+  @DisplayName("Natural Earth is built in; France and Germany come as a region each, on the sheet")
   @Test
-  void drawsSharedBorderOnce() {
+  void drawsCountriesAsRegions() {
     // given
     final List<Country> pair =
         GeoData.builtIn().stream()
@@ -185,38 +185,24 @@ final class GeoDataTest {
     final Fit fit = Fit.of(europe, Projection.MERCATOR, new Dimension(4000, 3000));
 
     // when
-    final GeoData.Drawing drawing = GeoData.drawing(GeoData.in(pair, europe), fit, 600);
+    final GeoData.Drawing drawing = GeoData.drawing(GeoData.in(pair, europe), fit);
 
     // then
     assertThat(GeoData.builtIn()).as("about 240 countries").hasSizeGreaterThan(200);
-    assertThat(pair).as("both found").hasSize(2);
-    final List<Set<Long>> perCountry = new ArrayList<>();
-    for (final String name : List.of("France", "Germany")) {
-      final Set<Long> edges = new HashSet<>();
-      GeoData.drawing(
-              GeoData.in(pair.stream().filter(c -> c.name().equals(name)).toList(), europe),
-              fit,
-              600)
-          .lines()
-          .forEach(line -> edges.addAll(edges(line)));
-      perCountry.add(edges);
-    }
-    final Set<Long> shared = new HashSet<>(perCountry.get(0));
-    shared.retainAll(perCountry.get(1));
-    assertThat(shared).as("France and Germany have edges in common").hasSizeGreaterThan(10);
-    final List<Long> drawn =
-        drawing.lines().stream().flatMap(line -> edges(line).stream()).toList();
-    assertThat(drawn).as("no edge drawn twice").doesNotHaveDuplicates();
-    assertThat(drawn)
-        .as("every edge of either drawn")
-        .hasSize(perCountry.get(0).size() + perCountry.get(1).size() - shared.size());
-    assertThat(drawing.names())
-        .as("a name each, inside the sheet")
-        .hasSize(2)
+    assertThat(drawing.countries())
+        .extracting(GeoData.Region::name)
+        .as("a region each")
+        .containsExactlyInAnyOrder("France", "Germany");
+    assertThat(drawing.countries())
+        .as("inside the sheet")
         .allSatisfy(
-            name ->
-                assertThat(new java.awt.Rectangle(4000, 3000).contains(((Labels.Text) name).at()))
+            c ->
+                assertThat(new java.awt.Rectangle(4000, 3000).contains(c.shape().getBounds()))
                     .isTrue());
+    final GeoData.Region france =
+        drawing.countries().stream().filter(c -> c.name().equals("France")).findFirst().get();
+    final java.awt.geom.Point2D paris = fit.at(2.35, 48.86);
+    assertThat(france.shape().contains(paris)).as("Paris in France").isTrue();
   }
 
   @DisplayName("The dialog lists only countries in the area and draws those ticked")
@@ -246,7 +232,7 @@ final class GeoDataTest {
         .as("only the one ticked")
         .containsExactly("France");
     assertThat(request.parts())
-        .as("land, borders and names at first")
+        .as("land and countries as territories at first")
         .containsExactlyInAnyOrder(GeoData.Part.values());
     assertThat(valid).as("one ticked may be drawn").isTrue();
     assertThat(dialog[0].isValid()).as("none ticked, nothing to draw").isFalse();
@@ -263,7 +249,7 @@ final class GeoDataTest {
             "[[[5, 0], [5, 10], [15, 10], [15, 0], [5, 0]]]");
 
     // when
-    final java.awt.Shape land = GeoData.drawing(countries, givenFit(), 30).landShape();
+    final java.awt.Shape land = GeoData.drawing(countries, givenFit()).landShape();
 
     // then
     assertThat(land.contains(125, 100)).as("the overlap is land").isTrue();
@@ -272,9 +258,9 @@ final class GeoDataTest {
     assertThat(land.contains(70, 100)).as("A's hole stays sea").isFalse();
   }
 
-  @DisplayName("An island under the least area is land without lines or a name")
+  @DisplayName("Every country with a ring on the sheet is a region, also a small island")
   @Test
-  void smallIslandIsLandOnly() throws Exception {
+  void smallIslandIsARegion() throws Exception {
     // given A, a square of 100 x 100 px, and B, an islet of 3 x 3 px
     final List<Country> countries =
         givenPolygons(
@@ -282,42 +268,14 @@ final class GeoDataTest {
             "[[[15, 5], [15.3, 5], [15.3, 5.3], [15, 5.3], [15, 5]]]");
 
     // when
-    final GeoData.Drawing drawing = GeoData.drawing(countries, givenFit(), 30);
+    final GeoData.Drawing drawing = GeoData.drawing(countries, givenFit());
 
     // then
     assertThat(drawing.land()).as("both are land").hasSize(2);
-    assertThat(drawing.lines().stream().flatMap(List::stream))
-        .as("lines only around A")
-        .allSatisfy(p -> assertThat(p.x).isBetween(50, 150));
-    assertThat(drawing.names())
-        .extracting(name -> ((Labels.Text) name).text())
-        .as("a name for A alone")
-        .containsExactly("A");
-  }
-
-  @DisplayName("With the land painted, coast edges are left out; without it they are drawn")
-  @Test
-  void coastEdgesOnlyWithoutLand() {
-    // given land at x 50 to 149, a line across it at x 100 and one along its coast at x 50
-    final java.awt.image.BufferedImage land =
-        new java.awt.image.BufferedImage(300, 200, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
-    final java.awt.Graphics2D g = land.createGraphics();
-    g.setColor(java.awt.Color.WHITE);
-    g.fillRect(50, 0, 100, 200);
-    g.dispose();
-    final List<List<Point>> lines =
-        List.of(
-            List.of(new Point(100, 20), new Point(100, 180)),
-            List.of(new Point(50, 20), new Point(50, 180)));
-
-    // when
-    final PointCells.Borders inland = GeoData.inlandBorders(lines, land);
-    final PointCells.Borders all = GeoData.borders(lines, land);
-
-    // then
-    assertThat(inland.line()[100 * 300 + 100]).as("the border inland drawn").isTrue();
-    assertThat(inland.line()[100 * 300 + 50]).as("the coast left to the land's line").isFalse();
-    assertThat(all.line()[100 * 300 + 50]).as("without land, the coast drawn").isTrue();
+    assertThat(drawing.countries())
+        .extracting(GeoData.Region::name)
+        .as("a region each: Draw finds which keep an area")
+        .containsExactly("A", "B");
   }
 
   @DisplayName("Malformed GeoJSON is refused or skipped, never a crash")

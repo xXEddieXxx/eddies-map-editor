@@ -71,7 +71,9 @@ final class SidebarTest {
     assertThat(chosen).as("no tool chosen again: the window shows it already").isEmpty();
   }
 
-  @DisplayName("A group's name is bigger than its tools' names and in the text color, to be seen")
+  @DisplayName(
+      "A group's name stands in small capitals, as a panel's sections, and in the text color, to"
+          + " be seen")
   @Test
   void groupNamesStandOut() throws Exception {
     // given
@@ -93,9 +95,15 @@ final class SidebarTest {
               .orElseThrow();
 
       // then
-      assertThat(group.getFont().getSize())
-          .as("a step above the tools' names")
-          .isGreaterThan(row(sidebar, "Territories").getFont().getSize());
+      final JLabel capitals = new JLabel("MAP");
+      capitals.setFont(group.getFont());
+      assertThat(
+              group.getPreferredSize().width - group.getInsets().left - group.getInsets().right)
+          .as("shown in capitals, its name kept as written")
+          .isEqualTo(capitals.getPreferredSize().width);
+      assertThat(group.getMaximumSize().width)
+          .as("and as wide for a layout that asks for its most: no capital is cut")
+          .isEqualTo(group.getPreferredSize().width);
       assertThat(group.getForeground())
           .as("in the text color, not the grey of secondary text")
           .isNotEqualTo(Theme.getSecondaryTextColor());

@@ -76,6 +76,9 @@ final class OtherMapTest {
     g.fillRect(160, 40, 10, 10);
     g.setColor(Color.BLACK);
     g.fillRect(101, 20, 4, 60);
+    // A's coast, 2 px, as maps draw one
+    g.drawRect(20, 20, 80, 59);
+    g.drawRect(21, 21, 78, 57);
     g.dispose();
     Files.createDirectories(map.resolve("baseTiles"));
     ImageIO.write(tile, "png", map.resolve("baseTiles/0_0.png").toFile());

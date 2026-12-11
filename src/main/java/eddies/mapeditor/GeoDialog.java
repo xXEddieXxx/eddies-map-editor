@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -44,7 +45,7 @@ import javax.swing.SwingWorker;
 import javax.swing.Timer;
 
 /**
- * Draw's *Borders from geodata…*: where the borders come from (Natural Earth's countries built
+ * Draw's *A base map…*: where the borders come from (Natural Earth's countries built
  * in, or a GeoJSON file and which property names them), the area of the world, the projection, the
  * countries in the area to draw, previewed on the sheet's shape, and what to draw of them.
  */
@@ -69,8 +70,7 @@ final class GeoDialog {
   private final JPanel countriesBox = new JPanel(new BorderLayout());
   private final JLabel countLine = Theme.newSecondaryLabel(" ");
   private final JCheckBox land = new JCheckBox("Land", true);
-  private final JCheckBox borders = new JCheckBox("Borders", true);
-  private final JCheckBox names = new JCheckBox("Names", true);
+  private final JCheckBox territories = new JCheckBox("Countries as territories", true);
   private final Preview preview = new Preview();
   private final JButton choose = new JButton("Choose…");
   private final JProgressBar reading = new JProgressBar();
@@ -174,32 +174,28 @@ final class GeoDialog {
     content.add(Box.createVerticalStrut(Theme.GAP_S));
     content.add(middle);
     content.add(Box.createVerticalStrut(Theme.GAP_S));
-    for (final JCheckBox part : List.of(land, borders, names)) {
+    for (final JCheckBox part : List.of(land, territories)) {
       part.setOpaque(false);
       part.addActionListener(e -> changed.run());
     }
     land.setToolTipText("Paints the countries ticked as land, with coasts");
-    borders.setToolTipText(
-        "Draws their borders as lines, a border two countries share once; with Land only the"
-            + " borders between land, as the coasts are lines already");
-    names.setToolTipText(
-        "Done names each country's territory after it; the names show in Draw, not in the map");
+    territories.setToolTipText(
+        "Each country's borders drawn as lines and its name set; Done makes them territories");
     content.add(
         row(
             new JLabel("Draw"),
             land,
-            borders,
             Help.with(
-                names,
+                territories,
                 "The countries ticked are cut to the area and fitted into the map, kept in shape"
                     + " and centered. Mercator keeps shapes but grows the far north and south;"
                     + " Miller grows them less, for the world; Equirectangular keeps degrees"
-                    + " equal. Islands smaller than Make territories keeps (the map's pixels /"
-                    + " 20,000) are painted as land but get no border or name: they belong to the"
-                    + " sea zone around them. Names are kept for Done, which names each"
-                    + " country's territory after its name; they are not drawn into the map."
-                    + " Land, borders and names are a step each, so Undo takes them back one by"
-                    + " one.")));
+                    + " equal. Each country's borders are drawn as lines, on land only, and its"
+                    + " name set inside it; Done makes them territories, further pieces such as"
+                    + " islands numbered, eg Italy 2. Countries too small for a territory of their"
+                    + " own, as Done would find them, are land of their neighbour or, alone, of"
+                    + " the sea zone around them. Land and borders are a step each, so Undo takes"
+                    + " them back one by one.")));
     usePreset(Preset.EUROPE);
   }
 
@@ -264,11 +260,8 @@ final class GeoDialog {
     if (land.isSelected()) {
       parts.add(Part.LAND);
     }
-    if (borders.isSelected()) {
-      parts.add(Part.BORDERS);
-    }
-    if (names.isSelected()) {
-      parts.add(Part.NAMES);
+    if (territories.isSelected()) {
+      parts.add(Part.TERRITORIES);
     }
     return parts;
   }
@@ -332,7 +325,7 @@ final class GeoDialog {
           (all == GeoData.builtIn() ? builtIn : fromFile).setSelected(true);
           Dialogs.warn(
               parent,
-              "Borders from geodata",
+              "A base map",
               chosen.get().getFileName()
                   + " was not read.\n"
                   + Optional.ofNullable(e.getCause()).map(Throwable::getMessage).orElse(""));
@@ -462,40 +455,60 @@ final class GeoDialog {
 
     @Override
     protected void paintComponent(final Graphics graphics) {
-      final Graphics2D g = (Graphics2D) graphics.create();
-      g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
       final Dimension size = getPreferredSize();
-      g.setColor(MapCanvas.SEA);
-      g.fillRect(0, 0, size.width, size.height);
-      if (extent().isValid()) {
-        final Fit fit = Fit.of(extent(), (Projection) projection.getSelectedItem(), size);
-        g.setStroke(new BasicStroke(0.6f));
-        for (final Country country : inArea) {
-          final Path2D shape = new Path2D.Float(Path2D.WIND_EVEN_ODD);
-          country.polygons().forEach(p -> p.forEach(ring -> add(shape, ring, fit)));
-          if (!unticked.contains(country.name())) {
-            g.setColor(MapCanvas.LAND);
-            g.fill(shape);
-            g.setColor(Color.DARK_GRAY);
-          } else {
-            g.setColor(Color.GRAY);
-          }
-          g.draw(shape);
-        }
-      }
-      g.setColor(Color.DARK_GRAY);
-      g.drawRect(0, 0, size.width - 1, size.height - 1);
-      g.dispose();
+      paintCountries(
+          graphics,
+          size,
+          inArea,
+          extent().isValid()
+              ? Optional.of(Fit.of(extent(), (Projection) projection.getSelectedItem(), size))
+              : Optional.empty(),
+          unticked::contains);
     }
+  }
 
-    private static void add(final Path2D shape, final double[] ring, final Fit fit) {
-      final Point2D.Double first = fit.at(ring[0], ring[1]);
-      shape.moveTo(first.x, first.y);
-      for (int i = 2; i < ring.length; i += 2) {
-        final Point2D.Double at = fit.at(ring[i], ring[i + 1]);
-        shape.lineTo(at.x, at.y);
-      }
-      shape.closePath();
+  /**
+   * The countries on a sheet of the size, as fitted, those not left out as land; the wizard's
+   * base map shows them so too.
+   */
+  static void paintCountries(
+      final Graphics graphics,
+      final Dimension size,
+      final List<Country> countries,
+      final Optional<Fit> fit,
+      final Predicate<String> leftOut) {
+    final Graphics2D g = (Graphics2D) graphics.create();
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    g.setColor(MapCanvas.SEA);
+    g.fillRect(0, 0, size.width, size.height);
+    fit.ifPresent(
+        on -> {
+          g.setStroke(new BasicStroke(0.6f));
+          for (final Country country : countries) {
+            final Path2D shape = new Path2D.Float(Path2D.WIND_EVEN_ODD);
+            country.polygons().forEach(p -> p.forEach(ring -> add(shape, ring, on)));
+            if (!leftOut.test(country.name())) {
+              g.setColor(MapCanvas.LAND);
+              g.fill(shape);
+              g.setColor(Color.DARK_GRAY);
+            } else {
+              g.setColor(Color.GRAY);
+            }
+            g.draw(shape);
+          }
+        });
+    g.setColor(Color.DARK_GRAY);
+    g.drawRect(0, 0, size.width - 1, size.height - 1);
+    g.dispose();
+  }
+
+  private static void add(final Path2D shape, final double[] ring, final Fit fit) {
+    final Point2D.Double first = fit.at(ring[0], ring[1]);
+    shape.moveTo(first.x, first.y);
+    for (int i = 2; i < ring.length; i += 2) {
+      final Point2D.Double at = fit.at(ring[i], ring[i + 1]);
+      shape.lineTo(at.x, at.y);
     }
+    shape.closePath();
   }
 }

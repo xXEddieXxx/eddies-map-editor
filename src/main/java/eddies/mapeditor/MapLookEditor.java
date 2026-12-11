@@ -439,7 +439,7 @@ final class MapLookEditor implements Editor {
     return fitting(swatch, hex, change);
   }
 
-  private static Icon swatchOf(final Color color) {
+  static Icon swatchOf(final Color color) {
     return new Icon() {
       @Override
       public void paintIcon(final Component c, final Graphics g, final int x, final int y) {

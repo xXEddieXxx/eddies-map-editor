@@ -13,6 +13,7 @@ import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
+import java.awt.image.DataBufferUShort;
 import java.awt.image.WritableRaster;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -409,6 +410,12 @@ final class MapPicture {
     return lines;
   }
 
+  /** The pixels of the picture's lines, row by row, as {@link #detect} parts areas by them. */
+  static boolean[] linesOf(final BufferedImage image) {
+    final int w = image.getWidth();
+    return lines(image.getRGB(0, 0, w, image.getHeight(), null, 0, w), w, image.getHeight());
+  }
+
   /** The luminance of a pixel, -1 outside the picture. */
   @FunctionalInterface
   private interface Luminance {
@@ -447,6 +454,380 @@ final class MapPicture {
    */
   static Optional<BufferedImage> withoutLines(
       final BufferedImage image, final List<Point> stroke, final int width) {
+    return withoutLines(image, stroke, width, (x, y) -> true);
+  }
+
+  /** Which of a picture's line pixels an eraser may take, eg only those between two seas. */
+  interface Erasable {
+    boolean at(int x, int y);
+  }
+
+  /**
+   * The line pixels that part two areas of one side, land or sea: what Draw's eraser takes in the
+   * step of that side, and what its band marks. A rule without a width: a line pixel lies between
+   * the two nearest distinct regions around it, a region being a connected piece of pixels that
+   * are no line, of the side its own pixels have (water or not, which {@code land} says for
+   * sure only where no line is). It goes only if every region found for it, the nearest and the
+   * second where there is one within {@value #REGION_REACH} px, is of the side, and it is no
+   * pixel of a coast: of a shortest crossing from the sea to the land over line pixels alone
+   * ({@link #coastOf}), which is the coast's ring whatever its width and direction, also where a
+   * thin border meets a wide coast and the ring's inner pixels are nearer to the two lands than
+   * to the sea. So a line between two sea zones goes in the sea's step and a coast never; an
+   * islet's coast stays; a loose line inside one region goes. Where a border meets the coast,
+   * its pixels nearer to the sea than to the second land stay, a wedge at most about as deep as
+   * the border is wide: there the sea is one of the two nearest.
+   *
+   * <p>Worked out in squares of the picture as they are asked for, each from the regions in
+   * and around it, so only what lies under an eraser's band is looked at.
+   *
+   * @param at the picture's corner in the map, eg of a part of a big picture; the pixels asked
+   *     are the picture's
+   */
+  static Erasable linesOf(
+      final BufferedImage picture, final Point at, final BufferedImage land, final Surface side) {
+    final java.util.Map<Long, boolean[]> squares = new java.util.HashMap<>();
+    return (x, y) -> {
+      if (x < 0 || y < 0 || x >= picture.getWidth() || y >= picture.getHeight()) {
+        return false;
+      }
+      final int sx = x / REGION_SQUARE;
+      final int sy = y / REGION_SQUARE;
+      final boolean[] square =
+          squares.computeIfAbsent(
+              ((long) sy << 32) | sx,
+              key ->
+                  partingOf(
+                      picture, at, land, side, sx * REGION_SQUARE, sy * REGION_SQUARE));
+      return square[y % REGION_SQUARE * REGION_SQUARE + x % REGION_SQUARE];
+    };
+  }
+
+  // how far around a line pixel its regions are looked for, and the squares worked out at once
+  private static final int REGION_REACH = 24;
+  private static final int REGION_SQUARE = 64;
+
+  /**
+   * For a square of the picture, which of its line pixels part two regions of the side alone
+   * ({@link #linesOf}): the regions labelled in the square grown by the reach, then for each
+   * line pixel the two nearest distinct ones, by true distance.
+   */
+  private static boolean[] partingOf(
+      final BufferedImage picture,
+      final Point at,
+      final BufferedImage land,
+      final Surface side,
+      final int left,
+      final int top) {
+    final Rectangle window =
+        new Rectangle(
+                left - REGION_REACH,
+                top - REGION_REACH,
+                REGION_SQUARE + 2 * REGION_REACH,
+                REGION_SQUARE + 2 * REGION_REACH)
+            .intersection(new Rectangle(picture.getWidth(), picture.getHeight()));
+    final int wide = window.width;
+    final int high = window.height;
+    // 0 a line pixel, else its region's number
+    final int[] region = new int[wide * high];
+    final boolean[] line = new boolean[wide * high];
+    for (int p = 0; p < line.length; p++) {
+      line[p] = isBorderAt(picture, window.x + p % wide, window.y + p / wide);
+    }
+    // whether each region is land, by the pixel it was found at
+    final List<Boolean> landRegion = new ArrayList<>(List.of(false));
+    final int[] open = new int[wide * high];
+    for (int p = 0; p < region.length; p++) {
+      if (line[p] || region[p] != 0) {
+        continue;
+      }
+      final int number = landRegion.size();
+      final int lx = window.x + p % wide + at.x;
+      final int ly = window.y + p / wide + at.y;
+      final boolean isLand =
+          lx >= 0 && ly >= 0 && lx < land.getWidth() && ly < land.getHeight() && isLand(land, lx, ly);
+      landRegion.add(isLand);
+      int last = 0;
+      open[last++] = p;
+      region[p] = number;
+      while (last > 0) {
+        final int q = open[--last];
+        final int qx = q % wide;
+        for (final int next :
+            new int[] {
+              qx > 0 ? q - 1 : -1, qx < wide - 1 ? q + 1 : -1, q - wide, q + wide
+            }) {
+          if (next >= 0 && next < region.length && !line[next] && region[next] == 0) {
+            region[next] = number;
+            open[last++] = next;
+          }
+        }
+      }
+    }
+    final List<Boolean> ofSide =
+        landRegion.stream().map(isLand -> isLand == (side == Surface.LAND)).toList();
+    final boolean[] coast = coastOf(region, line, wide, high, landRegion);
+    final boolean[] parting = new boolean[REGION_SQUARE * REGION_SQUARE];
+    for (int y = Math.max(top, window.y); y < Math.min(top + REGION_SQUARE, window.y + high); y++) {
+      for (int x = Math.max(left, window.x);
+          x < Math.min(left + REGION_SQUARE, window.x + wide);
+          x++) {
+        final int wx = x - window.x;
+        final int wy = y - window.y;
+        if (line[wy * wide + wx] && !coast[wy * wide + wx]) {
+          parting[(y - top) * REGION_SQUARE + x - left] =
+              partsOfSide(region, wide, high, wx, wy, ofSide);
+        }
+      }
+    }
+    return parting;
+  }
+
+  // a pixel's place between a shore and its land counts as on their crossing up to this much
+  // longer a way than the straight one: the slack of pixels, under one of them
+  private static final double CROSSING_SLACK = 0.6;
+  // and by how much a coast may be wider under a meeting line than beside it: a pixel's slack
+  // on a slanted coast
+  private static final double GROWING_SLACK = 1.0;
+
+  /**
+   * The line pixels of the coasts in a window: for each sea pixel at a line, the land pixels
+   * nearest to it, and where only line pixels lie between the two, every line pixel on that
+   * crossing. A width is never asked: the crossing is as long as the coast is wide there.
+   */
+  private static boolean[] coastOf(
+      final int[] region,
+      final boolean[] line,
+      final int wide,
+      final int high,
+      final List<Boolean> landRegion) {
+    final boolean[] coast = new boolean[line.length];
+    // for a coast pixel, how long the crossing is that it lies on: the coast's width there and 1
+    final double[] crossing = new double[line.length];
+    final List<int[]> nearest = new ArrayList<>();
+    for (int sy = 0; sy < high; sy++) {
+      for (int sx = 0; sx < wide; sx++) {
+        final int here = region[sy * wide + sx];
+        if (here == 0 || landRegion.get(here) || !atLine(line, wide, high, sx, sy)) {
+          continue;
+        }
+        // the land pixels nearest to this shore pixel, all that are equally near
+        nearest.clear();
+        long least = Long.MAX_VALUE;
+        for (int r = 1; r <= REGION_REACH && (long) r * r <= least; r++) {
+          for (int dy = -r; dy <= r; dy++) {
+            final int step = Math.abs(dy) == r ? 1 : 2 * r;
+            for (int dx = -r; dx <= r; dx += step) {
+              final int qx = sx + dx;
+              final int qy = sy + dy;
+              if (qx < 0 || qy < 0 || qx >= wide || qy >= high) {
+                continue;
+              }
+              final int found = region[qy * wide + qx];
+              final long far = (long) dx * dx + (long) dy * dy;
+              if (found != 0 && landRegion.get(found) && far <= least) {
+                if (far < least) {
+                  nearest.clear();
+                  least = far;
+                }
+                nearest.add(new int[] {qx, qy});
+              }
+            }
+          }
+        }
+        for (final int[] landAt : nearest) {
+          if (crossesLinesOnly(line, wide, sx, sy, landAt[0], landAt[1])) {
+            markCrossing(coast, crossing, line, wide, high, sx, sy, landAt[0], landAt[1]);
+          }
+        }
+      }
+    }
+    growUnderLines(coast, crossing, region, line, wide, high, landRegion);
+    return coast;
+  }
+
+  /**
+   * The coast where a line meets it: there no shore pixel lies straight across, so no crossing
+   * passes. From the crossings beside, the coast goes on over the line pixels next to it that are
+   * no deeper from the sea, and no farther from the land, than the coast is wide there; the
+   * meeting line's own pixels, beyond the coast on either side, are farther from one of the two.
+   */
+  private static void growUnderLines(
+      final boolean[] coast,
+      final double[] crossing,
+      final int[] region,
+      final boolean[] line,
+      final int wide,
+      final int high,
+      final List<Boolean> landRegion) {
+    final int[] open = new int[line.length];
+    int last = 0;
+    for (int p = 0; p < coast.length; p++) {
+      if (coast[p]) {
+        open[last++] = p;
+      }
+    }
+    while (last > 0) {
+      final int q = open[--last];
+      final int qx = q % wide;
+      final int qy = q / wide;
+      // as wide as the coast beside: the crossing's length less the shore pixel, and the slack
+      final double widest = crossing[q] - 1 + GROWING_SLACK;
+      for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+          final int x = qx + dx;
+          final int y = qy + dy;
+          if (x < 0 || y < 0 || x >= wide || y >= high) {
+            continue;
+          }
+          final int p = y * wide + x;
+          if (line[p]
+              && !coast[p]
+              && nearestOf(region, wide, high, landRegion, x, y, false) <= widest
+              && nearestOf(region, wide, high, landRegion, x, y, true) <= widest) {
+            coast[p] = true;
+            crossing[p] = crossing[q];
+            open[last++] = p;
+          }
+        }
+      }
+    }
+  }
+
+  // how far the nearest pixel of a land region, or of a sea region, is; endless for none near
+  private static double nearestOf(
+      final int[] region,
+      final int wide,
+      final int high,
+      final List<Boolean> landRegion,
+      final int x,
+      final int y,
+      final boolean ofLand) {
+    long least = Long.MAX_VALUE;
+    for (int r = 1; r <= REGION_REACH && (long) r * r <= least; r++) {
+      for (int dy = -r; dy <= r; dy++) {
+        final int step = Math.abs(dy) == r ? 1 : 2 * r;
+        for (int dx = -r; dx <= r; dx += step) {
+          final int qx = x + dx;
+          final int qy = y + dy;
+          if (qx < 0 || qy < 0 || qx >= wide || qy >= high) {
+            continue;
+          }
+          final int found = region[qy * wide + qx];
+          if (found != 0 && landRegion.get(found) == ofLand) {
+            least = Math.min(least, (long) dx * dx + (long) dy * dy);
+          }
+        }
+      }
+    }
+    return least == Long.MAX_VALUE ? Double.POSITIVE_INFINITY : Math.sqrt(least);
+  }
+
+  private static boolean atLine(
+      final boolean[] line, final int wide, final int high, final int x, final int y) {
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        final int qx = x + dx;
+        final int qy = y + dy;
+        if (qx >= 0 && qy >= 0 && qx < wide && qy < high && line[qy * wide + qx]) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // whether only line pixels lie on the straight way between the two pixels
+  private static boolean crossesLinesOnly(
+      final boolean[] line, final int wide, final int ax, final int ay, final int bx, final int by) {
+    final int steps = 2 * Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+    for (int i = 1; i < steps; i++) {
+      final int x = (int) Math.round(ax + (bx - ax) * (double) i / steps);
+      final int y = (int) Math.round(ay + (by - ay) * (double) i / steps);
+      if ((x != ax || y != ay) && (x != bx || y != by) && !line[y * wide + x]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static void markCrossing(
+      final boolean[] coast,
+      final double[] crossing,
+      final boolean[] line,
+      final int wide,
+      final int high,
+      final int ax,
+      final int ay,
+      final int bx,
+      final int by) {
+    final double straight = Math.hypot(bx - ax, by - ay);
+    for (int y = Math.max(0, Math.min(ay, by) - 1); y <= Math.min(high - 1, Math.max(ay, by) + 1); y++) {
+      for (int x = Math.max(0, Math.min(ax, bx) - 1); x <= Math.min(wide - 1, Math.max(ax, bx) + 1); x++) {
+        if (line[y * wide + x]
+            && Math.hypot(x - ax, y - ay) + Math.hypot(x - bx, y - by)
+                <= straight + CROSSING_SLACK) {
+          // of two crossings the longer one: where the coast is wider, more of it is coast
+          crossing[y * wide + x] =
+              coast[y * wide + x] ? Math.max(crossing[y * wide + x], straight) : straight;
+          coast[y * wide + x] = true;
+        }
+      }
+    }
+  }
+
+  // whether the two nearest distinct regions around the line pixel, or its one, are of the side
+  private static boolean partsOfSide(
+      final int[] region,
+      final int wide,
+      final int high,
+      final int x,
+      final int y,
+      final List<Boolean> ofSide) {
+    int first = 0;
+    int second = 0;
+    long nearest = Long.MAX_VALUE;
+    long next = Long.MAX_VALUE;
+    // rings of growing reach: none nearer than a ring's own reach is still to come
+    for (int r = 1; r <= REGION_REACH && (long) r * r <= next; r++) {
+      for (int dy = -r; dy <= r; dy++) {
+        final int step = Math.abs(dy) == r ? 1 : 2 * r;
+        for (int dx = -r; dx <= r; dx += step) {
+          final int qx = x + dx;
+          final int qy = y + dy;
+          if (qx < 0 || qy < 0 || qx >= wide || qy >= high) {
+            continue;
+          }
+          final int found = region[qy * wide + qx];
+          if (found == 0) {
+            continue;
+          }
+          final long far = (long) dx * dx + (long) dy * dy;
+          if (found == first) {
+            nearest = Math.min(nearest, far);
+          } else if (far < nearest) {
+            second = first;
+            next = nearest;
+            first = found;
+            nearest = far;
+          } else if (far < next) {
+            second = found;
+            next = far;
+          }
+        }
+      }
+    }
+    return first != 0 && ofSide.get(first) && (second == 0 || ofSide.get(second));
+  }
+
+  /**
+   * As {@link #withoutLines(BufferedImage, List, int)}, but only the line pixels that may go:
+   * the others under the stroke stay as they are.
+   */
+  static Optional<BufferedImage> withoutLines(
+      final BufferedImage image,
+      final List<Point> stroke,
+      final int width,
+      final Erasable erasable) {
     final Rectangle picture = new Rectangle(image.getWidth(), image.getHeight());
     final Path2D path = new Path2D.Double();
     path.moveTo(stroke.getFirst().x, stroke.getFirst().y);
@@ -461,6 +842,10 @@ final class MapPicture {
       return Optional.empty();
     }
     final boolean[] under = strokeMask(path, width, within);
+    for (int p = 0; p < under.length; p++) {
+      under[p] =
+          under[p] && erasable.at(within.x + p % within.width, within.y + p / within.width);
+    }
     final boolean[] near = strokeMask(path, width + 2 * MAX_ERASED_LINE, within);
     BufferedImage erased = image;
     // a line's smoothed edge may be left as a thinner line: taken out too
@@ -510,6 +895,145 @@ final class MapPicture {
     return erased == image ? Optional.empty() : Optional.of(erased);
   }
 
+  /**
+   * A copy of the part of the picture with a territory's borders moved, as Reshape gives it land
+   * of its neighbours: the lines that were between them where it is now on both sides go (as
+   * {@link #withoutLines(BufferedImage, Rectangle, boolean[])}), and lines in the style are drawn
+   * where it now meets them; coasts and borders with others stay. Empty for no change.
+   *
+   * @param at where the part starts in the picture
+   * @param box what may change, in the picture's pixels
+   * @param before the territory's area first, then its neighbours', before, then every other
+   *     territory there, which stays as it is: first those lying over them, eg an island, then
+   *     those under them, eg a sea zone whose outline covers an island they share
+   * @param after the same after, empty for a neighbour taken whole
+   * @param involved how many of them are the territory and its neighbours
+   * @param lyingOver how many of the others lie over them
+   */
+  static Optional<BufferedImage> withMovedBorders(
+      final BufferedImage part,
+      final Point at,
+      final Rectangle box,
+      final List<Area> before,
+      final List<Area> after,
+      final int involved,
+      final int lyingOver,
+      final LineStyle style) {
+    final Rectangle within =
+        new Rectangle(box.x - at.x, box.y - at.y, box.width, box.height)
+            .intersection(new Rectangle(part.getWidth(), part.getHeight()));
+    if (within.isEmpty()) {
+      return Optional.empty();
+    }
+    final int w = within.width;
+    final int[] old = owners(before, involved, lyingOver, at, within);
+    final int[] now = owners(after, involved, lyingOver, at, within);
+    final int wide = Math.max(1, style.width());
+    final int reach = wide + 1;
+    final boolean[] wasOwn = new boolean[old.length];
+    final boolean[] wasOthers = new boolean[old.length];
+    final boolean[] changed = new boolean[old.length];
+    final boolean[] notOwn = new boolean[old.length];
+    final boolean[] own = new boolean[old.length];
+    final boolean[] others = new boolean[old.length];
+    for (int p = 0; p < old.length; p++) {
+      wasOwn[p] = old[p] == 1;
+      wasOthers[p] = old[p] > 1 && old[p] <= involved;
+      changed[p] = old[p] != now[p];
+      own[p] = now[p] == 1;
+      notOwn[p] = !own[p];
+      others[p] = now[p] > 1 && now[p] <= involved;
+    }
+    // the old lines between them, now inside the territory, a line's reach from anything else
+    // the old line lay between their outlines, which may be a pixel or so apart
+    final boolean[] nearWasOwn = dilated(wasOwn, w, reach);
+    final boolean[] nearWasOthers = dilated(wasOthers, w, reach);
+    final boolean[] nearOld = new boolean[old.length];
+    for (int p = 0; p < old.length; p++) {
+      nearOld[p] = nearWasOwn[p] && nearWasOthers[p];
+    }
+    final boolean[] nearElse = dilated(notOwn, w, reach);
+    // only by what changed, as the box's edge does not see what lies beyond it
+    final boolean[] nearChanged = dilated(changed, w, 2 * reach);
+    final boolean[] among = new boolean[old.length];
+    boolean any = false;
+    for (int p = 0; p < among.length; p++) {
+      among[p] = nearOld[p] && !nearElse[p] && nearChanged[p];
+      any |= among[p];
+    }
+    BufferedImage result = part;
+    if (any) {
+      result = withoutLines(part, within, among).orElse(part);
+    }
+    // the new line where it meets them, the wider half on its side
+    final boolean[] nearChange = dilated(changed, w, wide + 2);
+    final boolean[] nearOthers = dilated(others, w, (wide + 1) / 2);
+    final boolean[] nearOwn = dilated(own, w, wide / 2);
+    final int rgb = style.color().getRGB();
+    for (int p = 0; p < old.length; p++) {
+      if (nearChange[p] && (own[p] && nearOthers[p] || others[p] && nearOwn[p])) {
+        final int x = within.x + p % w;
+        final int y = within.y + p / w;
+        if (result.getRGB(x, y) != rgb) {
+          if (result == part) {
+            result = copyOf(part);
+          }
+          result.setRGB(x, y, rgb);
+        }
+      }
+    }
+    return result == part ? Optional.empty() : Optional.of(result);
+  }
+
+  /**
+   * Per pixel of the box the number of the area it lies in, 1 for the first, 0 for none: those
+   * under the involved ones lose to them, of the involved ones the first wins, eg the territory,
+   * and those lying over them win, eg an island in a sea zone.
+   */
+  private static int[] owners(
+      final List<Area> areas,
+      final int involved,
+      final int lyingOver,
+      final Point at,
+      final Rectangle within) {
+    final int[] owner = new int[within.width * within.height];
+    final List<Integer> order = new ArrayList<>();
+    for (int i = involved + lyingOver; i < areas.size(); i++) {
+      order.add(i);
+    }
+    for (int i = involved - 1; i >= 0; i--) {
+      order.add(i);
+    }
+    for (int i = involved; i < involved + lyingOver; i++) {
+      order.add(i);
+    }
+    for (final int i : order) {
+      final BufferedImage mask =
+          new BufferedImage(within.width, within.height, BufferedImage.TYPE_BYTE_GRAY);
+      final Graphics2D g = mask.createGraphics();
+      g.translate(-within.x - at.x, -within.y - at.y);
+      g.setColor(Color.WHITE);
+      g.fill(areas.get(i));
+      g.dispose();
+      final byte[] gray = ((DataBufferByte) mask.getRaster().getDataBuffer()).getData();
+      for (int p = 0; p < gray.length; p++) {
+        if (gray[p] != 0) {
+          owner[p] = i + 1;
+        }
+      }
+    }
+    return owner;
+  }
+
+  static BufferedImage copyOf(final BufferedImage picture) {
+    final BufferedImage copy =
+        new BufferedImage(picture.getWidth(), picture.getHeight(), BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = copy.createGraphics();
+    g.drawImage(picture, 0, 0, null);
+    g.dispose();
+    return copy;
+  }
+
   /** The pixels within so many pixels, across or down, of one that is set; rows of this width. */
   static boolean[] dilated(final boolean[] set, final int width, final int by) {
     final int height = width == 0 ? 0 : set.length / width;
@@ -544,7 +1068,7 @@ final class MapPicture {
   }
 
   /** The box's pixels a stroke of this width along the path covers. */
-  private static boolean[] strokeMask(final Path2D path, final int width, final Rectangle box) {
+  static boolean[] strokeMask(final Path2D path, final int width, final Rectangle box) {
     final BufferedImage mask =
         new BufferedImage(box.width, box.height, BufferedImage.TYPE_BYTE_GRAY);
     final Graphics2D g = mask.createGraphics();
@@ -691,9 +1215,60 @@ final class MapPicture {
         found.connections());
   }
 
+  /**
+   * The areas {@link #detect(BufferedImage, Collection)} finds, pixel by pixel, eg to show them
+   * while the picture is still drawn.
+   *
+   * @param numbers each pixel's area, 16-bit gray: its place in the list + 1, 0 where none is; grown
+   *     into the lines around them, so areas side by side meet
+   */
+  record Areas(List<DetectedTerritory> territories, BufferedImage numbers) {}
+
+  static Areas areas(final BufferedImage image, final Collection<Point> known) {
+    return new MapPicture(image, minArea(image), List.copyOf(known)).areas();
+  }
+
+  private Areas areas() {
+    final Map<Integer, Integer> rank = new HashMap<>();
+    final List<DetectedTerritory> found = traced(keptRegions(), rank);
+    // lines wider than the outlines reach into are closed too
+    grow();
+    // a number has 16 bits; minArea leaves about 20,000 areas at most, the rest is for the case
+    // that a map knows very many small ones
+    final int most = Math.min(found.size(), 0xFFFF);
+    final BufferedImage numbers = TerritoryLayer.newPixels(width, height);
+    final short[] to = ((DataBufferUShort) numbers.getRaster().getDataBuffer()).getData();
+    final int[] numberOf = new int[rank.keySet().stream().mapToInt(l -> l + 1).max().orElse(1)];
+    rank.forEach((label, place) -> numberOf[label] = place < most ? place + 1 : 0);
+    for (int p = 0; p < labels.length; p++) {
+      to[p] = labels[p] > 0 ? (short) numberOf[labels[p]] : 0;
+    }
+    return new Areas(found.subList(0, most), numbers);
+  }
+
   private DetectedMap detect() {
     final List<Region> kept = keptRegions();
     final List<int[]> touching = touching();
+    // a territory's place in the list, to name and order the connections
+    final Map<Integer, Integer> rank = new HashMap<>();
+    final List<DetectedTerritory> territories = traced(kept, rank);
+    final List<Neighbours> connections =
+        touching.stream()
+            .map(pair -> new int[] {rank.get(pair[0]), rank.get(pair[1])})
+            .map(pair -> new int[] {Math.min(pair[0], pair[1]), Math.max(pair[0], pair[1])})
+            .sorted(Comparator.<int[]>comparingInt(p -> p[0]).thenComparingInt(p -> p[1]))
+            .map(p -> new Neighbours(territories.get(p[0]).name(), territories.get(p[1]).name()))
+            .toList();
+    return new DetectedMap(new Dimension(width, height), territories, connections);
+  }
+
+  /**
+   * The kept areas with their outlines, top to bottom; grows them into the lines.
+   *
+   * @param rank gets each area's place in the list by its label
+   */
+  private List<DetectedTerritory> traced(
+      final List<Region> kept, final Map<Integer, Integer> rank) {
     final Map<Integer, Point> centers = new HashMap<>();
     kept.forEach(r -> centers.put(r.label(), center(r)));
     // traced from the first pixel of the grown area in scan order, which has none of it to the west
@@ -704,8 +1279,6 @@ final class MapPicture {
                 Comparator.<Region>comparingInt(r -> centers.get(r.label()).y)
                     .thenComparingInt(r -> centers.get(r.label()).x))
             .toList();
-    // a territory's place in the list, to name and order the connections
-    final Map<Integer, Integer> rank = new HashMap<>();
     final List<DetectedTerritory> territories = new ArrayList<>();
     int land = 0;
     int sea = 0;
@@ -719,14 +1292,7 @@ final class MapPicture {
               List.of(outline(region.label(), grown)),
               centers.get(region.label())));
     }
-    final List<Neighbours> connections =
-        touching.stream()
-            .map(pair -> new int[] {rank.get(pair[0]), rank.get(pair[1])})
-            .map(pair -> new int[] {Math.min(pair[0], pair[1]), Math.max(pair[0], pair[1])})
-            .sorted(Comparator.<int[]>comparingInt(p -> p[0]).thenComparingInt(p -> p[1]))
-            .map(p -> new Neighbours(territories.get(p[0]).name(), territories.get(p[1]).name()))
-            .toList();
-    return new DetectedMap(new Dimension(width, height), territories, connections);
+    return territories;
   }
 
   /** Labels all areas and keeps those big enough; the others become 0 in the labels. */
@@ -1214,6 +1780,16 @@ final class MapPicture {
    * line belongs to its land, however wide; read in bands of rows, as the picture may be huge.
    */
   static BufferedImage landOf(final BufferedImage picture) {
+    return landOf(picture, Optional.empty());
+  }
+
+  /**
+   * As {@link #landOf(BufferedImage)}, a line pixel also land where the old land, scaled to the
+   * picture's size, says so: for a resized picture, whose coast lines may have grown wider than a
+   * line pixel looks, so painting over the old land later takes all of its coast.
+   */
+  static BufferedImage landOf(
+      final BufferedImage picture, final Optional<BufferedImage> oldLand) {
     final int w = picture.getWidth();
     final int h = picture.getHeight();
     final BufferedImage land = new BufferedImage(w, h, BufferedImage.TYPE_BYTE_BINARY);
@@ -1229,6 +1805,7 @@ final class MapPicture {
           final boolean isLand =
               isBorder(rgb)
                   ? landNear(pixels, w, to - from, x, y - from)
+                      || (oldLand.isPresent() && isLand(oldLand.get(), x, y))
                   : !isWater(rgb & 0xFFFFFF);
           raster.setSample(x, y, 0, isLand ? 1 : 0);
         }

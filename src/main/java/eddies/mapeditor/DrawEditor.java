@@ -1,6 +1,12 @@
 package eddies.mapeditor;
 
 import com.formdev.flatlaf.FlatClientProperties;
+import com.formdev.flatlaf.util.UIScale;
+import eddies.mapeditor.MakerIcon.Glyph;
+import eddies.mapeditor.MapPicture.Surface;
+import eddies.mapeditor.ReliefMaker.Look;
+import eddies.mapeditor.ReliefMaker.Touch;
+import java.awt.AWTEvent;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -10,32 +16,44 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.Graphics;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Image;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.awt.Shape;
+import java.awt.Toolkit;
+import java.awt.event.AWTEventListener;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.HierarchyEvent;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseEvent;
 import java.awt.geom.Area;
-import java.awt.geom.Rectangle2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.io.IOException;
+import java.io.Serial;
 import java.lang.ref.WeakReference;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,25 +63,30 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Random;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
-import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
 import javax.swing.ButtonModel;
-import javax.annotation.Nullable;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.ImageInputStream;
+import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -79,26 +102,30 @@ import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.JTextArea;
+import javax.swing.JTextField;
 import javax.swing.JToggleButton;
+import javax.swing.KeyStroke;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
+import javax.swing.UIManager;
+import javax.swing.border.EmptyBorder;
+import javax.swing.event.PopupMenuEvent;
+import javax.swing.event.PopupMenuListener;
 import javax.swing.text.DefaultFormatter;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.map.data.elements.Game;
 import org.triplea.swing.SwingComponents;
 import org.triplea.swing.WrapLayout;
-import eddies.mapeditor.MakerIcon.Glyph;
-import eddies.mapeditor.MapPicture.Surface;
-import eddies.mapeditor.ReliefMaker.Look;
-import eddies.mapeditor.ReliefMaker.Touch;
 
 /**
- * Draw: the map's land, sea and border lines painted on the map as in a paint program, what with
- * {@link Paint} and how with {@link Tool}, each stroke one step into the picture, land with a
+ * Draw: the map's land, sea and border lines painted on the map as in a paint program, in five
+ * {@link Step}s, each what it paints ({@link Paint}: land and sea in step 1, borders in steps 2
+ * and 3) with its own {@link Tool}s, each stroke one step into the picture, land with a
  * coast line where it meets sea ({@link MapProject#paintSurface}), borders snapped to the lines
- * near their ends ({@link TerritoriesEditor#drawSnapped}); then Make territories finds the areas,
- * as after Draw borders. The layer Terrain paints textures across
+ * near their ends ({@link BorderTools#drawSnapped}); then Make territories finds the areas,
+ * as after Territories' Borders. The layer Terrain paints textures across
  * borders ({@link MapProject#paintTerrain}), which the relief shows. The layer Labels & pictures
  * places texts, stamps, pictures and rivers over the map ({@link Labels}, {@link MapProject#setLabels}), which the
  * relief shows too.
@@ -115,6 +142,8 @@ final class DrawEditor implements Editor {
   private static final int TILE_COLUMNS = 4;
   // the chosen texture's tile on its button, as big as the map tools' glyphs
   private static final int ICON = Theme.MAP_TOOL_ICON;
+  // a drawn line with more pixels at sea than a border's end at the coast has, for step 5
+  private static final int SEA_LINE_PIXELS = 64;
   // the cells' preview is found on a grid of about so many pixels, so it follows each point fast
   private static final double PREVIEW_PIXELS = 500_000;
   // ends the reason a picture chosen as the reference was not taken
@@ -128,21 +157,27 @@ final class DrawEditor implements Editor {
   private static final int SNAP_MOST = 16;
   // how far beyond the lines' width a file's borders are laid onto lines near them
   private static final int GEO_REACH = 3;
-  // a name this near one alike is the same, eg drawn again
-  private static final int NAME_NEAR = 18;
+  // how far a base map's or another map's territory takes pixels of none beside it, eg a coast
+  private static final int TERRITORY_REACH = 4;
   private static final String NOT_FILLED = "! Not filled: the area is outside the map's picture.";
 
   private final MapProject project;
   private final MapView map;
   private final ReliefRemaker remakeRelief;
-  private final Form page = new Form(250);
+  private final Form page = new Form(480);
   private final JComponent scroll = SwingComponents.newJScrollPane(page);
-  // rows above the map: Paint (what) and Tool (how), and Shape's or Points' fields in a row of
-  // their own, as beside the tools they would not fit a narrow map
+  // rows above the map: what the step paints with (Land and Sea in step 1, the tools, Terrain or
+  // Labels in step 4), and Shape's or Points' fields in a row of their own, as beside the tools
+  // they would not fit a narrow map
   private final JPanel tools = new JPanel();
-  private final JPanel paintRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
-  private final JPanel toolRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
-  private final JPanel fieldsRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  private final Component paintGap = Box.createHorizontalStrut(Theme.GAP_XS);
+  // hidden with the menu, so its room is the tools' when it is not there
+  private final Component terrainGap = Box.createHorizontalStrut(Theme.GAP_M);
+  // the step as a heading above its tools: its badge and title as in the panel, then in grey what
+  // it does, so a look at the tools says which step is on
+  private final JLabel stepBadge = new JLabel();
+  private final JLabel stepHeading = new JLabel();
+  private final JLabel stepDoes = Theme.newSecondaryLabel("");
   private final Map<Paint, JToggleButton> paintButtons = new EnumMap<>(Paint.class);
   private final Map<Tool, JToggleButton> toolButtons = new EnumMap<>(Tool.class);
   private final ButtonGroup paintGroup = new ButtonGroup();
@@ -159,11 +194,59 @@ final class DrawEditor implements Editor {
   // whether the map has land, by the files it was looked at in, as a step asks at every change
   private @Nullable MapFiles landLookedAt;
   private boolean hasLand;
-  // the look step's two modes; none chosen while the map paints with the tools above it
+  // whether lines cross the sea, for step 5's list, looked at once per change there
+  private @Nullable MapFiles seaLookedAt;
+  private boolean seaDivided;
+  // the look step's two modes, above the map
   private final ButtonGroup looks = new ButtonGroup();
-  private final JToggleButton terrainChoice = new JToggleButton("Terrain");
-  private final JToggleButton labelsChoice = new JToggleButton("Labels & pictures");
-  private final JComponent looksRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  private final JToggleButton terrainChoice = Theme.newStepTool("Terrain", Glyph.LAND);
+  private final JToggleButton labelsChoice =
+      Theme.newStepTool("Labels & pictures", Glyph.NAMES);
+  // steps 2, 3 and 5 show the names Done takes over the map
+  private final JCheckBox namesShown = new JCheckBox("Show on map", true);
+  // Name territories above the map in steps 2 and 3: a click in an area asks its name
+  private final JToggleButton namesTool = Theme.newStepTool("Names", Glyph.NAMES);
+  // Join above the map in steps 2 and 3: an island or area made part of another territory
+  private final JToggleButton joinTool = Theme.newStepTool("Join", Glyph.JOIN);
+  // Join's first click, a point in the area to join, until the second click or Esc
+  private Optional<Point> joining = Optional.empty();
+  // in the pill after Join's first click on an area that is joined: parts it again
+  private final JButton ownTerritory = new JButton("Own territory");
+  // the territories listed before the list scrolls
+  private static final int LISTED_ROWS = 8;
+  // how much of the toolbar's tone its grey words have: the rest is the text's color
+  // its name as typed, written when the field is left or on commit
+  private Optional<JTextField> typedTerritory = Optional.empty();
+  private String typedTerritoryWas = "";
+  // the territories Done would make of the drawing, found in the background after each step while
+  // a step shows them: those shown last, until newer ones are found
+  private Optional<DrawAreas> areas = Optional.empty();
+  private boolean findingAreas;
+  // why they are not looked for; asked again when a step is chosen
+  private Optional<String> noAreas = Optional.empty();
+  // finds them, empty inside for no room; not final, as tests run it at once
+  BiConsumer<Callable<Optional<DrawAreas>>, Consumer<Optional<Optional<DrawAreas>>>> findAreas =
+      DrawEditor::inBackground;
+  // a point in the area chosen, so the same area is known among those found next
+  private Optional<Point> chosenArea = Optional.empty();
+  // the panel's list of them, replaced in place, so areas just found take no typed name away
+  private final JPanel territoryRows = new JPanel(new GridLayout(0, 1, 0, 0));
+  private final JPanel territoryList = Theme.newCard(new BorderLayout());
+  private final JScrollPane territoryScroll = new JScrollPane();
+  // "TERRITORIES" and, at its right, how many and how many named
+  private final JLabel territoryHeading = Theme.newCapsLabel("Territories");
+  private final JLabel territoryTitle = Theme.newSecondaryLabel("");
+  private final JLabel areasNote = Theme.newSecondaryLabel("");
+  // rows beyond these are only counted, as each is a button
+  private static final int MOST_ROWS = 1000;
+  // the names the panel was filled with, so it is filled anew when they change
+  private List<MapFiles.NameHint> namesListed = List.of();
+  // the names that show on the map, of these areas or the names set, at this zoom
+  private @Nullable Object placedOf;
+  private double placedAt;
+  private List<PlacedName> placed = List.of();
+  // screen pixels kept free around a territory's name on the map
+  private static final int NAME_GAP = 3;
   private final JButton terrainMenu = new JButton("Terrain ▾");
   // what the terrain brush paints; none takes terrain away
   private Optional<String> texture = Optional.of(FIRST_TEXTURE);
@@ -174,15 +257,22 @@ final class DrawEditor implements Editor {
   // Create relief is offered once after a remake failed
   private boolean offeredCreateRelief;
   private final Runnable createRelief;
-  private final JComponent reliefMissing = new JPanel(new BorderLayout(0, Theme.GAP_XS));
-  private final JLabel reliefLine = Theme.newSecondaryLabel("");
+  // step 4's relief card: the coast's look in the relief, Create relief's waves and strength,
+  // and Create relief itself; the only place of the relief while drawing
+  private final JComponent reliefCard = Theme.newCard(null);
+  private final JLabel reliefLine =
+      Theme.newSecondaryLabel(
+          "<html><div style='width:"
+              + Theme.htmlWidth(220)
+              + "'>No relief yet: the game shows the coast, terrain and labels only in the"
+              + " relief.</div></html>");
   private final JComponent addRow;
+  // why Waves and Strength are off, below them
+  private final JLabel coastWhy = Theme.newSecondaryLabel("");
   private final JComponent copyRow;
-  // the coast's look in the relief: Create relief's waves and strength
-  private final JCheckBox waves = new JCheckBox("Waves");
+  private final JCheckBox waves = new JCheckBox("Waves along the coasts");
   private final JSpinner strength =
       Form.newNumber(Look.FIRST.strength(), 10, 100, s -> this.strengthPause.restart());
-  private final JComponent coastRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
   // while the coast row shows the map's look, which is no change of it
   private boolean showingCoast;
   // while the relief is made in the look chosen; one at a time
@@ -198,7 +288,7 @@ final class DrawEditor implements Editor {
   // what the next click on the map places; empty while a click chooses
   private Optional<Labels.Item> adding = Optional.empty();
   // the font a new text is written in: the one chosen last
-  private Labels.Preset nextPreset = Labels.Preset.TERRITORY_NAME;
+  private Labels.Preset nextPreset = Labels.Preset.LARGE_LABEL;
   // the chosen text's words, written when the field is left or on commit
   private Optional<JTextArea> typed = Optional.empty();
   // the labels and pictures on the map, chosen and moved there while their layer is
@@ -209,7 +299,9 @@ final class DrawEditor implements Editor {
   // a picture to trace, eg a real map, over the map's picture while Draw shows; its fields are
   // made once and follow the map, so a step does not take the focus from them
   private final JComponent referenceTop =
-      new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+      new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_XS, Theme.GAP_XS));
+  // the reference's line and what belongs to it, one card below the steps
+  private final JPanel referenceCard = Theme.newCard(null);
   private final JComponent referenceButtons =
       new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_XS, Theme.GAP_XS));
   private final JComponent referenceNumbers =
@@ -217,6 +309,10 @@ final class DrawEditor implements Editor {
   private final JLabel referenceUnread =
       Theme.newSecondaryLabel("The reference picture is missing or does not read: load it again.");
   private final JCheckBox referenceShown = new JCheckBox("Show");
+  private final JButton referenceRemove = new JButton("Remove");
+  private final JButton referenceMoreFold = Theme.newFoldButton();
+  private final JComponent referenceMore = new JPanel();
+  private static final String REFERENCE_FOLD = "draw.reference";
   private final JToggleButton referenceMove = new JToggleButton("Move/scale");
   private final JButton referenceFit = new JButton("Fit to map");
   private final JSpinner seeThrough = new JSpinner(new SpinnerNumberModel(50, 10, 90, 10));
@@ -226,7 +322,6 @@ final class DrawEditor implements Editor {
       new JSpinner(
           new SpinnerNumberModel(100.0, Reference.SMALLEST_SCALE, Reference.BIGGEST_SCALE, 5.0));
   // Take from reference: areas of the reference picked by their color or a lasso, then taken
-  private final JToggleButton referenceTake = new JToggleButton("Take from reference");
   private final JSpinner tolerance = new JSpinner(new SpinnerNumberModel(30, 0, 255, 5));
   private final JSpinner gaps =
       new JSpinner(new SpinnerNumberModel(MapPicture.PICK_GAP, 1, MOST_GAP, 1));
@@ -245,6 +340,8 @@ final class DrawEditor implements Editor {
   private boolean settingReference;
   // whether the page lists the reference's fields, so it is laid out anew when that changes
   private boolean referenceListed;
+  // See-through % with its title, in the status line
+  private JComponent seeThroughPair = new JPanel();
   // the wheel's scaling, taken as one step a moment after its last turn
   private Optional<Reference> pendingReference = Optional.empty();
   private final Timer referencePause = new Timer(400, e -> takeReference());
@@ -263,25 +360,57 @@ final class DrawEditor implements Editor {
   private final JSpinner size =
       new JSpinner(new SpinnerNumberModel(FIRST_SIZE, SMALLEST, BIGGEST, 2));
   private final JLabel sizeLabel = Theme.newSecondaryLabel("Size");
-  // the eraser's width, its own: at first three times the picture's lines, then as chosen
-  private final JSpinner eraserSize = new JSpinner(new SpinnerNumberModel(6, 1, BIGGEST, 1));
-  private boolean eraserChosen;
-  private boolean settingEraser;
-  // the shape a click draws as a border line with Border and the Shape tool, its size and rotation
-  private final JComboBox<BorderShape> shape = new JComboBox<>(BorderShape.values());
-  private final JSpinner shapeSize = new JSpinner(new SpinnerNumberModel(120, 20, 3000, 10));
-  private final JSpinner rotation = new JSpinner(new SpinnerNumberModel(0, 0, 359, 15));
-  // shapes that tile go on their grid, so equal ones placed by eye still share their edges
-  private final JCheckBox snap = new JCheckBox("Snap", true);
-  private final JComponent shapeTools =
-      new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  // as wide as Size and its field, there while they are not: the row is as wide with every tool,
+  // so the tools keep their names and places whichever is chosen
+  // Move borders' own: across the circle that moves along, about a grid's cell at first
+  private final JSpinner moveSize =
+      new JSpinner(new SpinnerNumberModel(150, SMALLEST, BIGGEST, 10));
+  // the borders while they are dragged, on the areas the drag found
+  private Optional<BorderPush.Live> dragging = Optional.empty();
+  private @Nullable DrawAreas draggedOn;
+  private Optional<Point> draggedFrom = Optional.empty();
+  // a drag released while the areas are still looked for: pushed once they are found
+  private record Waiting(MapFiles files, List<Point> path, Surface side, double reach) {}
+
+  private Optional<Waiting> waiting = Optional.empty();
+  // a push taken, until the areas found anew show that Done finds the same territories in it
+  private record Checking(Object step, DrawAreas before) {}
+
+  private Optional<Checking> checking = Optional.empty();
+  // every press of a mouse button or key while Draw shows ends a check still waiting first, so a
+  // stroke, a click in the panel or a key never makes a step on a push not checked: one place for
+  // the map's tools, the overlays and the panel's buttons
+  private final AWTEventListener beforeChange =
+      e -> {
+        if (checking.isPresent()
+            && (e.getID() == MouseEvent.MOUSE_PRESSED || e.getID() == KeyEvent.KEY_PRESSED)) {
+          concludeCheck();
+        }
+      };
+  private static final long BEFORE_CHANGE = AWTEvent.MOUSE_EVENT_MASK | AWTEvent.KEY_EVENT_MASK;
+  // each push's stroke with the areas before it, so its redo is checked again, also on a picture
+  // drawn in place, whose undo and redo give the step a new value; weakly, as undo may
+  // forget the step
+  private final Map<MapProject.Stroke, DrawAreas> pushes = new WeakHashMap<>();
+  // the push checked last, while it is the last stroke
+  private @Nullable MapProject.Stroke checked;
+  // Border's tools, shared with Territories: the eraser's width, the shape's fields
+  private final BorderTools borders;
   // points whose cells become territories
   private final JSpinner cellSize = new JSpinner(new SpinnerNumberModel(150, 30, 1000, 10));
   private final JComponent pointTools =
       new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
   private final JButton drawCells = new JButton("Draw these borders");
-  // the points, in the map's pixels; the session's only, as they are a help to draw lines
-  private final List<Point> points = new ArrayList<>();
+  // what Fill or Grid would draw, shown over the map first: nothing is in the map until Apply
+  private Optional<Proposal> proposal = Optional.empty();
+  private final JButton applyProposed = new JButton("Apply");
+  // the points Fill proposes, made once per land, points, cell size and proposal
+  private List<Object> proposedOf = List.of();
+  private List<Point> proposed = List.of();
+  // the grid's preview and count, made once per land and choice
+  private List<Object> gridPreviewOf = List.of();
+  private Optional<BufferedImage> gridPreview = Optional.empty();
+  private Map<Surface, Long> gridCells = Map.of();
   private Optional<Integer> chosenPoint = Optional.empty();
   final MapCanvas.Overlay pointsOverlay = new PointsOnMap();
   // the cells' preview, made once per points and land
@@ -293,7 +422,7 @@ final class DrawEditor implements Editor {
   // the step Draw these borders made last, which drawing them again replaces while it is current
   // weakly, as a step holds a picture that undo may forget
   private WeakReference<Object> pointsStep = new WeakReference<>(null);
-  // fits the countries of Borders from geodata in the background; not final, as tests run it at
+  // fits the countries of A base map in the background; not final, as tests run it at
   // once
   BiConsumer<Callable<GeoData.Drawing>, Consumer<Optional<GeoData.Drawing>>> fitInBackground =
       DrawEditor::inBackground;
@@ -302,7 +431,7 @@ final class DrawEditor implements Editor {
   BiConsumer<Callable<MapFiles.TerritoryPicture>, Consumer<Optional<MapFiles.TerritoryPicture>>>
       copyInBackground = DrawEditor::inBackground;
   private boolean copying;
-  private final MapCanvas.Overlay namesOverlay = new NamesOnMap();
+  final MapCanvas.Overlay namesOverlay = new NamesOnMap();
   // finds the cells' lines in the background; not final, as tests run it at once
   BiConsumer<Callable<PointCells.Borders>, Consumer<Optional<PointCells.Borders>>> findCells =
       DrawEditor::inBackground;
@@ -353,15 +482,49 @@ final class DrawEditor implements Editor {
     this.map = map;
     this.remakeRelief = remakeRelief;
     this.createRelief = createRelief;
+    borders =
+        new BorderTools(
+            page, project, map, () -> project.getFiles().picture().map(this::lineStyle), this::paint);
+    // steps 2 and 3 each work on their side: sea never joins land by the eraser, no line of one
+    // runs on over the other
+    borders.eraseOnly(() -> Optional.of(stepSide()));
     doneStep.setModel(done);
     doneStep.setText("Done: make territories");
     Theme.setPrimaryButtonStyle(doneStep);
+    // while Done looks for the territories itself, the memory is left to it
+    doneStep.addChangeListener(e -> followAreas());
     doneStep.setToolTipText("The areas between coasts and lines become territories; Draw closes");
     buildTools();
     buildSteps();
     buildReference();
-    // three buttons do not fit beside each other in a narrow panel
-    addRow = new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_XS, Theme.GAP_XS));
+    territoryRows.setOpaque(false);
+    territoryList.setBorder(
+        BorderFactory.createEmptyBorder(
+            Theme.GAP_XS, Theme.GAP_XS, Theme.GAP_XS, Theme.GAP_XS));
+    referenceCard.setLayout(new BoxLayout(referenceCard, BoxLayout.Y_AXIS));
+    // the steps as a stepper: beside the chosen step's content a thin line in its color, painted
+    // with the page's margin, under its rows
+    page.setBorder(
+        new EmptyBorder(Theme.GAP_L, Theme.GAP_L, Theme.GAP_L, Theme.GAP_L) {
+          @Serial private static final long serialVersionUID = 1L;
+
+          @Override
+          public void paintBorder(
+              final Component c,
+              final Graphics g,
+              final int x,
+              final int y,
+              final int width,
+              final int height) {
+            paintStepLine((Graphics2D) g);
+          }
+        });
+    territoryScroll.setBorder(BorderFactory.createEmptyBorder());
+    territoryScroll.setOpaque(false);
+    territoryScroll.getViewport().setOpaque(false);
+    // above the map beside Labels & pictures, which they belong to
+    addRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+    addRow.setBorder(BorderFactory.createEmptyBorder(0, Theme.GAP_S, 0, 0));
     addRow.setOpaque(false);
     addRow.add(
         Theme.newAddButton("Add text", "Then click on the map where it goes", this::startText));
@@ -380,6 +543,8 @@ final class DrawEditor implements Editor {
             "Add river",
             "Look only, Done does not see it; then drag it on the map or click its points",
             this::startRiver));
+    addRow.setVisible(false);
+    tools.add(addRow);
     final JButton copy = new JButton("Copy labels from another map…");
     Theme.setTertiaryButtonStyle(copy);
     copy.setToolTipText("Its labels, stamps, pictures and rivers, scaled to this map's size");
@@ -387,23 +552,26 @@ final class DrawEditor implements Editor {
     copyRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     copyRow.setOpaque(false);
     copyRow.add(copy);
-    buildCoastRow();
-    final JButton create = new JButton("Create relief…");
-    create.addActionListener(e -> createRelief.run());
-    final JPanel createRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-    createRow.setOpaque(false);
-    createRow.add(create);
-    reliefMissing.setOpaque(false);
-    reliefMissing.add(reliefLine, BorderLayout.NORTH);
-    reliefMissing.add(createRow, BorderLayout.SOUTH);
+    buildReliefCard();
+    namesShown.setOpaque(false);
+    namesShown.setToolTipText("The names Done gives the areas, over the map");
+    namesShown.addActionListener(e -> paint());
     followReferencePicture();
+    // drawing mode's frame around the map, until close
+    map.startDrawing();
     fillPage();
-    // Borders from geodata's countries read ahead, so its dialog opens at once
+    // A base map's countries read ahead, so its dialog opens at once
     inBackground(GeoData::builtIn, read -> {});
     // another tool took the map: the wheel's last scaling is taken, but shows no more
     scroll.addHierarchyListener(
         e -> {
-          if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && !scroll.isShowing()) {
+          if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) == 0) {
+            return;
+          }
+          if (scroll.isShowing() && !closed) {
+            Toolkit.getDefaultToolkit().addAWTEventListener(beforeChange, BEFORE_CHANGE);
+          } else {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(beforeChange);
             hasMap = false;
             takeReference();
           }
@@ -421,21 +589,20 @@ final class DrawEditor implements Editor {
   /** Drawing mode ended: the map no longer has this Draw, which then follows no change. */
   void close() {
     closed = true;
+    map.endDrawing();
+    Toolkit.getDefaultToolkit().removeAWTEventListener(beforeChange);
+    areas = Optional.empty();
+    placedOf = null;
+    draggedOn = null;
+    dragging = Optional.empty();
   }
 
-  /** The reference picture's rows: Load, then its switches and numbers once there is one. */
+  /**
+   * The reference picture's status line, its name, Show, see-through and Remove, and behind ▸ More
+   * its place, Move/scale, Fit and Load…; made once, laid out by {@link #fillReference}.
+   */
   private void buildReference() {
-    final JButton load = new JButton("Load…");
-    load.setToolTipText("A picture to trace, eg a real map; copied into draw/");
-    load.addActionListener(e -> chooseReference());
     referenceTop.setOpaque(false);
-    referenceTop.add(new JLabel("Reference picture"));
-    referenceTop.add(
-        Help.with(
-            load,
-            "A picture shown see-through over the sheet while you draw, eg a real map to trace"
-                + " coasts and borders from. Only Draw shows it: it is never part of the map's"
-                + " picture, the relief or what the game reads."));
     referenceShown.setOpaque(false);
     referenceShown.setToolTipText("Show the reference picture over the map");
     referenceShown.addActionListener(
@@ -452,16 +619,7 @@ final class DrawEditor implements Editor {
     referenceMove.addActionListener(
         e -> {
           commit();
-          mode = referenceMove.isSelected() ? Mode.REFERENCE : Mode.PAINT;
-          showing();
-        });
-    referenceTake.setToolTipText(
-        "Click a country in the reference picture, or drag around an area, and take it as land"
-            + " or borders");
-    referenceTake.addActionListener(
-        e -> {
-          commit();
-          mode = referenceTake.isSelected() ? Mode.TAKE : Mode.PAINT;
+          mode = referenceMove.isSelected() ? Mode.REFERENCE : stepMode();
           showing();
         });
     buildTakeTools();
@@ -474,23 +632,27 @@ final class DrawEditor implements Editor {
                     p ->
                         changeReference(
                             r -> r.fittedTo(project.getFiles().size(), sizeOf(p)))));
-    final JButton remove = new JButton("Remove");
-    Theme.setTertiaryButtonStyle(remove);
-    remove.setToolTipText("The map no longer shows it; Undo brings it back");
-    remove.addActionListener(e -> removeReference());
+    Theme.setTertiaryButtonStyle(referenceRemove);
+    referenceRemove.setToolTipText("The map no longer shows it; Undo brings it back");
+    referenceRemove.addActionListener(e -> removeReference());
     referenceButtons.setOpaque(false);
-    for (final JComponent each :
-        List.of(referenceShown, referenceMove, referenceTake, fit, remove)) {
+    for (final JComponent each : List.of(referenceMove, fit, newLoadButton())) {
       referenceButtons.add(each);
     }
     referenceNumbers.setOpaque(false);
     referenceScale.setEditor(new JSpinner.NumberEditor(referenceScale, "0.##"));
     referenceX.setEditor(new JSpinner.NumberEditor(referenceX, "#"));
     referenceY.setEditor(new JSpinner.NumberEditor(referenceY, "#"));
-    addReferenceNumber(
-        "See-through %",
-        seeThrough,
-        r -> v -> new Reference(r.x(), r.y(), r.scale(), 100 - v.intValue(), r.shown()));
+    seeThroughPair =
+        addReferenceNumber(
+            "See-through %",
+            seeThrough,
+            r -> v -> new Reference(r.x(), r.y(), r.scale(), 100 - v.intValue(), r.shown()));
+    referenceNumbers.remove(seeThroughPair);
+    // the status line's: the number, then "%", its words in the tool tip, so the line fits
+    seeThroughPair.remove(0);
+    seeThroughPair.add(Theme.newSecondaryLabel("%"));
+    seeThrough.setToolTipText("See-through: how much of the map shows through the reference");
     addReferenceNumber(
         "X",
         referenceX,
@@ -504,10 +666,11 @@ final class DrawEditor implements Editor {
         referenceScale,
         r -> v -> new Reference(r.x(), r.y(), v.doubleValue(), r.opacity(), r.shown()));
     referenceUnread.setForeground(Theme.getDangerColor());
+    buildReferenceMore();
     referencePause.setRepeats(false);
   }
 
-  private void addReferenceNumber(
+  private JComponent addReferenceNumber(
       final String label,
       final JSpinner number,
       final Function<Reference, Function<Number, Reference>> changed) {
@@ -525,6 +688,93 @@ final class DrawEditor implements Editor {
     pair.add(title);
     pair.add(number);
     referenceNumbers.add(pair);
+    return pair;
+  }
+
+  private JButton newLoadButton() {
+    final JButton load = new JButton("Load…");
+    load.setToolTipText("A picture to trace, eg a real map; copied into draw/");
+    load.addActionListener(e -> chooseReference());
+    return load;
+  }
+
+  /**
+   * The status line, "Reference: reference.png · Show · See-through % · Remove" and ▸ More with
+   * the rest, or "Reference: none · Load…" without one.
+   */
+  private void fillReference() {
+    referenceTop.removeAll();
+    final JLabel title =
+        new JLabel(
+            "Reference: "
+                + (referenceListed
+                    ? project
+                        .getFolder()
+                        .flatMap(Reference::file)
+                        .map(f -> f.getFileName().toString())
+                        .orElse("missing")
+                    : "none"));
+    referenceTop.add(
+        Help.with(
+            title,
+            "A picture shown see-through over the sheet while you draw, eg a real map to trace"
+                + " coasts and borders from. Only Draw shows it: it is never part of the map's"
+                + " picture, the relief or what the game reads."));
+    referenceCard.removeAll();
+    referenceCard.add(referenceTop);
+    // a step's gap above the card, which closes the stepper
+    final JPanel below = new JPanel(new BorderLayout());
+    below.setOpaque(false);
+    below.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_M, 0, 0, 0));
+    below.add(referenceCard);
+    page.row(below);
+    if (!referenceListed) {
+      referenceTop.add(newLoadButton());
+      return;
+    }
+    referenceTop.add(referenceShown);
+    referenceTop.add(seeThroughPair);
+    referenceTop.add(referenceRemove);
+    referenceTop.add(referenceMoreFold);
+    referencePictureListed = referencePicture.isPresent();
+    if (!referencePictureListed) {
+      referenceUnread.setText(
+          "<html>"
+              + SearchList.escape(
+                  referenceWhyNot.orElse(
+                      "The reference picture is missing or does not read: load it again."))
+              + "</html>");
+      referenceCard.add(referenceUnread);
+    }
+    referenceCard.add(referenceMore);
+    for (final Component part : referenceCard.getComponents()) {
+      ((JComponent) part).setAlignmentX(Component.LEFT_ALIGNMENT);
+    }
+  }
+
+  // ▸ More at the end of the status line, its rows below it
+  private void buildReferenceMore() {
+    referenceMore.setLayout(new BoxLayout(referenceMore, BoxLayout.Y_AXIS));
+    referenceMore.setOpaque(false);
+    for (final JComponent each : List.of(referenceButtons, referenceNumbers)) {
+      each.setAlignmentX(Component.LEFT_ALIGNMENT);
+      referenceMore.add(each);
+    }
+    referenceMoreFold.setToolTipText("Move/scale, its place, Fit to map, Load…");
+    final Runnable show =
+        () -> {
+          final boolean open = Folds.isOpen(REFERENCE_FOLD);
+          Theme.showFold(referenceMoreFold, "More", open);
+          referenceMore.setVisible(open);
+          page.revalidate();
+          page.repaint();
+        };
+    referenceMoreFold.addActionListener(
+        e -> {
+          Folds.toggle(REFERENCE_FOLD);
+          show.run();
+        });
+    show.run();
   }
 
   /** The map's reference picture's place and look, map.properties' {@value Reference#KEY}. */
@@ -625,7 +875,6 @@ final class DrawEditor implements Editor {
     settingReference = false;
     final boolean read = referencePicture.isPresent();
     referenceMove.setEnabled(read && now.get().shown());
-    referenceTake.setEnabled(read && now.get().shown());
     referenceFit.setEnabled(read);
   }
 
@@ -679,9 +928,17 @@ final class DrawEditor implements Editor {
 
   private void stopMovingReference() {
     takeReference();
-    mode = Mode.PAINT;
+    mode = stepMode();
     stop();
     showChoices();
+  }
+
+  /** What the map does in the step chosen when no other mode is on: the step's paint or look. */
+  // step 4's Terrain or Labels & pictures, chosen last, which a mode ended there goes back to
+  private Mode lookMode = Mode.TERRAIN;
+
+  private Mode stepMode() {
+    return step == Step.LOOK ? lookMode : Mode.PAINT;
   }
 
   /** Load…: a picture chosen and taken as the reference, else why not. */
@@ -1088,42 +1345,85 @@ final class DrawEditor implements Editor {
     }
   }
 
-  /** The names for the territories to come over the map, which nothing there edits. */
+  /** The names and the chosen area over the map; the names while Show on map is ticked. */
   private void showNameHints() {
     map.hideOverlay();
     map.showOverlay(namesOverlay);
   }
 
+  // Show on map is in steps 2, 3 and 5 only; the others show the names always
+  private boolean namesOnMap() {
+    return namesShown.isSelected() || step == Step.LAND_AND_SEA || step == Step.LOOK;
+  }
+
   /**
-   * Draw's names for the territories to come ({@link MapFiles#nameHints}) where they are, at a
-   * size of the screen's, so the map maker sees what Done names; never in the map's picture.
+   * Over the map the names of the named areas, small, inside them (before areas are found the names
+   * set where they are), never in the map's picture; the chosen area and, while naming, the one
+   * under the mouse in the accent, see-through. While naming a click opens a name field there.
    */
   private final class NamesOnMap implements MapCanvas.Overlay {
+    private Optional<Integer> hovered = Optional.empty();
+
     @Override
     public void paint(
         final Graphics2D g,
         final Rectangle region,
         final Optional<Integer> dragged,
         final Point by) {
-      final List<MapFiles.NameHint> hints = project.getFiles().nameHints();
-      if (hints.isEmpty()) {
-        return;
-      }
       final double scale = g.getTransform().getScaleX();
-      g.setFont(g.getFont().deriveFont(Font.ITALIC, (float) (13 / scale)));
-      final FontMetrics metrics = g.getFontMetrics();
+      if (showsAreas()) {
+        // every area of a territory, eg an island joined to it
+        Stream.of(
+                chosenArea(),
+                mode == Mode.JOIN ? joinedFrom() : Optional.<DrawAreas.Area>empty(),
+                hovered
+                    .filter(h -> mode == Mode.NAMES || mode == Mode.JOIN)
+                    .flatMap(
+                        h ->
+                            areas
+                                .filter(a -> h <= a.areas().size())
+                                .map(a -> a.areas().get(h - 1))))
+            .flatMap(Optional::stream)
+            .flatMap(area -> areas.orElseThrow().parts(area).stream())
+            .map(area -> area.shown().number())
+            .distinct()
+            .forEach(number -> highlight(g, number, scale));
+      }
+      if (namesOnMap()) {
+        paintNames(g, region, scale);
+      }
+    }
+
+    private void highlight(final Graphics2D g, final int number, final double scale) {
+      areas
+          .filter(a -> number <= a.found().territories().size())
+          .map(a -> a.found().territories().get(number - 1).outlines())
+          .ifPresent(
+              outlines -> {
+                final Color accent = Theme.getAccentColor();
+                g.setStroke(new BasicStroke((float) (2 / scale)));
+                for (final java.awt.Polygon outline : outlines) {
+                  g.setColor(
+                      new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 0x50));
+                  g.fill(outline);
+                  g.setColor(accent);
+                  g.draw(outline);
+                }
+              });
+    }
+
+    /** The names that show at this zoom, in the region. */
+    private void paintNames(final Graphics2D g, final Rectangle region, final double scale) {
+      g.setFont(g.getFont().deriveFont(Font.PLAIN, (float) (11 / scale)));
       final float halo = (float) (1 / scale);
-      hints.forEach(
-          hint -> {
-            final String name = hint.name();
-            final Point at = hint.at();
-            final float x = (float) (at.x - metrics.stringWidth(name) / 2.0);
-            final float y = (float) (at.y + metrics.getAscent() / 2.0);
-            g.setColor(Color.WHITE);
-            g.drawString(name, x + halo, y + halo);
-            g.setColor(Color.DARK_GRAY);
-            g.drawString(name, x, y);
-          });
+      for (final PlacedName each : placedNames(g.getFontMetrics(), scale)) {
+        if (each.box().intersects(region)) {
+          g.setColor(Color.WHITE);
+          g.drawString(each.name(), each.x() + halo, each.y() + halo);
+          g.setColor(Color.BLACK);
+          g.drawString(each.name(), each.x(), each.y());
+        }
+      }
     }
 
     @Override
@@ -1133,12 +1433,35 @@ final class DrawEditor implements Editor {
 
     @Override
     public void clicked(final Point onMap) {
-      // the tool's own
+      if (mode == Mode.NAMES) {
+        // a click on the map takes no focus: the name typed is taken first
+        commit();
+        nameAt(onMap);
+      } else if (mode == Mode.JOIN) {
+        commit();
+        joinAt(onMap);
+      }
+    }
+
+    @Override
+    public void hovered(final Point onMap) {
+      if (mode == Mode.NAMES || mode == Mode.JOIN) {
+        final Optional<Integer> now =
+            areas
+                .filter(a -> a.isOf(project.getFiles()))
+                .flatMap(a -> a.at(onMap))
+                .filter(a -> a.shown().surface() == stepSide())
+                .map(a -> a.shown().number());
+        if (!now.equals(hovered)) {
+          hovered = now;
+          map.repaint();
+        }
+      }
     }
 
     @Override
     public void moved(final int item, final Point by) {
-      // nothing moves
+      // names are set by a click
     }
 
     @Override
@@ -1148,8 +1471,849 @@ final class DrawEditor implements Editor {
 
     @Override
     public void remove(final int item) {
-      // Make territories takes them
+      // an empty name removes one
     }
+  }
+
+  /**
+   * The names that show at the zoom, worked out once per areas and zoom, as every part of the map
+   * is painted apart: a territory's once, the biggest territories first, none over another nor
+   * much bigger than its area ({@link PlacedName#place}).
+   */
+  List<PlacedName> placedNames(final FontMetrics metrics, final double scale) {
+    final Object of = areas.isPresent() ? areas.get() : project.getFiles().nameHints();
+    if (placedOf == of && placedAt == scale) {
+      return placed;
+    }
+    placedOf = of;
+    placedAt = scale;
+    final List<PlacedName.Wanted> wanted = new ArrayList<>();
+    areas.ifPresentOrElse(
+        found ->
+            found
+                .toName()
+                .forEach(
+                    a ->
+                        wanted.add(
+                            new PlacedName.Wanted(
+                                a.shown().name(),
+                                a.at().x,
+                                a.at().y,
+                                found.found().territories().get(a.shown().number() - 1).outlines()
+                                    .stream()
+                                    .map(outline -> (Rectangle2D) outline.getBounds())
+                                    .reduce(Rectangle2D::createUnion)))),
+        () -> {
+          // a name once, as areas joined under it are one territory
+          final Set<String> seen = new HashSet<>();
+          project.getFiles().nameHints().stream()
+              .filter(h -> seen.add(h.surface() + " " + h.name()))
+              .forEach(
+                  h ->
+                      wanted.add(
+                          new PlacedName.Wanted(h.name(), h.at().x, h.at().y, Optional.empty())));
+        });
+    placed =
+        PlacedName.place(wanted, metrics, (float) (NAME_GAP / scale), (float) (1 / scale));
+    return placed;
+  }
+
+  /** Name territories: a click in an area asks its name there, in steps 2 and 3. */
+  void chooseNames() {
+    commit();
+    dropProposal();
+    mode = Mode.NAMES;
+    showing();
+  }
+
+  /**
+   * Join: a click on an island or area, then on the territory it shall belong to, in steps 2 and
+   * 3. Done makes one territory of areas of one side that carry one name.
+   */
+  void chooseJoin() {
+    commit();
+    dropProposal();
+    mode = Mode.JOIN;
+    joining = Optional.empty();
+    showing();
+  }
+
+  // the area of Join's first click, as found last
+  private Optional<DrawAreas.Area> joinedFrom() {
+    return joining
+        .flatMap(at -> areas.flatMap(a -> a.at(at)))
+        .filter(a -> a.shown().surface() == stepSide());
+  }
+
+  /**
+   * Join's click: the first chooses the area to join, the second the territory it becomes part
+   * of, which is asked its name first if it has none. Land and sea stay apart.
+   */
+  void joinAt(final Point onMap) {
+    final Optional<DrawAreas.Area> area =
+        areas.filter(a -> a.isOf(project.getFiles())).flatMap(a -> a.at(onMap));
+    final Optional<DrawAreas.Area> from = joinedFrom();
+    final boolean land = stepSide() == Surface.LAND;
+    if (area.isEmpty()) {
+      tell.accept(
+          areas.isPresent() && findingAreas
+              ? "! Still finding the territories: click again in a moment."
+              : "! Click inside a territory, not on a line.");
+    } else if (area.get().shown().surface() != stepSide()) {
+      tell.accept(
+          from.isPresent()
+              ? "! Land and sea stay apart: click a "
+                  + (land ? "territory" : "sea zone")
+                  + " for it to belong to."
+              : land
+                  ? "! That is a sea zone: join sea zones in step 3."
+                  : "! That is land: join territories in step 2.");
+    } else if (from.isEmpty()) {
+      joining = Optional.of(area.get().at());
+      paint();
+    } else if (area.get().first() == from.get().first()) {
+      tell.accept(
+          area.get().equals(from.get())
+              ? "! Click another " + (land ? "territory" : "sea zone") + ", the one it belongs to."
+              : "! They are one " + (land ? "territory" : "sea zone") + " already.");
+    } else if (area.get().numbered()) {
+      askJoinName.accept(from.get(), area.get());
+    } else {
+      join(from.get(), area.get(), area.get().shown().name());
+    }
+  }
+
+  // asks the name of a territory without one that an area is joined to; tests answer it
+  BiConsumer<DrawAreas.Area, DrawAreas.Area> askJoinName =
+      (from, to) -> showNameField(to, name -> join(from, to, name), () -> {});
+
+  /**
+   * The area made part of the other's territory, one step: it carries the other's name, which
+   * the other gets in the same step if it had none. Only the area itself: what was joined to it
+   * keeps the name it had.
+   */
+  void join(final DrawAreas.Area from, final DrawAreas.Area to, final String named) {
+    final String name = named.strip();
+    final Optional<String> why = to.numbered() ? whyNotName(to, name) : Optional.empty();
+    if (name.isEmpty() || why.isPresent()) {
+      tell.accept(
+          "! Not joined: " + why.orElse("the territory it belongs to needs a name") + ".");
+      return;
+    }
+    final List<MapFiles.NameHint> hints = new ArrayList<>(project.getFiles().nameHints());
+    hints.removeAll(naming(from));
+    if (to.numbered()) {
+      hints.removeAll(naming(to));
+      hints.add(new MapFiles.NameHint(name, to.at(), to.shown().surface()));
+    }
+    hints.add(new MapFiles.NameHint(name, from.at(), from.shown().surface()));
+    joining = Optional.empty();
+    project.editFiles(f -> f.withNameHints(hints));
+    tell.accept("✓ Joined to " + name + ": Done makes one territory of them.");
+    paint();
+  }
+
+  /**
+   * Join's Own territory: the area clicked first is no part of its territory any more, one step.
+   * It loses the shared name and is unnamed, as the editor has no better one for it.
+   */
+  void partJoined() {
+    joinedFrom()
+        .ifPresent(
+            from -> {
+              final List<MapFiles.NameHint> hints =
+                  new ArrayList<>(project.getFiles().nameHints());
+              hints.removeAll(naming(from));
+              joining = Optional.empty();
+              project.editFiles(f -> f.withNameHints(hints));
+              tell.accept(
+                  "✓ No part of " + from.shown().name() + " any more: name it with Names.");
+              paint();
+            });
+  }
+
+  // what steps 2 and 3 divide: the land, then the sea
+  private Surface stepSide() {
+    return step == Step.SEA_ZONES ? Surface.SEA : Surface.LAND;
+  }
+
+  /** The area clicked named: its name asked there; an area of the other side is said to wait. */
+  void nameAt(final Point onMap) {
+    final Optional<DrawAreas.Area> area =
+        areas.filter(a -> a.isOf(project.getFiles())).flatMap(a -> a.at(onMap));
+    if (area.isEmpty()) {
+      tell.accept(
+          areas.isPresent() && findingAreas
+              ? "! Still finding the territories: click again in a moment."
+              : "! Click inside a territory, not on a line.");
+    } else if (area.get().shown().surface() != stepSide()) {
+      tell.accept(
+          stepSide() == Surface.LAND
+              ? "! That is a sea zone: name sea zones in step 3."
+              : "! That is land: name territories in step 2.");
+    } else {
+      askAreaName.accept(area.get());
+    }
+  }
+
+  // shows the area's name field on the map; not final, as tests type into it
+  Consumer<DrawAreas.Area> askAreaName = this::showNameField;
+
+  /**
+   * The area chosen, marked and brought into view, with a small field at it for its name: Enter
+   * takes the name, an empty one removes it, and goes on to the next unnamed area in reading
+   * order; Esc closes it. A name another area or the map has is refused as typed.
+   */
+  private void showNameField(final DrawAreas.Area area) {
+    showNameField(
+        area,
+        name -> nameArea(area, name),
+        () ->
+            nextUnnamed(area)
+                .ifPresent(next -> SwingUtilities.invokeLater(() -> askAreaName.accept(next))));
+  }
+
+  // the field with what takes the name typed, and what follows after Enter
+  private void showNameField(
+      final DrawAreas.Area area, final Consumer<String> take, final Runnable then) {
+    chooseArea(area.shown().number());
+    final JTextField words =
+        new JTextField(area.numbered() ? "" : nameNow(area), 14);
+    words.getAccessibleContext().setAccessibleName("Name of the territory");
+    final JPopupMenu field = new JPopupMenu();
+    field.add(words);
+    OnTyping.attach(
+        words,
+        () -> {
+          final Optional<String> why = whyNotName(area, words.getText());
+          words.putClientProperty(
+              FlatClientProperties.OUTLINE, why.isPresent() ? FlatClientProperties.OUTLINE_ERROR : null);
+          words.setToolTipText(why.orElse(null));
+        });
+    // Enter and Esc decide; a field closed otherwise, eg by a click beside it, keeps what is typed
+    final boolean[] decided = new boolean[1];
+    words.addActionListener(
+        e -> {
+          if (whyNotName(area, words.getText()).isPresent()) {
+            return;
+          }
+          decided[0] = true;
+          field.setVisible(false);
+          take.accept(words.getText());
+          then.run();
+        });
+    words.registerKeyboardAction(
+        e -> {
+          decided[0] = true;
+          field.setVisible(false);
+        },
+        KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+        JComponent.WHEN_FOCUSED);
+    field.addPopupMenuListener(
+        new PopupMenuListener() {
+          @Override
+          public void popupMenuWillBecomeInvisible(final PopupMenuEvent e) {
+            if (decided[0]
+                || words.getText().strip().equals(area.numbered() ? "" : nameNow(area))) {
+              return;
+            }
+            decided[0] = true;
+            final Optional<String> why = whyNotName(area, words.getText());
+            if (why.isPresent()) {
+              // closed by a click beside it: what was typed is said, not dropped silently
+              tell.accept(
+                  "! Not named \"" + words.getText().strip() + "\": " + why.get() + ".");
+            } else {
+              take.accept(words.getText());
+            }
+          }
+
+          @Override
+          public void popupMenuWillBecomeVisible(final PopupMenuEvent e) {}
+
+          @Override
+          public void popupMenuCanceled(final PopupMenuEvent e) {}
+        });
+    map.showPopupAt(field, area.at());
+    words.requestFocusInWindow();
+  }
+
+  /** Why the name cannot be the area's: another area or the map has it; empty for none. */
+  Optional<String> whyNotName(final DrawAreas.Area area, final String typed) {
+    final String name = typed.strip();
+    if (name.isEmpty()) {
+      return Optional.empty();
+    }
+    if (RedrawDialog.plain(name).isEmpty() || !RedrawDialog.plain(name).equals(name)) {
+      return Optional.of("A name may not hold : < or ( or start with them");
+    }
+    // the map's name points now, not the areas found last, which may be older; its own are
+    // those of every area of its territory
+    final List<MapFiles.NameHint> own =
+        partsOf(area).stream().flatMap(part -> naming(part).stream()).toList();
+    final boolean set =
+        project.getFiles().nameHints().stream()
+            .anyMatch(h -> !own.contains(h) && h.name().equalsIgnoreCase(name));
+    return set || !project.isFreeName(name)
+        ? Optional.of("Another territory has that name")
+        : Optional.empty();
+  }
+
+  /**
+   * The area's territory named, one step: a name point deep inside each of its areas, as Done's
+   * would be, in place of those that named them; an empty name takes them away.
+   */
+  void nameArea(final DrawAreas.Area area, final String typed) {
+    final String name = typed.strip();
+    final List<MapFiles.NameHint> hints = new ArrayList<>(project.getFiles().nameHints());
+    for (final DrawAreas.Area part : partsOf(area)) {
+      hints.removeAll(naming(part));
+      if (!name.isEmpty()) {
+        hints.add(new MapFiles.NameHint(name, part.at(), part.shown().surface()));
+      }
+    }
+    if (!hints.equals(project.getFiles().nameHints())) {
+      project.editFiles(f -> f.withNameHints(hints));
+    }
+  }
+
+  // every area of the area's territory: itself unless areas are joined
+  private List<DrawAreas.Area> partsOf(final DrawAreas.Area area) {
+    return areas
+        .filter(a -> a.areas().contains(area))
+        .map(a -> a.parts(area))
+        .orElse(List.of(area));
+  }
+
+  /** The next area of its side without a name, in reading order; empty after the last. */
+  Optional<DrawAreas.Area> nextUnnamed(final DrawAreas.Area after) {
+    return areas.flatMap(
+        found -> {
+          final List<DrawAreas.Area> listed =
+              found.listed().stream()
+                  .map(n -> found.areas().get(n - 1))
+                  .filter(a -> a.shown().surface() == after.shown().surface())
+                  .toList();
+          final int at = listed.indexOf(after);
+          return listed.stream().skip(at + 1L).filter(DrawAreas.Area::numbered).findFirst();
+        });
+  }
+
+  /**
+   * Steps 2 and 3's territories of the step's side: those Done would make, a row each ({@link
+   * #fillTerritoryRows}), Show on map and the chosen one's name, each change one step.
+   */
+  private void fillTerritories(final Surface side) {
+    namesListed = project.getFiles().nameHints();
+    fillTerritoryRows();
+    final JPanel show = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    show.setOpaque(false);
+    show.add(namesShown);
+    final JPanel heading = new JPanel(new BorderLayout());
+    heading.setOpaque(false);
+    heading.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_S, 0, 0, 0));
+    heading.add(territoryHeading, BorderLayout.WEST);
+    heading.add(territoryTitle, BorderLayout.EAST);
+    page.row(heading).row(areasNote).row(territoryList).row(show);
+    chosenArea().ifPresent(area -> page.field("Name", territoryNameField(nameNow(area))));
+  }
+
+  /** The name of the territory chosen, written when the field is left or on commit. */
+  private JTextField territoryNameField(final String name) {
+    final JTextField words = new JTextField(name, 16);
+    words.getAccessibleContext().setAccessibleName("Territory name");
+    words.addFocusListener(
+        new FocusAdapter() {
+          @Override
+          public void focusLost(final FocusEvent e) {
+            commit();
+          }
+        });
+    words.addActionListener(e -> commit());
+    typedTerritory = Optional.of(words);
+    typedTerritoryWas = name;
+    return words;
+  }
+
+  /** The name points that name the area now, though the areas may have been found before them. */
+  private List<MapFiles.NameHint> naming(final DrawAreas.Area area) {
+    return project.getFiles().nameHints().stream()
+        .filter(h -> h.surface() == area.shown().surface())
+        .filter(h -> areas.flatMap(a -> a.at(h.at())).filter(area::equals).isPresent())
+        .toList();
+  }
+
+  /** The area's name now: its first name point's, else as found. */
+  private String nameNow(final DrawAreas.Area area) {
+    return naming(area).stream()
+        .findFirst()
+        .map(MapFiles.NameHint::name)
+        .filter(n -> area.hint().filter(h -> h.name().equals(n)).isEmpty())
+        .orElse(area.shown().name());
+  }
+
+  /** The area chosen, as found last. */
+  private Optional<DrawAreas.Area> chosenArea() {
+    return chosenArea
+        .flatMap(at -> areas.flatMap(a -> a.at(at)))
+        .filter(a -> a.shown().surface() == stepSide());
+  }
+
+  /**
+   * The list of the step's side, in place: a row per area in reading order with its name and share
+   * of the map, a name that is only a number in grey; scrolling after a few.
+   */
+  private void fillTerritoryRows() {
+    final Surface side = stepSide();
+    final boolean land = side == Surface.LAND;
+    final Optional<DrawAreas.Area> chosenOne = chosenArea();
+    // made only for the rows listed, as a map may have thousands
+    final List<Supplier<JToggleButton>> rows = new ArrayList<>();
+    // those still to name first, as found, then the named from A to Z
+    final List<DrawAreas.Area> listed =
+        areas.stream()
+            .flatMap(found -> found.listed().stream().map(n -> found.areas().get(n - 1)))
+            .filter(a -> a.shown().surface() == side)
+            .sorted(
+                Comparator.comparing((DrawAreas.Area a) -> !a.numbered())
+                    .thenComparing(
+                        a -> a.numbered() ? "" : a.shown().name(), String.CASE_INSENSITIVE_ORDER))
+            .toList();
+    for (final DrawAreas.Area area : listed) {
+      final int number = area.shown().number();
+      // a territory of several areas, eg with an island joined, is one row
+      final int parts = areas.orElseThrow().parts(area).size();
+      final String size =
+          (parts > 1 ? " · " + parts + " areas" : "")
+              + share(areas.orElseThrow().pixels(area));
+      rows.add(
+          () -> {
+            // its name at the left, its share of the map at the right, in grey
+            final JToggleButton row = new JToggleButton(area.shown().name());
+            row.getAccessibleContext().setAccessibleName(area.shown().name() + size);
+            row.setHorizontalAlignment(JToggleButton.LEFT);
+            Theme.setBorderlessButtonStyle(row);
+            // the panel's body size; as high as its name, before the share is laid into it, as a
+            // button that holds a part no longer measures its own text
+            row.setFont(row.getFont().deriveFont(row.getFont().getSize2D() + 1));
+            final Dimension plain = row.getPreferredSize();
+            final JLabel part = Theme.newSecondaryLabel(size.replaceFirst("^ · ", ""));
+            part.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, Theme.GAP_S));
+            row.setLayout(new BorderLayout());
+            row.add(part, BorderLayout.EAST);
+            row.setPreferredSize(
+                new Dimension(
+                    plain.width + part.getPreferredSize().width + Theme.GAP_M, plain.height));
+            if (area.numbered()) {
+              row.setForeground(Theme.getSecondaryTextColor());
+            }
+            row.setSelected(chosenOne.filter(c -> c.first() == area.first()).isPresent());
+            row.addActionListener(e -> chooseArea(number));
+            return row;
+          });
+    }
+    territoryRows.removeAll();
+    rows.stream().limit(MOST_ROWS).map(Supplier::get).forEach(territoryRows::add);
+    if (rows.size() > MOST_ROWS) {
+      territoryRows.add(
+          Theme.newSecondaryLabel("and " + (rows.size() - MOST_ROWS) + " more on the map"));
+    }
+    territoryHeading.setText(land ? "Territories" : "Sea zones");
+    territoryTitle.setText(
+        areas.map(a -> a.count(side) + " · " + a.named(side) + " named").orElse("being found…"));
+    // the whole line for screen readers and tests
+    territoryTitle
+        .getAccessibleContext()
+        .setAccessibleName((land ? "Territories: " : "Sea zones: ") + territoryTitle.getText());
+    areasNote.setText(noAreas.orElse(""));
+    areasNote.setVisible(noAreas.isPresent());
+    territoryList.removeAll();
+    if (rows.size() > LISTED_ROWS) {
+      // so the steps after this one stay in view; the same view, so it stays where it is scrolled
+      if (territoryScroll.getViewport().getView() != territoryRows) {
+        territoryScroll.setViewportView(territoryRows);
+      }
+      final int rowHeight = territoryRows.getComponent(0).getPreferredSize().height;
+      territoryScroll.getVerticalScrollBar().setUnitIncrement(rowHeight);
+      territoryScroll.setPreferredSize(
+          new Dimension(territoryRows.getPreferredSize().width, LISTED_ROWS * rowHeight));
+      territoryList.add(territoryScroll);
+    } else {
+      territoryList.add(territoryRows);
+    }
+    Theme.setBodyFont(territoryList);
+    territoryList.setVisible(!rows.isEmpty());
+    territoryList.revalidate();
+    territoryList.repaint();
+  }
+
+  // a share under 1 % says nothing, so only bigger ones show
+  private String share(final int pixels) {
+    final Dimension sheet = project.getFiles().size();
+    final double share = 100.0 * pixels / Math.max(1, (double) sheet.width * sheet.height);
+    return share < 1 ? "" : " · " + Math.round(share) + " %";
+  }
+
+  /**
+   * Looks for the territories Done would make ({@link DrawAreas}) in the background while a step
+   * shows them, one search at a time; those of a state the map left meanwhile are dropped, as a big
+   * picture is painted in place while it is read, and the state now is searched. The map does not
+   * change by it.
+   */
+  private void followAreas() {
+    showAreas();
+    final MapFiles files = project.getFiles();
+    if (!showsAreas()
+        || closed
+        || !hasMap
+        || findingAreas
+        || noAreas.isPresent()
+        || !doneStep.isEnabled()
+        || files.picture().isEmpty()
+        || files.land().isEmpty()
+        || areas.filter(a -> a.isOf(files)).isPresent()) {
+      return;
+    }
+    findingAreas = true;
+    final MapPicture.LineStyle style = lineStyle(files.picture().get());
+    final Optional<DrawAreas> before = areas;
+    findAreas.accept(
+        () ->
+            MapFiles.refusedAfterCollecting(
+                        free -> MapFiles.whyNoRoomForAreas(files.size(), free), freeMemory)
+                    .isPresent()
+                ? Optional.empty()
+                : Optional.of(DrawAreas.of(project, files, before)),
+        found -> {
+          findingAreas = false;
+          if (closed) {
+            return;
+          }
+          if (project.getFiles() == files) {
+            areas = found.flatMap(a -> a);
+            if (areas.isEmpty()) {
+              noAreas =
+                  Optional.of(
+                      found.isPresent()
+                          ? "Too big to show every territory now: Done finds them."
+                          : "Not every territory can be shown now: Done finds them.");
+            }
+            areasFound();
+          }
+          checkPush();
+          moveWaiting();
+          followAreas();
+        });
+  }
+
+  // the reach of Move borders: half its Size
+  private double moveReach() {
+    return (Integer) moveSize.getValue() / 2.0;
+  }
+
+  /** Chooses how far around the mouse Move borders moves them, eg for a test. */
+  void chooseMoveSize(final int across) {
+    moveSize.setValue(across);
+  }
+
+  /** The map set to Move borders; what a drag does, for the banner. */
+  private void armMove() {
+    dragging = Optional.empty();
+    map.push(this::bordersMoved, (Integer) moveSize.getValue() / 2, this::paintMoving);
+  }
+
+  /** The borders as the drag so far moves them; nothing until the areas are the map's. */
+  private void paintMoving(final Graphics2D g, final List<Point> path) {
+    final MapFiles files = project.getFiles();
+    final Optional<DrawAreas> found = areas.filter(a -> a.isOf(files));
+    if (found.isEmpty()) {
+      return;
+    }
+    final Point from = path.getFirst();
+    if (dragging.isEmpty()
+        || draggedOn != found.get()
+        || !draggedFrom.equals(Optional.of(from))
+        || !dragging.get().goesOnWith(path)) {
+      dragging =
+          Optional.of(
+              new BorderPush.Live(found.get(), files.land().orElseThrow(), stepSide(), moveReach()));
+      draggedOn = found.get();
+      draggedFrom = Optional.of(from);
+    }
+    // about as wide as the lines, two pixels of the screen at least, so it reads zoomed out
+    dragging
+        .get()
+        .paint(g, path, Math.max(lineStyle(files.picture().orElseThrow()).width(), 2 / map.zoom()));
+  }
+
+  /**
+   * A drag of Move borders released: the borders within the reach pushed along it
+   * ({@link BorderPush}), one step. It needs the areas of the map as it is: while they are looked
+   * for it waits for them; why nothing moved is said.
+   */
+  void bordersMoved(final List<Point> path) {
+    dragging = Optional.empty();
+    moveBorders(path, stepSide(), moveReach());
+  }
+
+  private void moveBorders(final List<Point> path, final Surface side, final double reach) {
+    // a drag on the map takes no focus: what is typed is taken first, as the step fills the page
+    commit();
+    final MapFiles files = project.getFiles();
+    final Optional<DrawAreas> found = areas.filter(a -> a.isOf(files));
+    if (found.isEmpty()) {
+      if (waiting.isPresent()) {
+        tell.accept("! Not moved: the borders moved before are not done yet. Drag again.");
+      } else if (noAreas.isPresent()) {
+        tell.accept("! Not moved: there is not enough memory to find the borders.");
+      } else {
+        waiting = Optional.of(new Waiting(files, List.copyOf(path), side, reach));
+        followAreas();
+      }
+      return;
+    }
+    final MapPicture.LineStyle style = lineStyle(files.picture().orElseThrow());
+    final Rectangle box =
+        BorderPush.boxOf(path, reach, style, new Rectangle(files.size()));
+    // what the push's rasters take, and the picture's copy when it is not drawn into in place;
+    // garbage, eg of the areas searched, counts only until collected
+    final Dimension sheet = files.size();
+    final long needed =
+        (long) BorderPush.BYTES_PER_PIXEL * box.width * box.height
+            + (files.drawsInPlace() ? 0 : 4L * sheet.width * sheet.height);
+    if (MapFiles.refusedAfterCollecting(
+            free -> free < needed ? Optional.of("") : Optional.empty(), freeMemory)
+        .isPresent()) {
+      tell.accept(
+          "! Not moved: not enough memory for a push this big. Choose a smaller Size or drag less"
+              + " far.");
+      return;
+    }
+    map.whileWaiting(
+        () -> {
+          final BorderPush.Result result =
+              BorderPush.of(found.get(), files, side, path, reach, style);
+          result
+              .push()
+              .ifPresentOrElse(
+                  push -> {
+                    project.moveBorders(push);
+                    pushes.put(project.drawnStrokes().getLast(), found.get());
+                    startCheck();
+                  },
+                  () -> tell.accept(result.whyNot()));
+        });
+  }
+
+  /**
+   * The push checked once the areas of its step are found, as Done finds them: each side with as
+   * many territories, and every name that is no number still there; else the step is taken back
+   * and forgotten, and the areas before show again. Another step meanwhile ends the check.
+   */
+  private void checkPush() {
+    if (checking.isEmpty()) {
+      return;
+    }
+    final Checking check = checking.get();
+    if (project.currentStep() != check.step()) {
+      endCheck();
+      // an undo of it says nothing: what was there before is there again
+      if (!check.before().isOf(project.getFiles())) {
+        tell.accept("! The moved borders were not checked: the map changed meanwhile.");
+      }
+      return;
+    }
+    final Optional<DrawAreas> now = areas.filter(a -> a.isOf(project.getFiles()));
+    if (now.isEmpty() && noAreas.isEmpty()) {
+      return;
+    }
+    endCheck();
+    final Optional<String> lost = now.isEmpty() ? Optional.of("") : lost(check.before(), now.get());
+    checked = lastStroke();
+    if (lost.isPresent()) {
+      areas = Optional.of(check.before());
+      project.takeBack(check.step());
+      tell.accept(
+          "! Not moved: "
+              + (lost.get().isEmpty() ? "the territories could not be found anew." : lost.get())
+              + " Push less far.");
+    }
+  }
+
+  /** The current step checked, as a push or its redo. */
+  private void startCheck() {
+    final Object step = project.currentStep();
+    checking = Optional.of(new Checking(step, pushes.get(lastStroke())));
+    map.showProgress("Checking the moved borders…");
+    checkPush();
+  }
+
+  private @Nullable MapProject.Stroke lastStroke() {
+    final List<MapProject.Stroke> strokes = project.drawnStrokes();
+    return strokes.isEmpty() ? null : strokes.getLast();
+  }
+
+  /** A redo of a push, eg after it was undone, is checked again. */
+  private void checkRedonePush() {
+    final MapProject.Stroke last = lastStroke();
+    if (last != checked) {
+      checked = null;
+    }
+    if (checking.isEmpty() && checked == null && last != null && pushes.containsKey(last)) {
+      startCheck();
+    }
+  }
+
+  /**
+   * A check still waiting for its search ends now: the search on the Swing thread under the wait
+   * cursor, so save, undo, Done and the next stroke never take a push not checked.
+   */
+  private void concludeCheck() {
+    if (checking.isEmpty() || project.currentStep() != checking.get().step()) {
+      checkPush();
+      return;
+    }
+    final MapFiles files = project.getFiles();
+    if (areas.filter(a -> a.isOf(files)).isEmpty() && noAreas.isEmpty()) {
+      if (MapFiles.refusedAfterCollecting(
+              free -> MapFiles.whyNoRoomForAreas(files.size(), free), freeMemory)
+          .isPresent()) {
+        noAreas = Optional.of("Not every territory can be shown now: Done finds them.");
+      } else {
+        map.whileWaiting(() -> areas = Optional.of(DrawAreas.of(project, files, areas)));
+        areasFound();
+      }
+    }
+    checkPush();
+  }
+
+  private void endCheck() {
+    checking = Optional.empty();
+    map.endProgress();
+  }
+
+  /** Why Done would no longer find the territories of before: one lost, cut in two or gone. */
+  private static Optional<String> lost(final DrawAreas before, final DrawAreas now) {
+    final Map<String, Long> names = names(before);
+    names(now).forEach((name, count) -> names.merge(name, -count, Long::sum));
+    final Optional<String> missing =
+        names.entrySet().stream().filter(e -> e.getValue() > 0).map(Map.Entry::getKey).findFirst();
+    if (missing.isPresent()) {
+      return Optional.of(missing.get() + " would be lost.");
+    }
+    for (final Surface side : Surface.values()) {
+      if (now.count(side) > before.count(side)) {
+        return Optional.of("a territory would be cut in two.");
+      }
+      if (now.count(side) < before.count(side)) {
+        return Optional.of("a territory would get too small.");
+      }
+    }
+    return names.values().stream().anyMatch(n -> n != 0)
+        ? Optional.of("a territory would get another name.")
+        : Optional.empty();
+  }
+
+  // the names that are no numbers, which a reading order may give anew, with how often each is
+  private static Map<String, Long> names(final DrawAreas areas) {
+    return areas.areas().stream()
+        .filter(a -> !a.numbered())
+        .collect(Collectors.groupingBy(a -> a.shown().name(), HashMap::new, Collectors.counting()));
+  }
+
+  /** The drag that waited for the areas, once they are found or will not be. */
+  private void moveWaiting() {
+    if (waiting.isEmpty() || findingAreas) {
+      return;
+    }
+    final Waiting drag = waiting.get();
+    if (project.getFiles() != drag.files() || !showsAreas()) {
+      waiting = Optional.empty();
+      tell.accept("! Not moved: the map changed meanwhile. Drag again.");
+    } else if (noAreas.isPresent() || areas.filter(a -> a.isOf(drag.files())).isPresent()) {
+      waiting = Optional.empty();
+      moveBorders(drag.path(), drag.side(), drag.reach());
+    }
+  }
+
+  private boolean showsAreas() {
+    return step == Step.TERRITORIES || step == Step.SEA_ZONES || step == Step.DONE;
+  }
+
+  /** The areas found last on the map in the steps that show them, the chosen one marked. */
+  private void showAreas() {
+    if (!hasMap || closed) {
+      return;
+    }
+    map.repaint();
+  }
+
+  /** The panel and map follow areas just found; a name being typed stays. */
+  private void areasFound() {
+    if (step == Step.DONE) {
+      fillPage();
+    } else if (showsAreas()) {
+      fillTerritoryRows();
+      final Optional<String> name = chosenArea().map(this::nameNow);
+      if (name.isPresent()
+          && typedTerritory.filter(f -> f.getText().equals(typedTerritoryWas)).isPresent()) {
+        typedTerritoryWas = name.get();
+        typedTerritory.get().setText(name.get());
+      }
+    }
+    map.repaint();
+  }
+
+  /** An area chosen, eg in the panel: marked on the map, its name in the panel. */
+  void chooseArea(final int number) {
+    commit();
+    final Optional<DrawAreas.Area> area =
+        areas.filter(a -> number <= a.areas().size()).map(a -> a.areas().get(number - 1));
+    if (area.isEmpty()) {
+      return;
+    }
+    chosenArea = area.map(DrawAreas.Area::at);
+    fillPage();
+    showAreas();
+  }
+
+  /** Whether a search for them runs, eg for a test. */
+  boolean isFindingAreas() {
+    return findingAreas;
+  }
+
+  /** The territories Done would make, as found last; each pixel's is in their layer. */
+  Optional<DrawAreas> areas() {
+    return areas;
+  }
+
+  /** The names Done takes: the name points, each name once. */
+  private long namesForDone() {
+    return project.getFiles().nameHints().stream().map(MapFiles.NameHint::name).distinct().count();
+  }
+
+  /** Whether the sea is divided into zones: lines drawn across it, or two sea zones found. */
+  boolean seaDividedIntoZones() {
+    return seaDivided() || areas.filter(DrawAreas::dividesSea).isPresent();
+  }
+
+  /** The chosen area's name as typed, one step; a name the map has elsewhere is refused, said. */
+  private void commitTerritoryName() {
+    final Optional<DrawAreas.Area> area = chosenArea();
+    if (typedTerritory.isEmpty() || area.isEmpty()) {
+      return;
+    }
+    final String words = typedTerritory.get().getText().strip();
+    if (words.equals(typedTerritoryWas)) {
+      return;
+    }
+    final Optional<String> why = whyNotName(area.get(), words);
+    if (why.isPresent()) {
+      tell.accept("! Name not taken: " + why.get() + ".");
+      return;
+    }
+    typedTerritoryWas = words;
+    nameArea(area.get(), words);
   }
 
   /** The selection over the map, tinted and outlined; a click or lasso is the map's own. */
@@ -1199,59 +2363,51 @@ final class DrawEditor implements Editor {
     }
   }
 
-  /** The steps' buttons, and step 4's choice of Terrain or Labels & pictures. */
+  /** The steps' buttons, and step 4's choice of Terrain or Labels & pictures above the map. */
   private void buildSteps() {
     for (final Step each : Step.values()) {
       final JToggleButton button = new JToggleButton();
       Theme.setBorderlessButtonStyle(button);
+      // rounded, every title bold beside its badge; its look in showSteps
+      button.setIconTextGap(Theme.GAP_M);
       button.setHorizontalAlignment(JToggleButton.LEFT);
       button.addActionListener(e -> chooseStep(each));
       stepGroup.add(button);
       stepButtons.put(each, button);
     }
-    looksRow.setOpaque(false);
     for (final JToggleButton look : List.of(terrainChoice, labelsChoice)) {
       looks.add(look);
-      looksRow.add(look);
     }
-    terrainChoice.setToolTipText("Paint textures across borders, eg mountains along a range");
+    terrainChoice.setToolTipText("Terrain: paint textures across borders, eg mountains");
     terrainChoice.addActionListener(e -> chooseLook(Mode.TERRAIN));
-    labelsChoice.setToolTipText("Names, stamps, pictures and rivers over the map");
+    labelsChoice.setToolTipText("Labels & pictures: names, stamps, pictures and rivers");
     labelsChoice.addActionListener(e -> chooseLook(Mode.LABELS));
   }
 
   private void chooseLook(final Mode look) {
+    commit();
     mode = look;
+    lookMode = look;
+    // the tool works on the picture: the relief's view ends
+    viewingRelief = false;
+    // the panel says what Labels & pictures has chosen, or that nothing is
+    fillPage();
     showing();
   }
 
   /**
-   * The steps, the chosen one with its sentence and controls; in step 4 the label or
-   * picture chosen, if any. Its fields are made anew for each, so they tell only changes the map
-   * maker makes.
+   * The reference's status line, then the steps, the chosen one with its sentence and controls;
+   * in step 4 the label or picture chosen, if any. Its fields are made anew for each, so they tell
+   * only changes the map maker makes.
    */
   private void fillPage() {
     page.clear();
     typed = Optional.empty();
+    typedTerritory = Optional.empty();
     final List<Labels.Item> items = items();
     chosen = chosen.filter(i -> i < items.size());
     shown = chosen.map(items::get);
-    page.row(referenceTop);
     referenceListed = reference().isPresent();
-    if (referenceListed) {
-      page.row(referenceButtons).row(referenceNumbers);
-      referencePictureListed = referencePicture.isPresent();
-      if (!referencePictureListed) {
-        referenceUnread.setText(
-            "<html>"
-                + SearchList.escape(
-                    referenceWhyNot.orElse(
-                        "The reference picture is missing or does not read: load it again."))
-                + "</html>");
-        page.row(referenceUnread);
-      }
-    }
-    showReferenceFields();
     for (final Step each : Step.values()) {
       final JToggleButton button = stepButtons.get(each);
       // its number starts where the sentence does; the chosen one's background reaches out left
@@ -1259,105 +2415,249 @@ final class DrawEditor implements Editor {
       line.setOpaque(false);
       line.setBorder(BorderFactory.createEmptyBorder(0, -button.getInsets().left, 0, 0));
       line.add(button, BorderLayout.CENTER);
+      if (each == Step.LAND_AND_SEA) {
+        // Draw's "?", as its page has no title to carry it
+        line.add(Help.button(title(), hint(), files()), BorderLayout.EAST);
+      }
       page.row(line);
-      // only the chosen step's sentence and controls, so every step fits in view
+      // only the chosen step's sentence and controls, so every step fits in view; under its title
       if (each == step) {
+        page.indent(StepBadge.size() + button.getIconTextGap());
+        if (each == Step.LOOK) {
+          // its panel has nothing to begin with: the eye is led up and left, to the tools
+          final JLabel above = new JLabel("↖  " + TOOLBAR_ABOVE);
+          above.putClientProperty(FlatClientProperties.STYLE_CLASS, "semibold");
+          above.setForeground(each.color());
+          page.row(above);
+        }
         page.note(each.sentence);
         fillStep(each);
+        page.indent(0);
       }
     }
+    // below the steps, as it serves them all
+    fillReference();
+    showReferenceFields();
     page.end();
     showSteps();
     followRelief();
+    Theme.setBodyFont(page);
     page.revalidate();
     page.repaint();
+  }
+
+  // the thin line in the step's color beside the chosen step's content, from under its row to the
+  // row that follows: with the badges it makes the steps a stepper
+  private void paintStepLine(final Graphics2D g) {
+    final Component row = stepButtons.get(step).getParent();
+    if (row == null || row.getParent() != page) {
+      return;
+    }
+    final List<Component> rows = List.of(page.getComponents());
+    final int next = rows.indexOf(row) + 1;
+    // after the last of its content: the next step's row, or the reference's card
+    final int until =
+        IntStream.range(next, rows.size())
+            .filter(i -> isStepRow(rows.get(i)) || i == rows.size() - 2)
+            .findFirst()
+            .orElse(next);
+    if (until <= next) {
+      return;
+    }
+    final Color color = step.color();
+    g.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 0x40));
+    final int x = page.getInsets().left + StepBadge.size() / 2 - 1;
+    final int top = row.getY() + row.getHeight() + Theme.GAP_XS;
+    // not by the row before it, which a closed fold leaves without a place
+    final int bottom = rows.get(until).getY() - Theme.GAP_XS;
+    g.fillRect(x, top, 2, Math.max(0, bottom - top));
+  }
+
+  private boolean isStepRow(final Component row) {
+    return stepButtons.values().stream().anyMatch(button -> button.getParent() == row);
   }
 
   /** The chosen step's controls. */
   private void fillStep(final Step chosenStep) {
     switch (chosenStep) {
       case LAND_AND_SEA -> {
-        // the three ways to real countries side by side, as they answer one question
-        final JButton picture = new JButton("From a picture…");
-        picture.setToolTipText(
-            "Load a map as the reference picture, then click its countries to take them");
-        picture.addActionListener(e -> takeFromPicture());
-        final JButton geo = new JButton("Borders from geodata…");
-        geo.setToolTipText("Real countries' land, borders and names, eg from Natural Earth");
-        geo.addActionListener(e -> askGeo());
-        final JButton other = new JButton("From another map…");
-        other.setToolTipText("Another TripleA map's territories: their picture, borders and names");
-        other.addActionListener(e -> askOtherMap());
-        // two buttons do not fit beside each other in a narrow panel
-        final JPanel row = new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_XS, Theme.GAP_XS));
-        row.setOpaque(false);
-        row.add(picture);
-        row.add(geo);
-        row.add(other);
-        page.row(new JLabel("Where do your countries come from?"))
-            .row(row)
-            .note("…or paint them yourself with Land and the Brush above the map.")
-            .row(coastRow)
-            .row(reliefMissing);
+        // the ways to the map's countries as one column of tiles, as they answer one question
+        final JPanel tiles = new JPanel(new GridLayout(0, 1, 0, Theme.GAP_S));
+        tiles.setOpaque(false);
+        tiles.add(
+            tile(
+                "A base map…",
+                "Real countries with their borders and names",
+                this::askGeo));
+        tiles.add(
+            tile(
+                "Another TripleA map…",
+                "Its territories with their picture and names",
+                this::askOtherMap));
+        tiles.add(
+            tile(
+                "A picture to trace…",
+                "Load a map as the reference picture, then click its countries to take them",
+                this::takeFromPicture));
+        tiles.add(
+            tile(
+                "Nothing: paint land yourself",
+                "With the brush above the map",
+                () -> choose(Paint.LAND, Tool.BRUSH)));
+        final JButton resize = new JButton("Resize sheet…");
+        resize.setToolTipText("The whole sheet bigger or smaller, with all that is drawn on it");
+        resize.addActionListener(e -> MapMakerWindow.resizeMap(page));
+        final JPanel resizeRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        resizeRow.setOpaque(false);
+        resizeRow.add(resize);
+        final Dimension sheet = project.getFiles().size();
+        page.row(Theme.newCapsLabel("Start from"))
+            .row(tiles)
+            .more(
+                "draw.sheet",
+                "Sheet: " + sheet.width + " × " + sheet.height + " px",
+                more -> more.row(resizeRow));
       }
-      case TERRITORIES -> {
-        final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
+      case TERRITORIES, SEA_ZONES -> {
+        final Surface side = chosenStep == Step.TERRITORIES ? Surface.LAND : Surface.SEA;
+        final JButton fill = new JButton(side == Surface.LAND ? "Fill land" : "Fill sea");
+        fill.setToolTipText(
+            side == Surface.LAND
+                ? "Points evenly over the land where it has none yet"
+                : "Points evenly over the sea where it has none yet, for sea zones");
+        fill.addActionListener(e -> proposeFill(side));
+        final JPanel row = new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_S, Theme.GAP_XS));
         row.setOpaque(false);
-        row.add(gridButton());
-        row.add(placePoints());
-        page.row(row);
-      }
-      case SEA_ZONES -> {
-        final JButton fillSea = new JButton("Fill sea");
-        fillSea.setToolTipText("Points evenly over the sea where it has none yet, for sea zones");
-        fillSea.addActionListener(
-            e -> {
-              choosePoints();
-              fillPoints(Surface.SEA);
-            });
-        final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
-        row.setOpaque(false);
-        row.add(gridButton());
-        row.add(fillSea);
-        row.add(placePoints());
-        page.row(row);
+        // the cell size beside the fill it spaces, the two wrapped together
+        final JPanel cells = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+        cells.setOpaque(false);
+        cells.add(Theme.newSecondaryLabel("Cell size"));
+        cells.add(cellSize);
+        row.add(fill);
+        row.add(cells);
+        final String area = side == Surface.LAND ? "territory" : "sea zone";
+        // two ways, each a card that says what it is: the points with their Fill in the same
+        // card, the grid as the other way, so neither reads as the next thing to do after the
+        // other
+        final JButton place = Theme.newTile("Place points", "A " + area + " comes around each point");
+        place.addActionListener(e -> choosePoints());
+        // the card is the tile here: its button has no frame of its own
+        Theme.setBorderlessButtonStyle(place);
+        place.putClientProperty(FlatClientProperties.STYLE, "margin: 0,0,0,0");
+        final JPanel points = Theme.newCard(new BorderLayout(0, Theme.GAP_S));
+        points.add(place, BorderLayout.NORTH);
+        points.add(row, BorderLayout.CENTER);
+        // the grid's tile opens in place: its choices beside the map, which shows what they give
+        final JButton gridTile = Theme.newTile("Grid", "Or a regular grid, eg of hexagons");
+        gridTile.addActionListener(e -> proposeGrid());
+        Theme.setBorderlessButtonStyle(gridTile);
+        gridTile.putClientProperty(FlatClientProperties.STYLE, "margin: 0,0,0,0");
+        final JPanel grid = Theme.newCard(new BorderLayout(0, Theme.GAP_S));
+        grid.add(gridTile, BorderLayout.NORTH);
+        if (proposal.orElse(null) instanceof GridProposal chosen) {
+          grid.add(chosen.options(), BorderLayout.CENTER);
+        }
+        page.row(waysToDivide()).row(points).row(grid);
+        fillTerritories(side);
       }
       case LOOK -> {
-        page.row(looksRow).row(addRow).row(copyRow).row(reliefMissing);
         shown.ifPresent(this::fillItem);
+        if (shown.isEmpty() && mode == Mode.LABELS) {
+          // no blank room where the chosen one's fields stand
+          page.section(Theme.newCapsLabel("Chosen label")).note(NOTHING_CHOSEN);
+        }
+        page.row(reliefCard)
+            .more("draw.copyLabels", "Labels from another map", more -> more.row(copyRow));
       }
-      case DONE -> {
-        final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        row.setOpaque(false);
-        row.add(doneStep);
-        page.row(row);
-      }
+      case DONE -> fillDone();
     }
+  }
+
+  private static JButton tile(final String text, final String line, final Runnable action) {
+    final JButton tile = Theme.newTile(text, line);
+    tile.addActionListener(e -> action.run());
+    return tile;
   }
 
   /**
-   * From a picture…: Take from reference once a reference picture shows, else Load… first, as
-   * taking needs one.
+   * Step 5: what Done finds, as far as it is known without looking for the areas: land, borders,
+   * the names Done takes, a relief; then Done.
+   */
+  private void fillDone() {
+    final boolean land = isDone(Step.LAND_AND_SEA);
+    final boolean borders = isDone(Step.TERRITORIES);
+    // what Done would make, once found
+    final long landAreas = areas.map(a -> a.count(Surface.LAND)).orElse(0L);
+    final long seaAreas = areas.map(a -> a.count(Surface.SEA)).orElse(0L);
+    final boolean sea = seaDivided() || areas.filter(DrawAreas::dividesSea).isPresent();
+    final long names = namesForDone();
+    page.row(check(land, land ? "Land painted" : "No land yet: step 1"))
+        .row(
+            check(
+                borders,
+                !borders
+                    ? "No borders yet: step 2"
+                    : landAreas > 0
+                        ? landAreas + (landAreas == 1 ? " territory" : " territories")
+                        : "Borders drawn"))
+        .row(
+            check(
+                names > 0,
+                names + (names == 1 ? " name" : " names") + " for Done, the rest numbered"))
+        // a hint, not a must: a map may have one sea zone
+        .row(
+            check(
+                sea,
+                sea && seaAreas > 1
+                    ? seaAreas + " sea zones"
+                    : sea ? "Sea divided into zones" : "One sea zone: divide it in step 3"));
+    final JPanel show = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    show.setOpaque(false);
+    show.add(namesShown);
+    page.row(show);
+    if (!project.getFiles().remakesRelief()) {
+      final JButton create = new JButton("Create relief…");
+      create.addActionListener(e -> createRelief.run());
+      final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+      row.setOpaque(false);
+      row.add(create);
+      page.note("No relief yet: the game shows the coast, terrain and labels only in the relief.")
+          .row(row);
+    }
+    final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    row.setOpaque(false);
+    row.add(doneStep);
+    page.row(row);
+  }
+
+  // a line of step 5's list, ✓ in the success color, else ○
+  private static JLabel check(final boolean done, final String text) {
+    final JLabel line = new JLabel((done ? "✓ " : "○ ") + text);
+    if (done) {
+      line.setForeground(Theme.getSuccessColor());
+    }
+    return line;
+  }
+
+  /**
+   * A picture to trace…: Take from reference once a reference picture reads, shown, else Load…
+   * first, as taking needs one; a picture loaded then is taken from at once.
    */
   private void takeFromPicture() {
     // Remove keeps the file but takes the reference away: Load… gives it back
-    if (reference().isEmpty()) {
+    if (reference().isEmpty() || referencePicture.isEmpty()) {
       chooseReference();
-      return;
+      if (reference().isEmpty() || referencePicture.isEmpty()) {
+        return;
+      }
     }
-    if (referencePicture.isPresent() && !referenceShown.isSelected()) {
+    if (!referenceShown.isSelected()) {
       referenceShown.doClick();
     }
-    if (referenceTake.isEnabled()) {
-      if (!referenceTake.isSelected()) {
-        referenceTake.doClick();
-      }
-    } else if (referencePicture.isEmpty()) {
-      chooseReference();
-    }
+    startTaking();
   }
 
-  /** Borders from geodata…: the countries and what to draw of them asked, then drawn. */
+  /** A base map…: the countries and what to draw of them asked, then drawn. */
   private void askGeo() {
     if (drawingCells || drawingGeo) {
       Dialogs.toast(page, "! Still drawing borders: try again once they are drawn.");
@@ -1376,30 +2676,29 @@ final class DrawEditor implements Editor {
                     "json"));
     final Dialogs.Pane pane =
         Dialogs.newPane(
-            "Real borders, cut to an area and fitted into the map.",
+            "Real countries, cut to an area and fitted into the map.",
             List.of(),
             choice.content(),
             "Draw",
             choice::isValid);
     choice.onChange(pane.recheck());
-    if (Dialogs.show(page, "Borders from geodata", pane).filter(pane.verb()::equals).isPresent()) {
+    if (Dialogs.show(page, "A base map", pane).filter(pane.verb()::equals).isPresent()) {
       drawGeo(choice.request());
     }
   }
 
   /**
-   * The countries asked for drawn as Take from reference draws: fitted to the sheet in the
-   * background (a file's rings laid onto the lines near them, {@link GeoData#snappedDrawing}),
-   * then, if the map did not change meanwhile, their land as one step ({@link
-   * MapProject#paintArea}), their names as one step, and their borders found in the background as
-   * one step ({@link MapProject#drawCellBorders}), with the land only those between land. Land
-   * refused or not agreed to draws nothing more.
+   * The countries asked for drawn: fitted to the sheet in the background (a file's rings laid
+   * onto the lines near them, {@link GeoData#snappedDrawing}), then, if the map did not change
+   * meanwhile, their land as one step ({@link MapProject#paintArea}), then their borders and names
+   * as another ({@link #drawAsTerritories}). Land refused or not agreed to draws nothing more.
    */
   void drawGeo(final GeoData.Request request) {
     if (drawingGeo) {
       Dialogs.toast(page, "! Still fitting the countries: try again in a moment.");
       return;
     }
+    // asked first, so a refusal changes nothing, not even the land
     whenHeld(
         () -> {
           final MapFiles files = project.getFiles();
@@ -1417,8 +2716,7 @@ final class DrawEditor implements Editor {
               () ->
                   request.source() == GeoData.Source.FILE
                       ? GeoData.snappedDrawing(request.countries(), request.fit(), sheet, reach)
-                      : GeoData.drawing(
-                          request.countries(), request.fit(), MapPicture.minArea(sheet)),
+                      : GeoData.drawing(request.countries(), request.fit()),
               made -> {
                 drawingGeo = false;
                 map.endProgress();
@@ -1427,13 +2725,14 @@ final class DrawEditor implements Editor {
                 } else if (project.getFiles() != files) {
                   Dialogs.toast(page, "! Not drawn: the map changed meanwhile. Draw them again.");
                 } else {
-                  drawFitted(made.get(), request.parts());
+                  drawFitted(made.get(), request.parts(), request.countries().size());
                 }
               });
         });
   }
 
-  private void drawFitted(final GeoData.Drawing drawing, final Set<GeoData.Part> parts) {
+  private void drawFitted(
+      final GeoData.Drawing drawing, final Set<GeoData.Part> parts, final int asked) {
     if (drawing.land().isEmpty()) {
       Dialogs.toast(page, "! Not drawn: the countries ticked are too small for the map.");
       return;
@@ -1441,51 +2740,20 @@ final class DrawEditor implements Editor {
     if (parts.contains(GeoData.Part.LAND) && !filled(drawing.landShape(), Surface.LAND)) {
       return;
     }
-    if (parts.contains(GeoData.Part.NAMES)) {
-      // countries are land; Make territories names no sea zone after them
-      addNameHints(
-          drawing.names().stream()
-              .flatMap(n -> n instanceof Labels.Text text ? Stream.of(text) : Stream.empty())
-              .filter(text -> !RedrawDialog.plain(text.text()).isEmpty())
-              .map(
-                  text ->
-                      new MapFiles.NameHint(
-                          RedrawDialog.plain(text.text()), text.at(), Surface.LAND))
-              .toList());
-    }
-    if (parts.contains(GeoData.Part.BORDERS)) {
-      final boolean inland = parts.contains(GeoData.Part.LAND);
-      drawLines(
-          "Drawing the borders…",
-          land ->
-              inland
-                  ? GeoData.inlandBorders(drawing.lines(), land)
-                  : GeoData.borders(drawing.lines(), land),
-          "✓ Borders drawn. Undo takes them back; Done makes territories of the countries.",
-          borders -> "! Nothing to draw: the borders are there already.",
-          LinesOf.OTHER);
-    }
-  }
-
-  /**
-   * Names for the territories to come added as one step, those on the sheet: Make territories
-   * names the area around each after it. One of the same name within {@value #NAME_NEAR} px of
-   * a name there is left out, so drawing again adds none twice; names alike elsewhere, eg Sea
-   * Zone 1 of two maps, are kept, and Make territories numbers them. None new, no step.
-   */
-  private void addNameHints(final List<MapFiles.NameHint> added) {
-    final Rectangle sheet = new Rectangle(project.getFiles().size());
-    final List<MapFiles.NameHint> hints = new ArrayList<>(project.getFiles().nameHints());
-    for (final MapFiles.NameHint hint : added) {
-      if (sheet.contains(hint.at())
-          && hints.stream()
-              .noneMatch(
-                  h -> h.name().equals(hint.name()) && h.at().distance(hint.at()) <= NAME_NEAR)) {
-        hints.add(hint);
+    if (parts.contains(GeoData.Part.TERRITORIES)) {
+      final List<GeoData.Region> named =
+          drawing.countries().stream()
+              .filter(c -> !RedrawDialog.plain(c.name()).isEmpty())
+              .toList();
+      final Drawn drawn =
+          drawAsTerritories(
+              named.stream().map(c -> RedrawDialog.plain(c.name())).toList(),
+              named.stream().map(c -> Surface.LAND).toList(),
+              named.stream().map(GeoData.Region::shape).toList());
+      // the countries the drawing left without a territory of their own
+      if (drawn.territories() > 0) {
+        tell.accept(drawn.news(asked, "country", "countries"));
       }
-    }
-    if (hints.size() > project.getFiles().nameHints().size()) {
-      project.editFiles(files -> files.withNameHints(hints));
     }
   }
 
@@ -1551,12 +2819,10 @@ final class DrawEditor implements Editor {
   /**
    * The territories asked for copied: their part of the other map's picture read in the
    * background ({@link OtherMap#picture}), then, if the map did not change meanwhile, laid in with
-   * the land as one step ({@link MapProject#pastePicture}), their names kept for Done's Make
-   * territories, land or sea, which names the areas after them, as one step ({@link
-   * MapFiles#nameHints}, never drawn into the map), and their outlines
-   * laid onto the lines near them and drawn as borders as one step. Refused in a toast for none
-   * ticked or a place off the map, and when memory is short; a picture refused or not agreed to
-   * copies nothing more.
+   * the land as one step ({@link MapProject#pastePicture}), then their borders and names, land or
+   * sea zone, as another ({@link #drawAsTerritories}). Refused in a toast for none ticked or a
+   * place off the map, and when memory is short; a picture refused or not agreed to copies
+   * nothing more.
    */
   void copyFrom(final OtherMap.Request request) {
     if (copying) {
@@ -1573,6 +2839,7 @@ final class DrawEditor implements Editor {
       tell.accept("! Not copied: the territories would lie off the map. Change X, Y or Scale.");
       return;
     }
+    final boolean territories = request.parts().contains(OtherMap.Part.TERRITORIES);
     whenHeld(
         () -> {
           final MapFiles files = project.getFiles();
@@ -1585,7 +2852,13 @@ final class DrawEditor implements Editor {
             copied(request, Optional.empty());
             return;
           }
-          final long free = freeMemory.getAsLong();
+          final Dimension sheet = files.size();
+          // the layer's copy and growing come after the paste, so it leaves them room
+          final long free =
+              freeMemory.getAsLong()
+                  - (territories
+                      ? (2L + TerritoryLayer.GROW_BYTES + CELLS_BYTES) * sheet.width * sheet.height
+                      : 0);
           final Optional<String> noRoom =
               request
                   .from()
@@ -1621,16 +2894,15 @@ final class DrawEditor implements Editor {
     if (part.isPresent()) {
       map.whileWaiting(() -> project.pastePicture(part.get()));
     }
-    if (request.parts().contains(OtherMap.Part.NAMES)) {
-      addNameHints(from.nameHintsOn(names, place));
-    }
-    if (request.parts().contains(OtherMap.Part.BORDERS)
-        && !drawOutlines(
-            snapped(
-                project.getFiles().picture().orElseThrow(),
-                from.outlinesOn(names, place),
-                place.scale()),
-            "the territories are")) {
+    if (request.parts().contains(OtherMap.Part.TERRITORIES)) {
+      final Drawn drawn =
+          drawAsTerritories(
+              names.stream().map(RedrawDialog::plain).toList(),
+              names.stream().map(t -> from.isSea(t) ? Surface.SEA : Surface.LAND).toList(),
+              names.stream().map(t -> from.areaOn(t, place)).toList());
+      if (drawn.territories() > 0) {
+        tell.accept(drawn.news(names.size(), "territory", "territories"));
+      }
       return;
     }
     tell.accept(
@@ -1639,37 +2911,370 @@ final class DrawEditor implements Editor {
             + (names.size() == 1 ? " territory" : " territories")
             + " from "
             + from.name()
-            + ". Undo takes each part back; Done makes territories of them.");
+            + ". Undo takes each part back; Done makes them territories.");
   }
 
-  /** Place points, with its "?": made anew per page, as steps 2 and 3 both show it. */
-  private JComponent placePoints() {
-    final JButton button = new JButton("Place points");
-    button.setToolTipText("Click points on the map; the borders between their cells are drawn");
-    button.addActionListener(e -> choosePoints());
+  // finding the borders of territories brought in, a pixel: their numbers' pieces and lines, and
+  // the copy of the picture the areas are looked for in
+  private static final int CELLS_BYTES = 18;
+  // rounds of joining territories without an area of their own and looking again
+  private static final int ROUNDS = 4;
+
+  /** What {@link #drawAsTerritories} drew: territories with an area, further pieces numbered. */
+  record Drawn(int territories, int numbered) {
+
+    /** What came, eg "✓ 52 countries with borders and names, 17 islands numbered; 9 too small". */
+    String news(final int asked, final String one, final String many) {
+      final int tooSmall = asked - territories;
+      return "✓ "
+          + SearchList.count(territories, territories, one, many)
+          + " with borders and names"
+          + (numbered > 0
+              ? ", " + SearchList.count(numbered, numbered, "island", "islands") + " numbered"
+              : "")
+          + (tooSmall > 0 ? "; " + tooSmall + " too small for the map" : "");
+    }
+  }
+
+  /**
+   * Territories of the names, sides and areas (a base map's countries, another map's territories)
+   * drawn into the map as one step: their borders as lines in the picture's style where two of
+   * them, or one and land or sea of none, meet ({@link PointCells#painted}, none along the coast),
+   * and a name point in each area Done will find of them: the lines are drawn into a copy and the
+   * areas looked for as Done does ({@link DrawAreas#find}); one that keeps no area of its own is
+   * joined to the neighbour it touches most and the lines found again. Of several areas of one, eg
+   * islands, the biggest gets its name, the others the name with a number by size, "Italy 2". A
+   * name point of those names there before goes, so drawing them again doubles no name, and lines
+   * drawn again lie on the old ones. Nothing of the numbers is kept. Refused, said why, when memory
+   * is short.
+   */
+  Drawn drawAsTerritories(
+      final List<String> names, final List<Surface> sides, final List<Shape> areas) {
+    final MapFiles files = project.getFiles();
+    final Optional<BufferedImage> land = files.land();
+    final Optional<BufferedImage> picture = files.picture();
+    if (land.isEmpty() || picture.isEmpty() || names.isEmpty()) {
+      return new Drawn(0, 0);
+    }
+    final Dimension size = files.size();
+    final long help = (2L + TerritoryLayer.GROW_BYTES + CELLS_BYTES) * size.width * size.height;
+    if (MapFiles.refusedAfterCollecting(
+            free ->
+                files
+                    .whyNoRoomForCells(free - help)
+                    .or(() -> MapFiles.whyNoRoomForAreas(size, free - help)),
+            freeMemory)
+        .isPresent()) {
+      tell.accept(
+          "! No borders drawn: not enough memory to find them on a map this big. Save and open"
+              + " the map again, or give the editor more memory.");
+      return new Drawn(0, 0);
+    }
+    final List<TerritoryLayer.Painted> territories = new ArrayList<>();
+    for (int i = 0; i < names.size() && i < 65_535; i++) {
+      territories.add(new TerritoryLayer.Painted(i + 1, names.get(i), sides.get(i)));
+    }
+    final Drawn[] drawn = {new Drawn(0, 0)};
+    map.whileWaiting(
+        () -> {
+          final MapPicture.LineStyle style = lineStyle(picture.get());
+          // the biggest first, so one inside another's outline, eg an island in its sea zone,
+          // lies over it, as the smallest outline wins on the map
+          final List<Integer> order =
+              java.util.stream.IntStream.range(0, territories.size())
+                  .boxed()
+                  .sorted(
+                      Comparator.comparingDouble(
+                          i -> -areas.get(i).getBounds2D().getWidth()
+                              * areas.get(i).getBounds2D().getHeight()))
+                  .toList();
+          final BufferedImage numbers =
+              TerritoryLayer.painted(
+                      order.stream().map(territories::get).toList(),
+                      order.stream().map(areas::get).toList(),
+                      land.get(),
+                      TERRITORY_REACH)
+                  .pixels()
+                  .orElseThrow();
+          final List<TerritoryLayer.Painted> bySize = renumberedBySize(numbers, territories);
+          PointCells.Borders lines;
+          DrawAreas.Found found;
+          int[] owner;
+          for (int round = 0; ; round++) {
+            lines = PointCells.painted(land.get(), numbers);
+            keepCoasts(lines, picture.get());
+            final BufferedImage copy = MapPicture.copyOf(picture.get());
+            lines.drawInto(copy, new Point(), style);
+            found = DrawAreas.find(copy, files.centers().values());
+            owner = owners(found, numbers, bySize);
+            final Set<Integer> kept = new HashSet<>();
+            for (final int each : owner) {
+              kept.add(each);
+            }
+            final Set<Integer> lost = new HashSet<>();
+            for (final short each : TerritoryLayer.data(numbers)) {
+              if (each != 0 && !kept.contains(each & 0xFFFF)) {
+                lost.add(each & 0xFFFF);
+              }
+            }
+            if (lost.isEmpty() || round == ROUNDS) {
+              break;
+            }
+            if (!joinToNeighbours(numbers, land.get(), lost)) {
+              break;
+            }
+          }
+          final List<MapFiles.NameHint> points = namePoints(found, owner, bySize);
+          final Set<String> named =
+              points.stream().map(MapFiles.NameHint::name).collect(Collectors.toSet());
+          final List<MapFiles.NameHint> hints =
+              Stream.concat(
+                      files.nameHints().stream().filter(h -> !named.contains(h.name())),
+                      points.stream())
+                  .toList();
+          project.drawCellBorders(lines, style, hints);
+          final long withArea = Arrays.stream(owner).filter(n -> n > 0).distinct().count();
+          drawn[0] = new Drawn((int) withArea, points.size() - (int) withArea);
+        });
+    if (drawn[0].territories() == 0) {
+      tell.accept("! Nothing drawn: no land or sea of their kind lies under them.");
+    }
+    return drawn[0];
+  }
+
+  /**
+   * A coast the picture has already, eg painted as land, is not drawn again: the line's width
+   * around it would eat into the land of a small territory.
+   */
+  private static void keepCoasts(final PointCells.Borders lines, final BufferedImage picture) {
+    final int width = lines.width();
+    final boolean[] line = lines.line();
+    final boolean[] land = lines.land();
+    for (int p = 0; p < line.length; p++) {
+      if (!line[p] || !land[p] || !MapPicture.isBorder(picture.getRGB(p % width, p / width))) {
+        continue;
+      }
+      final int x = p % width;
+      for (final int q :
+          new int[] {x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width}) {
+        if (q >= 0 && q < line.length && !land[q]) {
+          line[p] = false;
+        }
+      }
+    }
+  }
+
+  /**
+   * The territories numbered anew by their pixels, the smallest 1, in the pixels too, so the line
+   * between two, which goes on the higher number's pixels ({@link PointCells#painted}), takes
+   * nothing of the smaller one, eg Luxembourg beside Germany.
+   *
+   * @return the territories in the order of their new numbers
+   */
+  private static List<TerritoryLayer.Painted> renumberedBySize(
+      final BufferedImage numbers, final List<TerritoryLayer.Painted> territories) {
+    final int[] counts = new TerritoryLayer(Optional.of(numbers), List.of()).counts();
+    final List<TerritoryLayer.Painted> bySize =
+        territories.stream().sorted(Comparator.comparingInt(t -> counts[t.number()])).toList();
+    final short[] to = new short[65_536];
+    final List<TerritoryLayer.Painted> renumbered = new ArrayList<>();
+    for (int i = 0; i < bySize.size(); i++) {
+      final TerritoryLayer.Painted each = bySize.get(i);
+      to[each.number()] = (short) (i + 1);
+      renumbered.add(new TerritoryLayer.Painted(i + 1, each.name(), each.surface()));
+    }
+    final short[] data = TerritoryLayer.data(numbers);
+    for (int p = 0; p < data.length; p++) {
+      data[p] = to[data[p] & 0xFFFF];
+    }
+    return renumbered;
+  }
+
+  /**
+   * Whose each area found is, at its index: the territory most of its pixels are, by a majority
+   * vote over its pixels checked by a count, else counted; 0 for none.
+   */
+  private static int[] owners(
+      final DrawAreas.Found found,
+      final BufferedImage numbers,
+      final List<TerritoryLayer.Painted> territories) {
+    final int count = found.territories().size();
+    final int[] candidate = new int[count + 1];
+    final int[] votes = new int[count + 1];
+    final short[] areaOf = TerritoryLayer.data(found.numbers().pixels().orElseThrow());
+    final short[] territoryOf = TerritoryLayer.data(numbers);
+    for (int p = 0; p < areaOf.length; p++) {
+      final int area = areaOf[p] & 0xFFFF;
+      if (area == 0) {
+        continue;
+      }
+      final int territory = territoryOf[p] & 0xFFFF;
+      if (votes[area] == 0) {
+        candidate[area] = territory;
+        votes[area] = 1;
+      } else {
+        votes[area] += candidate[area] == territory ? 1 : -1;
+      }
+    }
+    // the vote's winner holds over half only if it does: counted
+    final int[] size = new int[count + 1];
+    final int[] held = new int[count + 1];
+    for (int p = 0; p < areaOf.length; p++) {
+      final int area = areaOf[p] & 0xFFFF;
+      size[area]++;
+      if ((territoryOf[p] & 0xFFFF) == candidate[area]) {
+        held[area]++;
+      }
+    }
+    // an area without a territory of over half its pixels, eg one of two halves: the one of the
+    // most pixels, counted, which may be none
+    final Map<Integer, Map<Integer, Integer>> counted = new HashMap<>();
+    for (int area = 1; area <= count; area++) {
+      if (2 * held[area] <= size[area]) {
+        counted.put(area, new HashMap<>());
+      }
+    }
+    if (!counted.isEmpty()) {
+      for (int p = 0; p < areaOf.length; p++) {
+        final Map<Integer, Integer> counts = counted.get(areaOf[p] & 0xFFFF);
+        if (counts != null) {
+          counts.merge(territoryOf[p] & 0xFFFF, 1, Integer::sum);
+        }
+      }
+    }
+    final int[] owner = new int[count];
+    for (int i = 0; i < count; i++) {
+      // an area of the other side is no territory's, eg the sea around a country
+      final boolean water = found.territories().get(i).water();
+      owner[i] =
+          counted.containsKey(i + 1)
+              ? counted.get(i + 1).entrySet().stream()
+                  .max(Map.Entry.comparingByValue())
+                  .map(Map.Entry::getKey)
+                  .orElse(0)
+              : candidate[i + 1];
+      if (owner[i] > 0 && (territories.get(owner[i] - 1).surface() == Surface.SEA) != water) {
+        owner[i] = 0;
+      }
+    }
+    return owner;
+  }
+
+  /**
+   * The territories lost each taken by the one of their side they touch most, the smallest first,
+   * so two small ones that touch only each other, eg the halves of an island, become one; one
+   * touching none stays as it is.
+   *
+   * @return whether any was taken
+   */
+  private static boolean joinToNeighbours(
+      final BufferedImage numbers, final BufferedImage landMask, final Set<Integer> lost) {
+    final int width = numbers.getWidth();
+    final short[] data = TerritoryLayer.data(numbers);
+    final boolean[] land = PointCells.sides(landMask, width, numbers.getHeight());
+    final Map<Integer, Map<Integer, Integer>> touching = new HashMap<>();
+    final Map<Integer, Integer> size = new HashMap<>();
+    for (int p = 0; p < data.length; p++) {
+      final int here = data[p] & 0xFFFF;
+      if (lost.contains(here)) {
+        size.merge(here, 1, Integer::sum);
+      }
+      for (final int q : new int[] {p % width < width - 1 ? p + 1 : -1, p + width}) {
+        if (q < 0 || q >= data.length || land[p] != land[q]) {
+          continue;
+        }
+        final int there = data[q] & 0xFFFF;
+        if (here != there && there != 0 && lost.contains(here)) {
+          touching.computeIfAbsent(here, k -> new HashMap<>()).merge(there, 1, Integer::sum);
+        }
+        if (here != there && here != 0 && lost.contains(there)) {
+          touching.computeIfAbsent(there, k -> new HashMap<>()).merge(here, 1, Integer::sum);
+        }
+      }
+    }
+    final Map<Integer, Integer> into = new HashMap<>();
+    final java.util.function.IntUnaryOperator resolved =
+        n -> {
+          int at = n;
+          while (into.containsKey(at)) {
+            at = into.get(at);
+          }
+          return at;
+        };
+    lost.stream()
+        .sorted(Comparator.comparingInt(n -> size.getOrDefault(n, 0)))
+        .forEach(
+            each ->
+                touching.getOrDefault(each, Map.of()).entrySet().stream()
+                    .filter(e -> resolved.applyAsInt(e.getKey()) != each)
+                    .max(Map.Entry.comparingByValue())
+                    .ifPresent(e -> into.put(each, e.getKey())));
+    for (int p = 0; p < data.length; p++) {
+      final int here = data[p] & 0xFFFF;
+      if (into.containsKey(here)) {
+        data[p] = (short) resolved.applyAsInt(here);
+      }
+    }
+    return !into.isEmpty();
+  }
+
+  /**
+   * A name point deep inside each area that is a territory's: the biggest of a territory by its
+   * name, the others by its name and a number by size, "Italy 2".
+   */
+  private static List<MapFiles.NameHint> namePoints(
+      final DrawAreas.Found found,
+      final int[] owner,
+      final List<TerritoryLayer.Painted> territories) {
+    final Map<Integer, List<Integer>> areasOf = new HashMap<>();
+    for (int i = 0; i < owner.length; i++) {
+      if (owner[i] > 0) {
+        areasOf.computeIfAbsent(owner[i], k -> new ArrayList<>()).add(i);
+      }
+    }
+    final List<MapFiles.NameHint> points = new ArrayList<>();
+    for (final TerritoryLayer.Painted territory : territories) {
+      final List<Integer> mine = areasOf.getOrDefault(territory.number(), List.of());
+      final List<Integer> bySize =
+          mine.stream()
+              .sorted(Comparator.comparingInt(i -> -found.pixels()[i + 1]))
+              .toList();
+      for (int k = 0; k < bySize.size(); k++) {
+        final int area = bySize.get(k);
+        points.add(
+            new MapFiles.NameHint(
+                k == 0 ? territory.name() : territory.name() + " " + (k + 1),
+                found.points().get(area + 1),
+                found.territories().get(area).water() ? Surface.SEA : Surface.LAND));
+      }
+    }
+    return points;
+  }
+
+  /** The heading of Place points and Grid, with its "?": made anew per page. */
+  private JComponent waysToDivide() {
     return Help.with(
-        button,
+        Theme.newCapsLabel("Quick ways to divide"),
         "Click where territories and sea zones have their middle, or Fill land and Fill sea;"
             + " the cells between them show, a land point's only on land, a sea point's only at"
-            + " sea. Draw these borders draws them into the picture as one step. Points are not"
-            + " saved; they stay until Clear, so to change drawn borders undo, move points and"
+            + " sea. Draw these borders draws them into the picture as one step. Points are saved"
+            + " with the map and stay until Clear, so to change drawn borders move points and"
             + " draw again.");
   }
 
-  /** Grid…: made anew per page, as steps 2 and 3 both show it. */
-  private JButton gridButton() {
-    final JButton button = new JButton("Grid…");
-    button.setToolTipText("Draws a grid of squares or hexagons as borders, on land, sea or both");
-    button.addActionListener(e -> askGrid());
-    return button;
-  }
-
-  /** The grid's pattern, cell size and side asked in a dialog, then drawn. */
-  private void askGrid() {
+  /**
+   * Grid: its pattern, cell size and side chosen in the panel's tile while the map shows the grid
+   * they give, with how many cells; nothing is drawn until Apply.
+   */
+  void proposeGrid() {
     if (drawingCells || drawingGeo) {
       Dialogs.toast(page, "! Still drawing borders: try again once they are drawn.");
       return;
     }
+    if (proposal.orElse(null) instanceof GridProposal) {
+      return;
+    }
+    commit();
     final GridChoice choice = gridChoice();
     final Map<String, Optional<Surface>> sides = new LinkedHashMap<>();
     sides.put("Land only", Optional.of(Surface.LAND));
@@ -1678,14 +3283,20 @@ final class DrawEditor implements Editor {
     final Optional<Surface> first =
         Optional.of(step == Step.SEA_ZONES ? Surface.SEA : Surface.LAND);
     final AtomicReference<Optional<Surface>> side = new AtomicReference<>(first);
-    final JPanel where = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
+    choice.hideNeighbours();
+    final JPanel where = new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
     where.setOpaque(false);
     where.add(new JLabel("Where:"));
     final ButtonGroup group = new ButtonGroup();
     sides.forEach(
         (label, surface) -> {
           final JRadioButton button = new JRadioButton(label, surface.equals(first));
-          button.addActionListener(e -> side.set(surface));
+          button.setOpaque(false);
+          button.addActionListener(
+              e -> {
+                side.set(surface);
+                paint();
+              });
           group.add(button);
           where.add(button);
         });
@@ -1695,23 +3306,247 @@ final class DrawEditor implements Editor {
     where.setAlignmentX(Component.LEFT_ALIGNMENT);
     choice.content().setAlignmentX(Component.LEFT_ALIGNMENT);
     content.add(choice.content());
-    content.add(Box.createVerticalStrut(Theme.GAP_M));
+    content.add(Box.createVerticalStrut(Theme.GAP_S));
     content.add(where);
-    final Dialogs.Pane pane =
-        Dialogs.newPane(
-            "The grid's lines are drawn as borders; Done makes territories of its cells.",
-            List.of(),
-            content,
-            "Draw grid",
-            choice::isValid);
-    choice.onChange(pane.recheck());
-    if (Dialogs.show(page, "Draw a grid", pane).filter(pane.verb()::equals).isPresent()) {
-      drawGrid(choice.request(), side.get());
+    // the preview and its count follow each choice at once
+    choice.onChange(this::paint);
+    proposal =
+        Optional.of(
+            new GridProposal(choice, side, content, mode == Mode.POINTS ? Mode.POINTS : stepMode()));
+    mode = Mode.POINTS;
+    fillPage();
+    showing();
+    // its options open in place under the tile: brought into view, eg in a low window
+    SwingUtilities.invokeLater(
+        () -> {
+          scroll.validate();
+          content.scrollRectToVisible(new Rectangle(content.getSize()));
+        });
+  }
+
+  /**
+   * What the pill says of a grid whose side has nothing under it, eg Land only on a sheet that is
+   * all sea: why no grid shows, and the two ways on.
+   */
+  static String noRoomForGrid(final Surface side) {
+    final boolean land = side == Surface.LAND;
+    return "No "
+        + (land ? "land" : "sea")
+        + " under the grid: paint "
+        + (land ? "land" : "sea")
+        + " in step 1, Land and sea, or choose Everywhere in the panel.";
+  }
+
+  /** What Fill or Grid would draw, until Apply or Cancel; from is the mode Cancel goes back to. */
+  private sealed interface Proposal {
+    Mode from();
+  }
+
+  private record FillProposal(Surface side, long seed, Mode from) implements Proposal {}
+
+  private record GridProposal(
+      GridChoice choice, AtomicReference<Optional<Surface>> side, JComponent options, Mode from)
+      implements Proposal {}
+
+  /** The grid being chosen in the panel, if one is, eg for a test. */
+  Optional<GridChoice> proposedGrid() {
+    return proposal
+        .filter(GridProposal.class::isInstance)
+        .map(p -> ((GridProposal) p).choice());
+  }
+
+  /** Where the grid being chosen goes: land, sea, or empty for everywhere; eg for a test. */
+  void chooseGridSide(final Optional<Surface> side) {
+    if (proposal.orElse(null) instanceof GridProposal grid) {
+      grid.side().set(side);
+      paint();
     }
   }
 
   /**
-   * Grid…'s pattern and size over the map's picture; without diagonals, as drawn lines alone
+   * Fill land or Fill sea: the points it would add on a grid of the cell size, a little moved at
+   * random, on that side where there are none yet, shown with the cells of all points first;
+   * Cell size changes them at once. Nothing is in the map until Apply.
+   */
+  void proposeFill(final Surface side) {
+    commit();
+    whenHeld(
+        () -> {
+          final Optional<Proposal> before = proposal;
+          proposal =
+              Optional.of(
+                  new FillProposal(
+                      side,
+                      new Random().nextLong(),
+                      before.map(Proposal::from).orElse(mode == Mode.POINTS ? mode : stepMode())));
+          if (project.getFiles().land().isEmpty()) {
+            proposal = before;
+            Dialogs.toast(page, "! " + noPicture.orElse("No picture to fill yet."));
+          } else if (proposedPoints().isEmpty()) {
+            proposal = before;
+            Dialogs.toast(
+                page,
+                side == Surface.LAND
+                    ? "No land left without points"
+                    : "No sea left without points");
+          } else {
+            mode = Mode.POINTS;
+            if (before.isPresent()) {
+              fillPage();
+            }
+            showing();
+          }
+        });
+  }
+
+  /** The points Fill proposes now, beside the map's own; none without a Fill to apply. */
+  List<Point> proposedPoints() {
+    final Optional<BufferedImage> land = project.getFiles().land();
+    if (!(proposal.orElse(null) instanceof FillProposal fill) || land.isEmpty()) {
+      return List.of();
+    }
+    final List<Object> of = List.of(land.get(), points(), cellSize.getValue(), fill);
+    if (!of.equals(proposedOf)) {
+      proposedOf = of;
+      proposed =
+          PointCells.fill(
+              land.get(),
+              points(),
+              (Integer) cellSize.getValue(),
+              fill.side(),
+              new Random(fill.seed()));
+    }
+    return proposed;
+  }
+
+  /**
+   * Apply: what is proposed drawn into the picture as one step, Fill's points with their cells'
+   * borders in it; then the result shows, without points or preview over it.
+   */
+  void applyProposal() {
+    switch (proposal.orElse(null)) {
+      case FillProposal fill ->
+          drawCells(
+              Stream.concat(points().stream(), proposedPoints().stream()).toList(),
+              LinesOf.FILL);
+      case GridProposal grid -> {
+        if (grid.choice().isValid()) {
+          drawGrid(grid.choice().request(), grid.side().get());
+        }
+      }
+      case null -> {}
+    }
+  }
+
+  /** Cancel: the proposal is gone and the map as it was, with the mode it came from. */
+  void cancelProposal() {
+    proposal.ifPresent(
+        was -> {
+          proposal = Optional.empty();
+          mode = was.from();
+          fillPage();
+          paint();
+        });
+  }
+
+  // a tool, step or mode chosen while one shows: it is not taken
+  private void dropProposal() {
+    if (proposal.isPresent()) {
+      proposal = Optional.empty();
+      fillPage();
+    }
+  }
+
+  // how many cells each side gets from what is proposed: a point's or a grid cell's by its middle
+  private Map<Surface, Long> proposedCells() {
+    final Optional<BufferedImage> land = project.getFiles().land();
+    if (land.isEmpty()) {
+      return Map.of();
+    }
+    if (proposal.orElse(null) instanceof GridProposal) {
+      gridPreview();
+      return gridCells;
+    }
+    return sides(land.get(), Stream.concat(points().stream(), proposedPoints().stream()).toList());
+  }
+
+  private static Map<Surface, Long> sides(final BufferedImage land, final List<Point> points) {
+    final Rectangle sheet = new Rectangle(land.getWidth(), land.getHeight());
+    return points.stream()
+        .filter(sheet::contains)
+        .collect(
+            Collectors.groupingBy(
+                p -> land.getRaster().getSample(p.x, p.y, 0) != 0 ? Surface.LAND : Surface.SEA,
+                Collectors.counting()));
+  }
+
+  // "About 35 sea zones.", for the sides the proposal draws on
+  private String proposedCount(final Optional<Surface> side) {
+    final Map<Surface, Long> cells = proposedCells();
+    final List<String> counts = new ArrayList<>();
+    for (final Surface each : Surface.values()) {
+      final long n = cells.getOrDefault(each, 0L);
+      if (side.map(each::equals).orElse(n > 0)) {
+        counts.add(
+            n
+                + (each == Surface.LAND
+                    ? n == 1 ? " territory" : " territories"
+                    : n == 1 ? " sea zone" : " sea zones"));
+      }
+    }
+    return "About " + String.join(" and ", counts) + ".";
+  }
+
+  /**
+   * The proposed grid's lines over the map, only on the side chosen, at most about PREVIEW_PIXELS
+   * px, made once per land and choice, with how many of its cells have their middle on each side.
+   */
+  private Optional<BufferedImage> gridPreview() {
+    final Optional<BufferedImage> land = project.getFiles().land();
+    if (!(proposal.orElse(null) instanceof GridProposal grid)
+        || land.isEmpty()
+        || !grid.choice().isValid()) {
+      return Optional.empty();
+    }
+    final List<Object> of = List.of(land.get(), grid.choice().request(), grid.side().get());
+    if (!of.equals(gridPreviewOf)) {
+      gridPreviewOf = of;
+      final Dimension sheet = new Dimension(land.get().getWidth(), land.get().getHeight());
+      final List<MapPicture.DetectedTerritory> cells =
+          TerritoryGrid.grid(sheet, grid.choice().request().pattern(), grid.choice().cellWidth())
+              .territories();
+      final double scale =
+          Math.min(1, Math.sqrt(PREVIEW_PIXELS / ((double) sheet.width * sheet.height)));
+      final int width = Math.max(1, (int) Math.round(sheet.width * scale));
+      final int height = Math.max(1, (int) Math.round(sheet.height * scale));
+      final BufferedImage lines = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+      final Graphics2D g = lines.createGraphics();
+      g.scale(scale, scale);
+      g.setColor(MapCanvas.MARKED);
+      g.setStroke(new BasicStroke((float) (2 / scale)));
+      cells.forEach(cell -> g.draw(cell.outlines().getFirst()));
+      g.dispose();
+      // only on the side it is drawn on
+      grid.side()
+          .get()
+          .ifPresent(
+              side -> {
+                final boolean[] isLand = PointCells.sides(land.get(), width, height);
+                for (int p = 0; p < isLand.length; p++) {
+                  if (isLand[p] != (side == Surface.LAND)) {
+                    lines.setRGB(p % width, p / width, 0);
+                  }
+                }
+              });
+      gridPreview = Optional.of(lines);
+      gridCells =
+          sides(land.get(), cells.stream().map(MapPicture.DetectedTerritory::center).toList());
+    }
+    return gridPreview;
+  }
+
+  /**
+   * Grid's pattern and size over the map's picture; without diagonals, as drawn lines alone
    * give a square only 4 neighbours.
    */
   GridChoice gridChoice() {
@@ -1721,40 +3556,142 @@ final class DrawEditor implements Editor {
         "cells");
   }
 
-  /** The steps' titles with a ✓ for those done, the chosen one bold; they follow undo. */
+  /** The reference's card below the steps, eg for the tutorial's ring. */
+  JComponent referenceLine() {
+    return referenceCard;
+  }
+
+  /** The steps' buttons in the panel, in their order, eg for the tutorial's ring. */
+  List<Component> stepRows() {
+    return List.copyOf(stepButtons.values());
+  }
+
+  /** The steps' badges and their plain words for screen readers; they follow undo. */
   private void showSteps() {
     for (final Step each : Step.values()) {
       final JToggleButton button = stepButtons.get(each);
-      final String title = (each.ordinal() + 1) + "   " + each.title;
+      final int number = each.ordinal() + 1;
       final boolean finished = isDone(each);
-      // the ✓ in the success color, as Home's steps; the plain words for screen readers and tests
-      button.setText(
-          finished
-              ? "<html>"
-                  + SearchList.escape(title).replace("   ", "&nbsp;&nbsp; ")
-                  + "&nbsp; <font color='"
-                  + Theme.convertColorToHex(Theme.getSuccessColor())
-                  + "'>✓</font></html>"
-              : title);
-      button.getAccessibleContext().setAccessibleName(title + (finished ? "  ✓" : ""));
+      button.setText(each.title);
+      // the chosen step's row with a little of its color; a step still to come quieter
+      final boolean quiet = each != step && !finished;
       button.putClientProperty(
-          FlatClientProperties.STYLE, each == step ? "font: $semibold.font" : null);
+          FlatClientProperties.STYLE,
+          "font: +2 "
+              + (quiet ? "$defaultFont" : "$semibold.font")
+              + "; arc: 10; margin: 6,8,6,8;"
+              + (quiet ? " foreground: $Editor.secondaryText;" : "")
+              + " toolbar.selectedBackground: "
+              + Theme.convertColorToHex(each.tone())
+              + "; toolbar.selectedForeground: $Label.foreground");
+      button.setIcon(
+          new StepBadge(
+              number,
+              each == step
+                  ? StepBadge.Look.CHOSEN
+                  : finished ? StepBadge.Look.DONE : StepBadge.Look.OPEN,
+              each.color()));
+      // the plain words for screen readers and tests, as the badge is a picture
+      button
+          .getAccessibleContext()
+          .setAccessibleName("Step " + number + ": " + each.title + (finished ? ", done" : ""));
     }
     stepButtons.get(step).setSelected(true);
   }
 
   /**
-   * Whether a step is done: land painted or found, borders drawn or territories made; the other
-   * steps are never done, as nothing tells their end.
+   * A step's round number badge: the chosen one's number on the step's color, a ✓ white on the
+   * success color for one done, else the number in a thin outline. Drawn, so it costs no picture.
+   */
+  record StepBadge(int number, Look look, Color color) implements Icon {
+    enum Look {
+      CHOSEN,
+      DONE,
+      OPEN
+    }
+
+    static int size() {
+      return UIScale.scale(24);
+    }
+
+    @Override
+    public void paintIcon(final Component c, final Graphics g, final int x, final int y) {
+      final Graphics2D g2 = (Graphics2D) g.create();
+      try {
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.setRenderingHint(
+            RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        final int size = size();
+        g2.translate(x, y);
+        switch (look) {
+          case CHOSEN -> {
+            g2.setColor(color);
+            g2.fill(new Ellipse2D.Float(0, 0, size, size));
+            drawNumber(g2, c, Theme.textOn(color));
+          }
+          case DONE -> {
+            g2.setColor(Theme.getSuccessColor());
+            g2.fill(new Ellipse2D.Float(0, 0, size, size));
+            g2.setColor(Color.WHITE);
+            g2.setStroke(
+                new BasicStroke(
+                    UIScale.scale(2f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            final Path2D.Float check = new Path2D.Float();
+            check.moveTo(size * 0.28f, size * 0.52f);
+            check.lineTo(size * 0.44f, size * 0.68f);
+            check.lineTo(size * 0.73f, size * 0.36f);
+            g2.draw(check);
+          }
+          case OPEN -> {
+            final float line = UIScale.scale(1f);
+            g2.setColor(Theme.getSecondaryTextColor());
+            g2.setStroke(new BasicStroke(line));
+            g2.draw(new Ellipse2D.Float(line / 2, line / 2, size - line, size - line));
+            drawNumber(g2, c, Theme.getSecondaryTextColor());
+          }
+        }
+      } finally {
+        g2.dispose();
+      }
+    }
+
+    private void drawNumber(final Graphics2D g2, final Component c, final Color color) {
+      final Font font = c.getFont().deriveFont(Font.BOLD);
+      final FontMetrics metrics = c.getFontMetrics(font);
+      final String text = String.valueOf(number);
+      final int size = size();
+      g2.setFont(font);
+      g2.setColor(color);
+      g2.drawString(
+          text,
+          (size - metrics.stringWidth(text)) / 2f,
+          (size - metrics.getHeight()) / 2f + metrics.getAscent());
+    }
+
+    @Override
+    public int getIconWidth() {
+      return size();
+    }
+
+    @Override
+    public int getIconHeight() {
+      return size();
+    }
+  }
+
+  /**
+   * Whether a step is done: land painted or found, borders drawn or territories made, the sea
+   * divided into zones; the others are never done, as nothing tells their end.
    */
   private boolean isDone(final Step asked) {
     final List<MapProject.Kind> drawn =
         project.drawnStrokes().stream().map(MapProject.Stroke::kind).toList();
     return switch (asked) {
       case LAND_AND_SEA -> drawn.contains(MapProject.Kind.PAINTED) || hasLand();
-      case TERRITORIES ->
-          drawn.contains(MapProject.Kind.DRAWN) || project.getFiles().hasOutlines();
-      case SEA_ZONES, LOOK, DONE -> false;
+      case TERRITORIES -> drawn.contains(MapProject.Kind.DRAWN) || project.getFiles().hasOutlines();
+      // two sea zones of some size: a lake beside the sea divides nothing
+      case SEA_ZONES -> areas.filter(DrawAreas::dividesSea).isPresent();
+      case LOOK, DONE -> false;
     };
   }
 
@@ -1773,6 +3710,60 @@ final class DrawEditor implements Editor {
     return hasLand;
   }
 
+  /** Whether lines were drawn across the sea, as dividing it into zones does. */
+  private boolean seaDivided() {
+    final MapFiles files = project.getFiles();
+    if (seaLookedAt != files) {
+      seaLookedAt = files;
+      seaDivided =
+          files.land().map(land -> linesAtSea(land, project.drawnStrokes())).orElse(false);
+    }
+    return seaDivided;
+  }
+
+  /**
+   * Whether the drawn strokes cover more sea than a border's end at the coast does: their areas
+   * filled into bits of the land's layout, counted where the land has none.
+   */
+  static boolean linesAtSea(final BufferedImage land, final List<MapProject.Stroke> strokes) {
+    final List<Area> drawn =
+        strokes.stream()
+            .filter(each -> each.kind() == MapProject.Kind.DRAWN)
+            .map(MapProject.Stroke::area)
+            .toList();
+    if (drawn.isEmpty()) {
+      return false;
+    }
+    // stroke by stroke within its own bounds, as a sheet may be far too big for a copy
+    final Rectangle sheet = new Rectangle(land.getWidth(), land.getHeight());
+    int atSea = 0;
+    for (final Area each : drawn) {
+      final Rectangle box = each.getBounds().intersection(sheet);
+      if (box.isEmpty()) {
+        continue;
+      }
+      final BufferedImage lines =
+          new BufferedImage(box.width, box.height, BufferedImage.TYPE_BYTE_BINARY);
+      final Graphics2D g = lines.createGraphics();
+      g.setColor(Color.WHITE);
+      g.translate(-box.x, -box.y);
+      g.fill(each);
+      g.dispose();
+      for (int y = 0; y < box.height && atSea <= SEA_LINE_PIXELS; y++) {
+        for (int x = 0; x < box.width; x++) {
+          if (lines.getRaster().getSample(x, y, 0) != 0
+              && land.getRaster().getSample(box.x + x, box.y + y, 0) == 0) {
+            atSea++;
+          }
+        }
+      }
+      if (atSea > SEA_LINE_PIXELS) {
+        break;
+      }
+    }
+    return atSea > SEA_LINE_PIXELS;
+  }
+
   private static boolean anySet(final byte[] bits) {
     for (final byte b : bits) {
       if (b != 0) {
@@ -1783,23 +3774,39 @@ final class DrawEditor implements Editor {
   }
 
   /**
-   * A step chosen: its controls shown and the paint, tool or mode it starts with chosen; what is
-   * typed or stepped to is taken first.
+   * A step chosen: its controls shown and the paint, tool or mode it starts with chosen, as the
+   * step is what is painted; what is typed or stepped to is taken first.
    */
   void chooseStep(final Step chosenStep) {
     takeStrength();
     commit();
+    // an area chosen in one step is not open in another, eg land in Sea zones
+    chosenArea = Optional.empty();
+    joining = Optional.empty();
+    proposal = Optional.empty();
+    // there may be room now
+    noAreas = Optional.empty();
     step = chosenStep;
     switch (chosenStep) {
       case LAND_AND_SEA -> startPainting(Paint.LAND, Tool.BRUSH);
       case TERRITORIES -> startPainting(Paint.BORDER, Tool.BRUSH);
       case SEA_ZONES -> startPainting(Paint.BORDER, Tool.LINE);
-      case LOOK -> mode = Mode.TERRAIN;
+      case LOOK -> mode = lookMode;
       // the map rests: nothing to paint while Done is next
       case DONE -> startPainting(paint, tool);
     }
     fillPage();
     showing();
+  }
+
+  /** A preference's key for the map, by its folder, which may be longer than a key may be. */
+  static Optional<String> mapKey(final MapProject map) {
+    return map.getFiles().folder().map(DrawEditor::mapKey);
+  }
+
+  /** The key of the map whose files lie in the folder, eg of one not open. */
+  static String mapKey(final Path folder) {
+    return Integer.toHexString(folder.toAbsolutePath().normalize().toString().hashCode());
   }
 
   private void startPainting(final Paint with, final Tool by) {
@@ -1813,17 +3820,21 @@ final class DrawEditor implements Editor {
     return mode;
   }
 
+  // step 4: where its tools are, what to do first there, and what its panel says with none chosen
+  static final String TOOLBAR_ABOVE = "Use the toolbar above the map";
+  static final String ADD_FIRST =
+      "Choose Add text, Add stamp, Add picture or Add river above, then click on the map.";
+  static final String NOTHING_CHOSEN =
+      "Nothing chosen: add something with the toolbar above, or click a label on the map.";
+
+  /** Whether a label, stamp, picture or river is chosen to add and waits for its click. */
+  boolean isPlacing() {
+    return adding.isPresent();
+  }
+
   /** The step chosen, eg for a test. */
   Step chosenStep() {
     return step;
-  }
-
-  /** The step shown, its controls made anew only when it is another one. */
-  private void toStep(final Step to) {
-    if (step != to) {
-      step = to;
-      fillPage();
-    }
   }
 
   /** The chosen label's or picture's fields, each change one step. */
@@ -1852,7 +3863,7 @@ final class DrawEditor implements Editor {
               changeText(t -> new Labels.Text(t.at(), t.text(), preset, preset.size, preset.color));
               fillPage();
             });
-        page.section("Chosen text")
+        page.section(Theme.newCapsLabel("Chosen text"))
             .field("Text", new JScrollPane(words))
             .field("Font", font)
             .number(
@@ -1878,7 +3889,7 @@ final class DrawEditor implements Editor {
               changeStamp(s -> s.withKind(to).withColor(to.color));
               fillPage();
             });
-        page.section("Chosen stamp")
+        page.section(Theme.newCapsLabel("Chosen stamp"))
             .field("Stamp", kind)
             .number(
                 "Size",
@@ -1892,7 +3903,7 @@ final class DrawEditor implements Editor {
       case Labels.Picture picture -> {
         final boolean missing =
             layer().pictures().getOrDefault(picture.file(), Optional.empty()).isEmpty();
-        page.section("Chosen picture")
+        page.section(Theme.newCapsLabel("Chosen picture"))
             .note(
                 picture.file()
                     + (missing ? " · not found in " + Labels.PICTURES : " in " + Labels.PICTURES))
@@ -1910,7 +3921,7 @@ final class DrawEditor implements Editor {
             .remove("Remove picture", this::removeChosen);
       }
       case Labels.River river ->
-          page.section("Chosen river")
+          page.section(Theme.newCapsLabel("Chosen river"))
               .note("Look only: the game shows it in the relief, Done does not see it")
               .number(
                   "Width",
@@ -2010,44 +4021,104 @@ final class DrawEditor implements Editor {
     if (chosen.filter(i -> i >= items.size()).isPresent()) {
       chosen = Optional.empty();
     }
-    if (!chosen.map(items::get).equals(shown)) {
+    // step 5's list follows every change, eg an undo
+    if (!chosen.map(items::get).equals(shown)
+        || step == Step.DONE
+        || (step == Step.TERRITORIES || step == Step.SEA_ZONES)
+            && !project.getFiles().nameHints().equals(namesListed)) {
       fillPage();
     }
+    followAreas();
+    checkPush();
+    checkRedonePush();
     followReferencePicture();
+    pointsChanged();
     showSteps();
+    final boolean viewed = isViewingRelief();
     followRelief();
+    if (!viewed && isViewingRelief()) {
+      // a relief just made in step 4: the map shows it
+      paint();
+    }
     showReferenceFields();
     showReferenceOnMap();
   }
 
-  /**
-   * Create relief only while there is no relief made here to show the coast, terrain or labels;
-   * the coast row as the map's look has it.
-   */
+  /** The relief card: its line while there is no relief made here, its look as the map's. */
   private void followRelief() {
-    reliefLine.setText(
-        mode == Mode.LABELS
-            ? "The game shows these only in the relief."
-            : mode == Mode.TERRAIN
-                ? "The game shows terrain only in the relief."
-                : "The game shows the coast's look only in the relief.");
-    reliefMissing.setVisible(!project.getFiles().remakesRelief());
+    final MapFiles files = project.getFiles();
+    reliefLine.setVisible(!files.remakesRelief());
+    // a relief just made, or made in another look, is shown: that is what was asked for
+    final Optional<Object> made =
+        hasRelief(files)
+            ? Optional.of(Look.of(files.properties()).<Object>map(look -> look).orElse("a file's"))
+            : Optional.empty();
+    if (reliefLooked && !made.equals(reliefMade) && made.isPresent()) {
+      viewingRelief = true;
+    }
+    reliefLooked = true;
+    reliefMade = made;
+    showingCoast = true;
+    showRelief.setEnabled(made.isPresent());
+    showRelief.setSelected(viewingRelief && made.isPresent());
+    showRelief.setToolTipText(
+        made.isPresent()
+            ? "The map as the game draws it; unticked, the picture the tools work on"
+            : "Create relief… first");
+    showingCoast = false;
     showCoast();
   }
 
-  private void buildCoastRow() {
-    coastRow.setOpaque(false);
-    final JLabel title = new JLabel("Coast");
-    coastRow.add(title);
-    coastRow.add(Box.createHorizontalStrut(Theme.GAP_S));
+  private static boolean hasRelief(final MapFiles files) {
+    return files.relief().isPresent() || files.reliefTile(0, 0).isPresent();
+  }
+
+  /** Whether step 4 shows the relief instead of a tool's picture, eg for a test. */
+  boolean isViewingRelief() {
+    return step == Step.LOOK && viewingRelief && hasRelief(project.getFiles());
+  }
+
+  // step 4: the map shows the relief as the game draws it, not the picture its tools work on
+  private boolean viewingRelief;
+  // the relief's look when last looked at, to see a new one
+  private boolean reliefLooked;
+  private Optional<Object> reliefMade = Optional.empty();
+  private final JCheckBox showRelief = new JCheckBox("Show relief on the map");
+  static final String RELIEF_VIEW =
+      "The map as the game draws it: coast, terrain and labels. Choose Terrain or Labels &"
+          + " pictures above to change them.";
+  static final String RELIEF_RULE =
+      "Steps 1 to 3 and step 4's tools show the picture they work on; step 5 shows the relief,"
+          + " and so does this tick.";
+
+  /** Step 4's relief card: why the relief counts, the coast's look, Create relief…. */
+  private void buildReliefCard() {
+    reliefCard.setLayout(new BoxLayout(reliefCard, BoxLayout.Y_AXIS));
+    final JLabel title = new JLabel("Relief");
+    title.putClientProperty(FlatClientProperties.STYLE, "font: $semibold.font");
     waves.setOpaque(false);
     waves.addActionListener(e -> setCoast());
-    coastRow.add(waves);
-    coastRow.add(Box.createHorizontalStrut(Theme.GAP_S));
+    showRelief.setOpaque(false);
+    showRelief.addActionListener(
+        e -> {
+          if (!showingCoast) {
+            viewingRelief = showRelief.isSelected();
+            showing();
+          }
+        });
+    final JLabel rule =
+        new JLabel(
+            "<html><div style='width:"
+                + Theme.htmlWidth(220)
+                + "'>"
+                + SearchList.escape(RELIEF_RULE)
+                + "</div></html>");
+    rule.setForeground(Theme.getSecondaryTextColor());
+    final JPanel strengthRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+    strengthRow.setOpaque(false);
     final JLabel label = new JLabel("Strength %");
     label.setLabelFor(strength);
-    coastRow.add(label);
-    coastRow.add(Box.createHorizontalStrut(Theme.GAP_XS));
+    strengthRow.add(label);
     strength.getAccessibleContext().setAccessibleName("Coast strength in percent");
     final JFormattedTextField typed =
         ((JSpinner.DefaultEditor) strength.getEditor()).getTextField();
@@ -2061,7 +4132,20 @@ final class DrawEditor implements Editor {
           }
         });
     strengthPause.setRepeats(false);
-    coastRow.add(strength);
+    strengthRow.add(strength);
+    final JButton create = new JButton("Create relief…");
+    create.setToolTipText("Makes the relief anew, its look chosen in a dialog");
+    create.addActionListener(e -> createRelief.run());
+    final JPanel createRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    createRow.setOpaque(false);
+    createRow.add(create);
+    coastWhy.setVisible(false);
+    for (final JComponent each :
+        List.of(title, reliefLine, showRelief, rule, waves, strengthRow, coastWhy, createRow)) {
+      each.setAlignmentX(Component.LEFT_ALIGNMENT);
+      reliefCard.add(each);
+      reliefCard.add(Box.createVerticalStrut(Theme.GAP_XS));
+    }
   }
 
   /** The strength typed or stepped to, now rather than after the pause. */
@@ -2091,6 +4175,14 @@ final class DrawEditor implements Editor {
     waves.setEnabled(why.isEmpty());
     waves.setToolTipText(why.orElse("Wave lines in the sea along the coasts"));
     strength.setEnabled(why.isEmpty());
+    // in words, not only in a tool tip of a control that is off
+    coastWhy.setText(
+        "<html><div style='width:"
+            + Theme.htmlWidth(220)
+            + "'>"
+            + why.map(SearchList::escape).orElse("")
+            + "</div></html>");
+    coastWhy.setVisible(why.isPresent());
     strength.setToolTipText(
         why.orElse("How strongly coast lines, shadows and raised land are drawn"));
   }
@@ -2100,10 +4192,10 @@ final class DrawEditor implements Editor {
       return Optional.of("Making the relief in this look…");
     }
     if (files.relief().isEmpty() && files.reliefTile(0, 0).isEmpty()) {
-      return Optional.of("Make a relief first with Create relief…, which has these options");
+      return Optional.of("Create relief… first, then change these.");
     }
     if (!files.showsRelief()) {
-      return Optional.of("The relief is hidden: show it in Map look first");
+      return Optional.of("The relief is hidden: Map look shows it again after Done");
     }
     if (Look.of(files.properties()).isEmpty()) {
       return Optional.of("The relief was not made here: Create relief… makes one with these");
@@ -2406,137 +4498,136 @@ final class DrawEditor implements Editor {
     commit();
     adding = Optional.of(item);
     mode = Mode.LABELS;
-    toStep(Step.LOOK);
+    lookMode = Mode.LABELS;
     showing();
   }
 
   /**
-   * The rows above the map: Paint with Land, Sea and Border, then Terrain's texture; Tool with
-   * the tools and Size; below them Shape's or Points' fields.
+   * The rows above the map: the step as a heading, beside which the map's zoom stands; below it
+   * Land and Sea, the tools, Terrain and Labels & pictures, Terrain's texture and Size, each shown
+   * in the step it paints in, by glyph and name, short of room by glyph; below them Shape's or
+   * Points' fields.
    */
   private void buildTools() {
-    tools.setLayout(new BoxLayout(tools, BoxLayout.Y_AXIS));
-    for (final JPanel row : List.of(paintRow, toolRow, fieldsRow)) {
-      row.setOpaque(false);
-      row.setAlignmentX(Component.LEFT_ALIGNMENT);
-    }
-    tools.add(paintRow);
-    tools.add(Box.createVerticalStrut(Theme.GAP_XS));
-    tools.add(toolRow);
-    // the gap above it hides with it
-    fieldsRow.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_XS, 0, 0, 0));
-    tools.add(fieldsRow);
-    paintRow.add(Theme.newSecondaryLabel("Paint:"));
-    for (final Paint chosen : Paint.values()) {
-      final JToggleButton button = iconButton(chosen.title, chosen.glyph, chosen.tip);
+    // no gap between them: only the chosen one has a frame, and ten keep their names at 1280 px
+    tools.setLayout(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    tools.add(Theme.newToolHeading(stepBadge, stepHeading, stepDoes));
+    for (final Paint chosen : List.of(Paint.LAND, Paint.SEA)) {
+      // they say what every tool paints: their glyph filled in the color it paints
+      final JToggleButton button = Theme.newStepTool(chosen.title, chosen.glyph);
+      Theme.setMapToolIcon(
+          button,
+          Optional.of(new MakerIcon(chosen.glyph, Theme.MAP_TOOL_ICON).filled(chosen.color())),
+          chosen.glyph);
+      button.setToolTipText(chosen.tip);
       button.addActionListener(e -> choose(chosen, tool));
       paintGroup.add(button);
       paintButtons.put(chosen, button);
-      paintRow.add(button);
+      tools.add(button);
     }
-    toolRow.add(Theme.newSecondaryLabel("Tool:"));
+    tools.add(paintGap);
     for (final Tool chosen : Tool.values()) {
-      final JToggleButton button = iconButton(chosen.title, chosen.glyph, chosen.tip);
+      final JToggleButton button = Theme.newStepTool(chosen.title, chosen.glyph);
+      // until its step shows it, which says what it does there
+      button.setToolTipText(chosen.tip());
       button.addActionListener(e -> choose(paint, chosen));
       toolGroup.add(button);
       toolButtons.put(chosen, button);
-      toolRow.add(button);
+      tools.add(button);
     }
+    joinTool.addActionListener(e -> chooseJoin());
+    toolGroup.add(joinTool);
+    tools.add(joinTool);
+    ownTerritory.setToolTipText("No part of its territory any more: it loses the shared name");
+    ownTerritory.addActionListener(e -> partJoined());
+    namesTool.addActionListener(e -> chooseNames());
+    toolGroup.add(namesTool);
+    tools.add(namesTool);
+    tools.add(terrainChoice);
+    tools.add(labelsChoice);
     // each number typed counts, so the next stroke has it
-    for (final JSpinner number : List.of(size, eraserSize)) {
-      ((DefaultFormatter)
-              ((JSpinner.DefaultEditor) number.getEditor()).getTextField().getFormatter())
-          .setCommitsOnValidEdit(true);
-      number.setMaximumSize(number.getPreferredSize());
-    }
+    ((DefaultFormatter) ((JSpinner.DefaultEditor) size.getEditor()).getTextField().getFormatter())
+        .setCommitsOnValidEdit(true);
+    ((JSpinner.DefaultEditor) size.getEditor()).getTextField().setColumns(4);
+    size.setMaximumSize(size.getPreferredSize());
     size.setToolTipText("The brush's width in the picture's pixels");
     size.getAccessibleContext().setAccessibleName("Brush size in pixels");
     size.addChangeListener(e -> paint());
-    eraserSize.setToolTipText(
-        "The eraser's width in the picture's pixels; at first three times the lines' width");
-    eraserSize.getAccessibleContext().setAccessibleName("Eraser width in pixels");
-    eraserSize.addChangeListener(
-        e -> {
-          if (!settingEraser) {
-            eraserChosen = true;
-            paint();
-          }
-        });
     Theme.setNamedMapToolStyle(terrainMenu, Glyph.BRUSH);
     terrainMenu.getAccessibleContext().setAccessibleName("Texture to paint");
     terrainMenu.addActionListener(
         e -> texturesMenu().show(terrainMenu, 0, terrainMenu.getHeight()));
     showTexture();
-    paintRow.add(Box.createHorizontalStrut(Theme.GAP_M));
-    paintRow.add(terrainMenu);
+    tools.add(terrainGap);
+    tools.add(terrainMenu);
     buildPointTools();
-    fieldsRow.add(pointTools);
-    toolRow.add(Box.createHorizontalStrut(Theme.GAP_M));
-    toolRow.add(sizeLabel);
-    toolRow.add(size);
-    toolRow.add(eraserSize);
-    buildShapeTools();
-    fieldsRow.add(shapeTools);
+    ((DefaultFormatter)
+            ((JSpinner.DefaultEditor) moveSize.getEditor()).getTextField().getFormatter())
+        .setCommitsOnValidEdit(true);
+    ((JSpinner.DefaultEditor) moveSize.getEditor()).getTextField().setColumns(4);
+    moveSize.setMaximumSize(moveSize.getPreferredSize());
+    moveSize.setToolTipText("Across the circle that moves along, in the picture's pixels");
+    moveSize.getAccessibleContext().setAccessibleName("Move borders size in pixels");
+    moveSize.addChangeListener(e -> paint());
   }
 
-  /** Cell size, Fill land, Fill sea and Clear; Draw these borders is in the banner. */
+  /**
+   * A tool's fields for the pill over the map, after its sentence, eg Size and its number; they
+   * are the same ones for every tool, so a number typed stays.
+   */
+  private static JComponent fields(final JComponent... parts) {
+    final JPanel fields = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+    fields.setOpaque(false);
+    for (final JComponent part : parts) {
+      part.setVisible(true);
+      fields.add(part);
+    }
+    return fields;
+  }
+
+  // what the chosen paint and tool have to set: Size for a brush, the shape for Shape
+  private JComponent toolFields() {
+    if (paint != Paint.BORDER && (tool == Tool.BRUSH || tool == Tool.LINE)) {
+      return fields(sizeLabel, size);
+    }
+    return switch (tool) {
+      case ERASER -> fields(sizeLabel, borders.eraserSize);
+      case MOVE -> fields(sizeLabel, moveSize);
+      case SHAPE -> fields(borders.shapeTools);
+      default -> new JLabel();
+    };
+  }
+
+  /**
+   * Clear above the map; Fill land and Fill sea with Cell size are in the panel, Draw these borders
+   * in the banner.
+   */
   private void buildPointTools() {
     pointTools.setOpaque(false);
-    pointTools.add(Theme.newSecondaryLabel("Cell size"));
     cellSize.setToolTipText("Fill's distance between points, in the picture's pixels");
     cellSize.getAccessibleContext().setAccessibleName("Cell size in pixels");
     ((DefaultFormatter)
             ((JSpinner.DefaultEditor) cellSize.getEditor()).getTextField().getFormatter())
         .setCommitsOnValidEdit(true);
     cellSize.setMaximumSize(cellSize.getPreferredSize());
-    pointTools.add(cellSize);
-    final JButton fillLand = new JButton("Fill land");
-    fillLand.setToolTipText("Points evenly over the land where it has none yet");
-    fillLand.addActionListener(e -> fillPoints(Surface.LAND));
-    final JButton fillSea = new JButton("Fill sea");
-    fillSea.setToolTipText("Points evenly over the sea where it has none yet, for sea zones");
-    fillSea.addActionListener(e -> fillPoints(Surface.SEA));
     final JButton clear = new JButton("Clear");
     clear.setToolTipText("Takes every point away");
     clear.addActionListener(e -> clearPoints());
-    for (final JButton button : List.of(fillLand, fillSea, clear)) {
-      Theme.setTertiaryButtonStyle(button);
-      pointTools.add(button);
-    }
+    Theme.setTertiaryButtonStyle(clear);
+    pointTools.add(clear);
     drawCells.setToolTipText("Draws the lines between the cells into the picture, as one step");
     drawCells.addActionListener(e -> drawPoints());
-  }
-
-  /** The shape, its size and rotation; each change shows at once in the shape under the mouse. */
-  private void buildShapeTools() {
-    shapeTools.setOpaque(false);
-    shape.setToolTipText("The shape a click draws");
-    shape.getAccessibleContext().setAccessibleName("Shape");
-    shape.addActionListener(e -> paint());
-    shapeTools.add(shape);
-    shapeTools.add(Box.createHorizontalStrut(Theme.GAP_M));
-    shapeTools.add(Theme.newSecondaryLabel("Size"));
-    shapeSize.setToolTipText("Across its corners, in the picture's pixels");
-    shapeSize.getAccessibleContext().setAccessibleName("Shape size in pixels");
-    shapeTools.add(shapeSize);
-    shapeTools.add(Box.createHorizontalStrut(Theme.GAP_M));
-    shapeTools.add(Theme.newSecondaryLabel("Rotation °"));
-    rotation.setToolTipText("Turned clockwise by so many degrees");
-    rotation.getAccessibleContext().setAccessibleName("Shape rotation in degrees");
-    shapeTools.add(rotation);
-    shapeTools.add(Box.createHorizontalStrut(Theme.GAP_M));
-    snap.setOpaque(false);
-    snap.setToolTipText(
-        "Puts equal shapes edge to edge on their grid, which starts at the map's top left corner");
-    snap.addActionListener(e -> map.repaint());
-    shapeTools.add(snap);
-    for (final JSpinner number : List.of(shapeSize, rotation)) {
-      ((DefaultFormatter)
-              ((JSpinner.DefaultEditor) number.getEditor()).getTextField().getFormatter())
-          .setCommitsOnValidEdit(true);
-      number.setMaximumSize(number.getPreferredSize());
-      number.addChangeListener(e -> map.repaint());
-    }
+    Theme.setPrimaryButtonStyle(applyProposed);
+    applyProposed.setToolTipText("Draws what the map shows into the picture, as one step");
+    applyProposed.addActionListener(e -> applyProposal());
+    // Fill's preview follows the cell size at once
+    cellSize.addChangeListener(
+        e -> {
+          if (proposal.isPresent()) {
+            paint();
+            map.repaint();
+          }
+        });
   }
 
   /**
@@ -2597,12 +4688,13 @@ final class DrawEditor implements Editor {
     texture = chosen;
     showTexture();
     mode = Mode.TERRAIN;
-    toStep(Step.LOOK);
+    lookMode = Mode.TERRAIN;
     showing();
   }
 
   /** The chosen texture's tile on the terrain button; none for No terrain. */
   private void showTexture() {
+    Theme.renameMapTool(terrainMenu, texture.orElse("No terrain") + " ▾");
     Theme.setMapToolIcon(
         terrainMenu,
         texture
@@ -2623,14 +4715,15 @@ final class DrawEditor implements Editor {
 
   @Override
   public String hint() {
-    return "Follow the steps below: choose one, then paint on the map with the tools above it."
-        + " Done makes the territories.";
+    return "Follow the steps below: each step shows its tools above the map. Done makes the"
+        + " territories.";
   }
 
   @Override
   public String files() {
-    return "the map's picture (baseTiles), draw/land.png, draw/terrain.png and draw/labels.txt"
-        + " with draw/pictures, which the game does not read";
+    return "the map's picture (baseTiles), draw/land.png, draw/terrain.png, draw/names.txt"
+        + " and draw/labels.txt with draw/pictures, which the game does"
+        + " not read";
   }
 
   @Override
@@ -2646,6 +4739,11 @@ final class DrawEditor implements Editor {
   @Override
   public boolean usesMap() {
     return true;
+  }
+
+  @Override
+  public boolean hasTitle() {
+    return false;
   }
 
   @Override
@@ -2673,6 +4771,8 @@ final class DrawEditor implements Editor {
         && !typed.get().getText().equals(text.text())) {
       change(text.withText(typed.get().getText()));
     }
+    commitTerritoryName();
+    concludeCheck();
   }
 
   /**
@@ -2682,15 +4782,16 @@ final class DrawEditor implements Editor {
   private void paint() {
     showChoices();
     followRelief();
+    followAreas();
     if (mode == Mode.REFERENCE) {
       adding = Optional.empty();
       map.showOverlay(referenceOverlay);
       map.editOverlay();
-      map.showEditBanner(
-          "Edits the reference",
+      map.showPill(
+          "Moves the reference",
+          step.color(),
           "Drag to move the reference picture, turn the wheel to scale it.",
           new JLabel(),
-          "Stop",
           this::stopMovingReference);
       return;
     }
@@ -2702,12 +4803,12 @@ final class DrawEditor implements Editor {
       }
       map.showOverlay(selectionOverlay);
       map.pickAreas(this::picked);
-      map.showEditBanner(
+      map.showPill(
           "Selects in the reference",
+          step.color(),
           "Click a country to select it by its color, Shift+click to add one, or drag around an"
               + " area.",
           takeTools,
-          "Stop",
           this::stopMovingReference);
       return;
     }
@@ -2715,6 +4816,20 @@ final class DrawEditor implements Editor {
       adding = Optional.empty();
       stop();
       map.hideBanner();
+      // what Done needs held, also when Draw opens at this step
+      if (project.getFiles().picture().isEmpty()) {
+        preparePicture();
+      } else {
+        findLand();
+      }
+      map.showOverlay(namesOverlay);
+      return;
+    }
+    if (isViewingRelief()) {
+      // no tool: the relief as the game draws it, with what terrain and labels were just changed
+      remake();
+      stop();
+      map.showPill("Shows the relief", step.color(), RELIEF_VIEW, new JLabel());
       return;
     }
     if (mode != Mode.LABELS) {
@@ -2724,7 +4839,7 @@ final class DrawEditor implements Editor {
       final Optional<String> noLabels = project.whyNoLabels();
       if (noLabels.isPresent()) {
         map.stopEditingPlaces();
-        map.showBanner(noLabels.get(), Optional.empty(), "Close", () -> {});
+        map.showNote(noLabels.get(), () -> {});
         return;
       }
       remake();
@@ -2736,8 +4851,7 @@ final class DrawEditor implements Editor {
       }
       // the relief would show the labels a second time, where they were
       map.hideRelief();
-      map.showEditBanner(
-          "Edits labels",
+      final String placing =
           adding
               .map(
                   a ->
@@ -2748,17 +4862,23 @@ final class DrawEditor implements Editor {
                         case Labels.River t ->
                             "Drag the river, or click its points and double-click to end.";
                       })
-              .orElse("Click a label, stamp, picture or river to choose it, drag to move it."),
-          new JLabel(),
-          "Stop",
-          this::stop);
+              .orElse(
+                  items().isEmpty()
+                      ? ADD_FIRST
+                      : "Click a label, stamp, picture or river to choose it, drag to move it.");
+      if (adding.isPresent()) {
+        // one to place is a mode to leave: × or Esc keeps the labels as they are
+        map.showPill("Places labels", step.color(), placing, new JLabel(), this::stopAdding);
+      } else {
+        map.showPill("Places labels", step.color(), placing, new JLabel());
+      }
       return;
     }
     if (mode == Mode.TERRAIN) {
       final Optional<String> noTerrain = project.whyNoTerrain();
       if (noTerrain.isPresent()) {
         map.stopEditingPlaces();
-        map.showBanner(noTerrain.get(), Optional.empty(), "Close", () -> {});
+        map.showNote(noTerrain.get(), () -> {});
         return;
       }
       // a relief left behind while another tool showed
@@ -2768,133 +4888,315 @@ final class DrawEditor implements Editor {
       map.brushLine(this::painted, (Integer) size.getValue());
       map.showTextures();
       map.hideRelief();
-      map.showEditBanner(
-          "Edits the terrain",
+      map.showPill(
+          "Paints terrain",
+          step.color(),
           texture.map(t -> "Drag to paint " + t + ".").orElse("Drag to take terrain away."),
-          new JLabel(),
-          "Stop",
-          this::stop);
+          fields(sizeLabel, size));
+      return;
+    }
+    if (mode == Mode.NAMES || mode == Mode.JOIN) {
+      // the land tells a name's surface; no picture needed to name
+      if (project.getFiles().picture().isPresent()) {
+        findLand();
+      }
+      map.hideOverlay();
+      map.showOverlay(namesOverlay);
+      map.editOverlay();
+      if (mode == Mode.NAMES) {
+        map.showPill(step.namesBadge(), step.color(), step.namesHowTo(), new JLabel());
+        return;
+      }
+      final String area = step == Step.SEA_ZONES ? "sea zone" : "territory";
+      final Optional<DrawAreas.Area> from = joinedFrom();
+      if (from.isEmpty()) {
+        joining = Optional.empty();
+        map.showPill(
+            step.joinBadge(),
+            step.color(),
+            "Click the island or area to join to another " + area + ".",
+            new JLabel());
+      } else {
+        // the first click is a state to leave: × or Esc drops it
+        final boolean joined = partsOf(from.get()).size() > 1;
+        map.showPill(
+            step.joinBadge(),
+            step.color(),
+            "Now click the "
+                + area
+                + " it belongs to."
+                + (joined ? " Or make it its own " + area + " again." : ""),
+            joined ? fields(ownTerritory) : new JLabel(),
+            () -> {
+              joining = Optional.empty();
+              paint();
+            });
+      }
       return;
     }
     final Optional<BufferedImage> picture = project.getFiles().picture();
     if (picture.isEmpty()) {
       preparePicture();
       map.stopEditingPlaces();
-      map.showBanner(
-          noPicture.orElse("Getting the map's picture ready to paint…"),
-          Optional.empty(),
-          "Close",
-          () -> {});
+      map.showNote(noPicture.orElse("Getting the map's picture ready to paint…"), () -> {});
       return;
     }
     findLand();
-    final String badge = "Edits the picture";
     if (mode == Mode.POINTS) {
       map.showOverlay(pointsOverlay);
       map.editOverlay();
       map.hideRelief();
-      drawCells.setEnabled(!points.isEmpty() && !drawingCells);
-      map.showEditBanner(
-          badge,
-          "Click to add a point, drag to move it, right-click to remove it.",
-          drawCells,
-          "Stop",
-          this::stop);
+      if (proposal.isPresent()) {
+        final boolean grid = proposal.get() instanceof GridProposal;
+        final Optional<GridChoice> choice = proposedGrid();
+        final Optional<Surface> side =
+            proposal.get() instanceof GridProposal chosen
+                ? chosen.side().get()
+                : Optional.of(((FillProposal) proposal.get()).side());
+        // a grid on a side the sheet has nothing of shows no cell: said, not left as an empty map
+        final Optional<Surface> empty =
+            grid && choice.filter(GridChoice::isValid).isPresent()
+                ? side.filter(s -> proposedCells().getOrDefault(s, 0L) == 0)
+                : Optional.empty();
+        applyProposed.setEnabled(
+            !drawingCells && empty.isEmpty() && choice.map(GridChoice::isValid).orElse(true));
+        map.showPill(
+            grid
+                ? "Previews a grid"
+                : side.get() == Surface.SEA ? "Previews sea zones" : "Previews territories",
+            step.color(),
+            choice
+                .filter(c -> !c.isValid())
+                .map(GridChoice::resultText)
+                .or(() -> empty.map(DrawEditor::noRoomForGrid))
+                .orElseGet(
+                    () ->
+                        proposedCount(side)
+                            + (grid
+                                ? " Change the grid in the panel, then Apply."
+                                : " One comes around each point. Change Cell size in the panel,"
+                                    + " then Apply.")),
+            fields(applyProposed),
+            "Cancel",
+            this::cancelProposal);
+        map.repaint();
+        return;
+      }
+      drawCells.setEnabled(!points().isEmpty() && !drawingCells);
+      map.showPill(
+          "Places points",
+          step.color(),
+          "Click to add a point, drag to move it, right-click to remove it. A "
+              + (stepSide() == Surface.SEA ? "sea zone" : "territory")
+              + " comes around each point.",
+          fields(pointTools, drawCells),
+          this::stopPoints);
       return;
     }
     showNameHints();
-    final String how =
-        switch (tool) {
-          case BRUSH -> {
-            if (paint == Paint.BORDER) {
-              map.drawLine(this::drawn);
-              yield "Drag a border line from border to border.";
-            }
-            map.brushLine(this::painted, (Integer) size.getValue());
-            yield paint == Paint.LAND ? "Drag to paint land." : "Drag to paint sea.";
-          }
-          case BUCKET -> {
-            map.stampShape(List::of, at -> filled(at.getFirst()));
-            yield paint == Paint.LAND
-                ? "Click inside an area to make it land."
-                : "Click inside an area to make it sea.";
-          }
-          case LINE -> {
-            map.drawLineByPoints(this::drawn);
-            yield "Click points, double-click to end.";
-          }
-          case RECTANGLE -> {
-            map.drawRectangle(this::outlined);
-            yield "Drag from corner to corner.";
-          }
-          case ELLIPSE -> {
-            map.drawCircle(this::outlined);
-            yield "Drag from corner to corner.";
-          }
-          case POLYGON -> {
-            map.drawPolygon(this::outlined);
-            yield "Click corners, double-click to close, or drag around an area.";
-          }
-          case SHAPE -> {
-            map.stampShape(this::shapeAt, this::stamped);
-            yield "Click to draw " + ((BorderShape) shape.getSelectedItem()).phrase() + ".";
-          }
-          case ERASER -> {
-            map.eraseLine(
-                this::erased,
-                eraserWidth(picture.get()),
-                lineStyle(picture.get()).width(),
-                this::borderErased);
-            yield TerritoriesEditor.ERASER_HOW_TO;
-          }
-        };
+    if (paint == Paint.BORDER) {
+      if (tool == Tool.MOVE) {
+        armMove();
+      } else {
+        borders.arm(tool, lineStyle(picture.get()));
+      }
+    } else {
+      switch (tool) {
+        case BRUSH -> map.brushLine(this::painted, (Integer) size.getValue(), paint.color());
+        case BUCKET -> map.stampShape(List::of, at -> filled(at.getFirst()));
+        case LINE -> map.drawLineByPoints(this::drawn);
+        case RECTANGLE -> map.drawRectangle(this::outlined);
+        case ELLIPSE -> map.drawCircle(this::outlined);
+        case POLYGON -> map.drawPolygon(this::outlined);
+        case SHAPE -> map.stampShape(this::shapeAt, this::stamped);
+        // only on borders
+        case ERASER, MOVE -> borders.arm(tool, lineStyle(picture.get()));
+      }
+    }
     // the picture alone shows what changed: the relief over it would hide it
     map.hideRelief();
-    map.showEditBanner(badge, how, new JLabel(), "Stop", this::stop);
+    map.showPill(
+        badge(paint, tool),
+        paint == Paint.BORDER ? step.color() : paint.color(),
+        howTo(step, paint, tool, borders.shapePhrase()),
+        toolFields());
   }
 
-  /** The buttons and fields above the map as the mode, paint and tool chosen. */
+  // the label, stamp or picture to place is not placed
+  private void stopAdding() {
+    adding = Optional.empty();
+    paint();
+  }
+
+  /** What the paint and tool do to the map, in two words for the banner's badge. */
+  static String badge(final Paint paint, final Tool tool) {
+    return switch (paint) {
+      case LAND -> "Paints land";
+      case SEA -> "Paints sea";
+      case BORDER ->
+          switch (tool) {
+            case ERASER -> "Erases borders";
+            case MOVE -> "Moves borders";
+            default -> "Draws borders";
+          };
+    };
+  }
+
+  /**
+   * What to do with the tool in the step and what comes of it, in whole sentences: the line under
+   * the tools and, after the tool's name, its tool tip.
+   *
+   * @param shape the shape the Shape tool stamps, eg "a hexagon"
+   */
+  static String howTo(final Step step, final Paint paint, final Tool tool, final String shape) {
+    if (paint != Paint.BORDER) {
+      final String made = paint == Paint.LAND ? "land" : "sea";
+      return switch (tool) {
+        case BRUSH ->
+            paint == Paint.LAND
+                ? "Drag to paint land over the sea. The coast draws itself."
+                : "Drag to paint sea over the land, eg a lake or a bay. The coast draws itself.";
+        case BUCKET ->
+            "Click inside an area to fill it with " + made + ", up to its lines and coast.";
+        case LINE ->
+            "Click points: the line through them becomes "
+                + made
+                + ", as wide as Size. Double-click to end.";
+        case RECTANGLE -> "Drag a rectangle: its area becomes " + made + ".";
+        case ELLIPSE -> "Drag an ellipse: its area becomes " + made + ".";
+        case POLYGON ->
+            "Click the corners or drag around an area: what is inside becomes "
+                + made
+                + ". Double-click to close.";
+        case SHAPE -> "Click to stamp " + shape + ": its area becomes " + made + ".";
+        case ERASER, MOVE ->
+            throw new IllegalArgumentException(tool.title + " works on borders only");
+      };
+    }
+    final boolean sea = step == Step.SEA_ZONES;
+    final String across = sea ? "sea" : "land";
+    final String area = sea ? "sea zone" : "territory";
+    return switch (tool) {
+      case BRUSH ->
+          "Drag a line across the "
+              + across
+              + ", from coast to coast or border to border. Every closed area becomes a "
+              + area
+              + ".";
+      case LINE ->
+          "Click points for a line across the "
+              + across
+              + ", double-click to end. Every closed area becomes a "
+              + area
+              + ".";
+      case RECTANGLE -> "Drag a rectangle: its outline becomes a border.";
+      case ELLIPSE -> "Drag an ellipse: its outline becomes a border.";
+      case POLYGON ->
+          "Click the corners or drag around an area: its outline becomes a border."
+              + " Double-click to close.";
+      case SHAPE -> "Click to stamp " + shape + ": its outline becomes a border.";
+      case ERASER ->
+          "Drag over a border to erase it, or click it to erase it whole: the two "
+              + (sea ? "sea zones" : "territories")
+              + " become one.";
+      case MOVE ->
+          "Drag a border or a corner to move it. The borders within Size around it move along.";
+      case BUCKET -> throw new IllegalArgumentException("The bucket fills areas, not borders");
+    };
+  }
+
+  /**
+   * The buttons and fields above the map as the step, mode, paint and tool chosen: only what the
+   * step paints with shows, so no choice changes another.
+   */
   private void showChoices() {
-    final boolean painting = mode == Mode.PAINT && step != Step.DONE;
+    final boolean painting = mode == Mode.PAINT && !step.tools().isEmpty();
+    // Names and Join are tools of steps 2 and 3: the others stay, to go back to
+    final boolean naming = mode == Mode.NAMES || mode == Mode.JOIN;
+    paintButtons.forEach((each, button) -> button.setVisible(painting && step.paints(each)));
+    paintGap.setVisible(painting && step == Step.LAND_AND_SEA);
+    // with Place points too, where choosing one leaves it
+    final boolean pointing = mode == Mode.POINTS;
+    toolButtons.forEach(
+        (each, button) ->
+            button.setVisible((painting || naming || pointing) && step.tools().contains(each)));
+    final boolean dividing =
+        (painting || naming || pointing)
+            && (step == Step.TERRITORIES || step == Step.SEA_ZONES);
+    namesTool.setVisible(dividing);
+    joinTool.setVisible(dividing);
+    joinTool.setToolTipText(
+        "Join: click an island or area, then the "
+            + (step == Step.SEA_ZONES ? "sea zone" : "territory")
+            + " it belongs to. Done makes one of them.");
+    // "Names" in the row, so the tools keep their names in a narrow window; the whole name here
+    namesTool.setToolTipText(step.namesTitle() + ": " + step.namesHowTo());
+    namesTool.getAccessibleContext().setAccessibleName(step.namesTitle());
+    showStepAtTools();
     if (painting) {
-      paintButtons.get(paint).setSelected(true);
+      Optional.ofNullable(paintButtons.get(paint)).ifPresent(b -> b.setSelected(true));
       toolButtons.get(tool).setSelected(true);
-    } else {
-      paintGroup.clearSelection();
+    } else if (naming) {
+      (mode == Mode.JOIN ? joinTool : namesTool).setSelected(true);
+    } else if (pointing) {
       toolGroup.clearSelection();
     }
-    switch (mode) {
-      case TERRAIN -> terrainChoice.setSelected(true);
-      case LABELS -> labelsChoice.setSelected(true);
-      case PAINT, POINTS, REFERENCE, TAKE -> looks.clearSelection();
+    final boolean looking = step == Step.LOOK && (mode == Mode.TERRAIN || mode == Mode.LABELS);
+    terrainChoice.setVisible(looking);
+    labelsChoice.setVisible(looking);
+    if (mode == Mode.TERRAIN) {
+      terrainChoice.setSelected(true);
+    } else if (mode == Mode.LABELS) {
+      labelsChoice.setSelected(true);
     }
     referenceMove.setSelected(mode == Mode.REFERENCE);
-    referenceTake.setSelected(mode == Mode.TAKE);
     terrainMenu.setVisible(mode == Mode.TERRAIN);
-    pointTools.setVisible(mode == Mode.POINTS);
-    // land and sea only with the brush and the line, which are as wide as Size
-    size.setVisible(
-        mode == Mode.TERRAIN
-            || painting && paint != Paint.BORDER && (tool == Tool.BRUSH || tool == Tool.LINE));
-    eraserSize.setVisible(painting && tool == Tool.ERASER);
-    sizeLabel.setVisible(size.isVisible() || eraserSize.isVisible());
-    shapeTools.setVisible(painting && tool == Tool.SHAPE);
-    fieldsRow.setVisible(shapeTools.isVisible() || pointTools.isVisible());
-    snap.setVisible(((BorderShape) shape.getSelectedItem()).tiles());
+    terrainGap.setVisible(mode == Mode.TERRAIN);
+    addRow.setVisible(mode == Mode.LABELS);
     terrainMenu.setToolTipText("Paints " + texture.orElse("no terrain") + ": choose a texture");
   }
 
   /**
-   * The eraser's width: three times the picture's lines until the map maker chooses one, which
-   * the field then keeps for the session.
+   * The step at the tools: its badge and title with what it does, its color under the toolbar,
+   * and each tool as the step uses it. Step 1 paints areas, so its tools' glyphs are filled in the
+   * color chosen, land or sea; steps 2 and 3 draw lines, so theirs are outlines and the freehand
+   * tool is a pen.
    */
-  private int eraserWidth(final BufferedImage picture) {
-    if (!eraserChosen) {
-      settingEraser = true;
-      eraserSize.setValue(Math.clamp(3L * lineStyle(picture).width(), 1, 99));
-      settingEraser = false;
+  private void showStepAtTools() {
+    stepBadge.setIcon(new StepBadge(step.ordinal() + 1, StepBadge.Look.CHOSEN, step.color()));
+    stepHeading.setText(step.title);
+    stepDoes.setText(step.does);
+    if (hasMap) {
+      map.showStepColor(step.color());
     }
-    return (Integer) eraserSize.getValue();
+    Stream.of(
+            paintButtons.values().stream(),
+            toolButtons.values().stream(),
+            Stream.of(namesTool, joinTool, terrainChoice, labelsChoice))
+        .flatMap(buttons -> buttons)
+        .forEach(button -> Theme.setStepColor(button, step.color()));
+    final Paint shown = step.paints(paint) ? paint : Paint.BORDER;
+    final String shape = borders.shapePhrase();
+    toolButtons.forEach(
+        (each, button) -> {
+          if (!step.tools().contains(each) || !step.paints(shown)) {
+            return;
+          }
+          final MakerIcon outline = new MakerIcon(each.glyph(shown), Theme.MAP_TOOL_ICON);
+          final Icon icon = shown == Paint.BORDER ? outline : outline.filled(shown.color());
+          if (!Theme.mapToolGlyph(button).equals(Optional.of(icon))) {
+            Theme.setMapToolIcon(button, Optional.of(icon), each.glyph(shown));
+          }
+          if (!Theme.mapToolName(button).equals(Optional.of(each.shortTitle(shown)))) {
+            Theme.renameMapTool(button, each.shortTitle(shown));
+          }
+          button.getAccessibleContext().setAccessibleName(each.title(shown));
+          button.setToolTipText(
+              each.title(shown)
+                  + ": "
+                  + howTo(step, shown, each, shape)
+                  + (each.keys.isEmpty() ? "" : " " + each.keys + "."));
+        });
   }
 
   /**
@@ -2929,6 +5231,7 @@ final class DrawEditor implements Editor {
         } catch (final ExecutionException e) {
           // the first stroke finds it then
         }
+        followAreas();
         runWhenHeld();
       }
     }.execute();
@@ -3016,18 +5319,14 @@ final class DrawEditor implements Editor {
 
   /**
    * A line released on the map: a border drawn into the picture, its ends brought to the borders
-   * near them, as Draw borders draws one; land or sea painted along it as wide as Size.
+   * near them, as Territories' Borders draw one; land or sea painted along it as wide as Size.
    */
   void drawn(final List<Point> line) {
     if (paint != Paint.BORDER) {
       painted(line);
       return;
     }
-    final Optional<BufferedImage> picture = project.getFiles().picture();
-    if (picture.isPresent()) {
-      TerritoriesEditor.drawSnapped(
-          page, project, picture.get(), line, lineStyle(picture.get()), map.zoom());
-    }
+    borders.drawn(line);
   }
 
   /**
@@ -3134,12 +5433,12 @@ final class DrawEditor implements Editor {
 
   /** A band of the eraser released: the border lines under it go, as one step. */
   void erased(final List<Point> stroke) {
-    TerritoriesEditor.eraseBand(page, project, stroke, (Integer) eraserSize.getValue());
+    borders.erased(stroke);
   }
 
   /** A click of the eraser on a border: all of it goes, as one step. */
   void borderErased(final MapFiles.SharedBorder border) {
-    TerritoriesEditor.eraseBorder(page, project, border);
+    borders.borderErased(border);
   }
 
   /** The coast's and borders' width and color: the picture's lines when first drawn into. */
@@ -3152,59 +5451,39 @@ final class DrawEditor implements Editor {
 
   /** The chosen shape around the point, in the map's pixels, as a click would draw it. */
   List<Point> shapeAt(final Point at) {
-    final BorderShape kind = (BorderShape) shape.getSelectedItem();
-    final int across = (Integer) shapeSize.getValue();
-    final int degrees = (Integer) rotation.getValue();
-    final Point2D center =
-        snap.isSelected() && kind.tiles() ? kind.snapped(at, across, degrees) : at;
-    return kind.outline(center, across, degrees);
+    return borders.shapeAt(at);
   }
 
   /**
-   * A shape clicked on the map, drawn into the picture as a closed border line, as Draw borders
-   * draws a circle: one step, which Done's Make territories looks at; with Land or Sea filled.
+   * A shape clicked on the map, drawn into the picture as a closed border line, as Territories'
+   * Borders draw one: one step, which Done's Make territories looks at; with Land or Sea filled.
    */
   void stamped(final List<Point> outline) {
-    if (paint != Paint.BORDER) {
+    if (paint == Paint.BORDER) {
+      borders.stamped(outline);
+    } else {
       filled(outline);
-      return;
-    }
-    final Optional<BufferedImage> picture = project.getFiles().picture();
-    if (picture.isEmpty()) {
-      return;
-    }
-    final MapPicture.LineStyle style = lineStyle(picture.get());
-    // smaller, its lines would fill it, and Make territories would find no area inside
-    final int smallest = 6 * style.width();
-    if ((Integer) shapeSize.getValue() < smallest) {
-      Dialogs.toast(page, "! Not drawn: with lines this wide, make it at least " + smallest + ".");
-      return;
-    }
-    final Polygon drawn = new Polygon();
-    outline.forEach(p -> drawn.addPoint(p.x, p.y));
-    final Rectangle sheet = new Rectangle(picture.get().getWidth(), picture.get().getHeight());
-    if (!sheet.intersects(drawn.getBounds())
-        || !project.drawBorder(
-            new MapProject.BorderLine(outline, style.width(), style.color()))) {
-      Dialogs.toast(page, "! Not drawn: the shape is outside the map's picture.");
     }
   }
 
   /** Chooses the shape a click draws, eg for a test. */
   void chooseShape(final BorderShape kind, final int across, final int degrees) {
-    shape.setSelectedItem(kind);
-    shapeSize.setValue(across);
-    rotation.setValue(degrees);
-    choose(Paint.BORDER, Tool.SHAPE);
+    borders.chooseShape(kind, across, degrees);
+    choose(paint, Tool.SHAPE);
   }
 
-  /** Chooses Points, eg for a test. */
+  /** Place points: clicks on the map set points, in steps 2 and 3; eg also for a test. */
   void choosePoints() {
+    commit();
+    dropProposal();
     mode = Mode.POINTS;
-    if (step != Step.SEA_ZONES) {
-      toStep(Step.TERRITORIES);
-    }
     showing();
+  }
+
+  /** Points' Stop: the step's tool chosen before paints again; the points stay the map's. */
+  private void stopPoints() {
+    mode = Mode.PAINT;
+    paint();
   }
 
   /** Chooses the cell size Fill land and Fill sea space their points by, eg for a test. */
@@ -3214,47 +5493,26 @@ final class DrawEditor implements Editor {
 
   /** The points whose cells Draw these borders draws, in the map's pixels. */
   List<Point> points() {
-    return List.copyOf(points);
+    return project.getFiles().points();
   }
 
-  /** A point added, eg by a click on the map. */
+  /** A point added, eg by a click on the map, as one step. */
   void addPoint(final Point at) {
-    points.add(new Point(at));
+    final List<Point> points = new ArrayList<>(points());
+    points.add(at);
+    setPoints(points);
     chosenPoint = Optional.of(points.size() - 1);
     pointsChanged();
   }
 
-  /**
-   * Fill land or Fill sea: points on a grid of the cell size, a little moved at random, on that
-   * side where there are none yet; the land found first, if need be.
-   */
-  void fillPoints(final Surface side) {
-    whenHeld(
-        () -> {
-          final MapFiles files = project.getFiles();
-          final Optional<BufferedImage> land =
-              files.land().or(() -> files.picture().map(MapPicture::landOf));
-          if (land.isEmpty()) {
-            Dialogs.toast(page, "! " + noPicture.orElse("No picture to fill yet."));
-            return;
-          }
-          final List<Point> added =
-              PointCells.fill(
-                  land.get(), points, (Integer) cellSize.getValue(), side, new Random());
-          points.addAll(added);
-          if (added.isEmpty()) {
-            Dialogs.toast(
-                page,
-                side == Surface.LAND
-                    ? "No land left without points"
-                    : "No sea left without points");
-          }
-          pointsChanged();
-        });
+  private void setPoints(final List<Point> points) {
+    project.editFiles(files -> files.withPoints(points));
   }
 
   void clearPoints() {
-    points.clear();
+    if (!points().isEmpty()) {
+      setPoints(List.of());
+    }
     // new points draw borders of their own, beside those drawn before
     pointsStep = new WeakReference<>(null);
     pointsChanged();
@@ -3262,6 +5520,7 @@ final class DrawEditor implements Editor {
 
   /** The preview and Draw these borders follow the points. */
   private void pointsChanged() {
+    final List<Point> points = points();
     chosenPoint = chosenPoint.filter(i -> i < points.size());
     drawCells.setEnabled(!points.isEmpty() && !drawingCells);
     map.repaint();
@@ -3273,21 +5532,25 @@ final class DrawEditor implements Editor {
    * is memory for it; the points stay until Clear.
    */
   void drawPoints() {
-    if (points.isEmpty()) {
+    drawCells(points(), LinesOf.POINTS);
+  }
+
+  // the points stay, so a point moved and drawing again changes them
+  private void drawCells(final List<Point> drawn, final LinesOf of) {
+    if (drawn.isEmpty()) {
       return;
     }
-    final List<Point> drawn = List.copyOf(points);
-    // the points stay, so a point moved and drawing again changes them
     drawLines(
         "Finding the cells…",
         land -> PointCells.borders(land, drawn, 1),
-        "✓ Borders drawn. To change them, move points and draw again.",
+        "✓ Borders drawn. To change them, Place points, move points and draw again.",
         borders -> "! Nothing to draw: the lines are there already, or a side has one point.",
-        LinesOf.POINTS);
+        of,
+        drawn);
   }
 
   /**
-   * Grid…'s Draw grid: the grid's lines drawn into the picture as Draw these borders draws the
+   * Grid's Draw grid: the grid's lines drawn into the picture as Draw these borders draws the
    * cells', only over the side given (else everywhere), as one step.
    */
   void drawGrid(final GridChoice.Request grid, final Optional<Surface> side) {
@@ -3306,12 +5569,17 @@ final class DrawEditor implements Editor {
             borders.bounds().isEmpty()
                 ? noSide
                 : "! Nothing to draw: the lines are there already.",
-        LinesOf.OTHER);
+        LinesOf.OTHER,
+        points());
   }
 
-  /** What drawLines draws: the points' cells replace those drawn last while nothing came since. */
+  /**
+   * What drawLines draws: the points' cells replace those drawn last while nothing came since;
+   * Fill's come with their points in the one step.
+   */
   private enum LinesOf {
     POINTS,
+    FILL,
     OTHER
   }
 
@@ -3324,12 +5592,14 @@ final class DrawEditor implements Editor {
       final Function<BufferedImage, PointCells.Borders> find,
       final String drawnText,
       final Function<PointCells.Borders, String> nothingText,
-      final LinesOf of) {
+      final LinesOf of,
+      final List<Point> now) {
     if (drawingCells) {
       return;
     }
     drawingCells = true;
     drawCells.setEnabled(false);
+    applyProposed.setEnabled(false);
     whenHeld(
         () -> {
           final MapFiles files = project.getFiles();
@@ -3354,19 +5624,33 @@ final class DrawEditor implements Editor {
                 } else if (project.getFiles() != files) {
                   Dialogs.toast(page, "! Not drawn: the map changed meanwhile. Draw them again.");
                 } else {
-                  // the points' borders drawn last, with nothing since, go for the new ones
-                  final boolean replacing =
-                      of == LinesOf.POINTS
-                          && pointsStep.get() == project.currentStep();
-                  if (replacing) {
+                  // the points' borders drawn last, with only points changed since, go for the
+                  // new ones; the points as they are now stay
+                  final Optional<Integer> since =
+                      Optional.ofNullable(of == LinesOf.POINTS ? pointsStep.get() : null)
+                          .flatMap(project::pointsOnlySince);
+                  for (int i = 0; i <= since.orElse(-1); i++) {
                     project.undo();
                   }
-                  if (project.drawCellBorders(borders.get(), style)) {
+                  if (of == LinesOf.FILL
+                      ? project.drawCellBordersOf(now, borders.get(), style)
+                      : project.drawCellBorders(borders.get(), style)) {
                     pointsStep =
-                        new WeakReference<>(of == LinesOf.POINTS ? project.currentStep() : null);
+                        new WeakReference<>(of == LinesOf.OTHER ? null : project.currentStep());
+                    setPoints(now);
                     Dialogs.toast(page, drawnText);
+                    // the result shows, without points or a preview over it
+                    final boolean chosen = proposal.isPresent();
+                    proposal = Optional.empty();
+                    if (mode == Mode.POINTS) {
+                      mode = stepMode();
+                    }
+                    if (chosen) {
+                      fillPage();
+                    }
+                    paint();
                   } else {
-                    if (replacing) {
+                    for (int i = 0; i <= since.orElse(-1); i++) {
                       project.redo();
                     }
                     Dialogs.toast(page, nothingText.apply(borders.get()));
@@ -3378,18 +5662,19 @@ final class DrawEditor implements Editor {
 
   private void cellsDone() {
     drawingCells = false;
+    applyProposed.setEnabled(true);
     pointsChanged();
   }
 
   /** The cells' lines over the map, made once per points and land, at most about this many px. */
-  private Optional<BufferedImage> preview() {
+  private Optional<BufferedImage> preview(final List<Point> points) {
     final Optional<BufferedImage> land = project.getFiles().land();
     if (land.isEmpty() || points.size() < 2) {
       return Optional.empty();
     }
     if (previewLand.filter(l -> l == land.get()).isEmpty() || !points.equals(previewOf)) {
       previewLand = land;
-      previewOf = points.stream().map(Point::new).toList();
+      previewOf = points;
       final double pixels = (double) land.get().getWidth() * land.get().getHeight();
       final double scale = Math.min(1, Math.sqrt(PREVIEW_PIXELS / pixels));
       preview =
@@ -3412,10 +5697,26 @@ final class DrawEditor implements Editor {
         final Optional<Integer> dragged,
         final Point by) {
       final Dimension sheet = project.getFiles().size();
-      preview().ifPresent(lines -> g.drawImage(lines, 0, 0, sheet.width, sheet.height, null));
+      final List<Point> points = points();
+      if (proposal.orElse(null) instanceof GridProposal) {
+        // a grid has no points: its lines alone
+        gridPreview()
+            .ifPresent(lines -> g.drawImage(lines, 0, 0, sheet.width, sheet.height, null));
+        return;
+      }
+      final List<Point> offered = proposedPoints();
+      preview(Stream.concat(points.stream(), offered.stream()).toList())
+          .ifPresent(lines -> g.drawImage(lines, 0, 0, sheet.width, sheet.height, null));
       final double zoom = g.getTransform().getScaleX();
       final double dot = DOT / zoom;
       g.setStroke(new BasicStroke((float) (1.5 / zoom)));
+      // Fill's points, not the map's yet: rings, smaller
+      g.setColor(Color.WHITE);
+      for (final Point at : offered) {
+        if (region.contains(at)) {
+          g.draw(new Ellipse2D.Double(at.x - dot * 0.6, at.y - dot * 0.6, dot * 1.2, dot * 1.2));
+        }
+      }
       final Rectangle shown = new Rectangle(region);
       shown.grow((int) Math.ceil(dot) + 1, (int) Math.ceil(dot) + 1);
       for (int i = 0; i < points.size(); i++) {
@@ -3438,7 +5739,11 @@ final class DrawEditor implements Editor {
 
     @Override
     public Optional<Integer> itemAt(final Point onMap) {
+      if (proposal.orElse(null) instanceof GridProposal) {
+        return Optional.empty();
+      }
       final double grab = GRAB / map.zoom();
+      final List<Point> points = points();
       int nearest = -1;
       for (int i = 0; i < points.size(); i++) {
         final double distance = points.get(i).distance(onMap);
@@ -3453,7 +5758,9 @@ final class DrawEditor implements Editor {
     @Override
     public void clicked(final Point onMap) {
       final Optional<Integer> at = itemAt(onMap);
-      if (at.isPresent()) {
+      if (proposal.orElse(null) instanceof GridProposal) {
+        // a grid takes no points
+      } else if (at.isPresent()) {
         chosenPoint = at;
         map.repaint();
       } else {
@@ -3463,10 +5770,11 @@ final class DrawEditor implements Editor {
 
     @Override
     public void moved(final int item, final Point by) {
+      final List<Point> points = new ArrayList<>(points());
       if (item < points.size()) {
         final Point was = points.get(item);
-        // a new point, as the preview and the points handed out keep the ones they have
         points.set(item, new Point(was.x + by.x, was.y + by.y));
+        setPoints(points);
         chosenPoint = Optional.of(item);
         pointsChanged();
       }
@@ -3479,8 +5787,10 @@ final class DrawEditor implements Editor {
 
     @Override
     public void remove(final int item) {
+      final List<Point> points = new ArrayList<>(points());
       if (item < points.size()) {
         points.remove(item);
+        setPoints(points);
         chosenPoint = Optional.empty();
         pointsChanged();
       }
@@ -3602,15 +5912,6 @@ final class DrawEditor implements Editor {
     }
   }
 
-  // a paint or tool shown by its glyph alone, its name in the tool tip and for screen readers
-  private static JToggleButton iconButton(final String title, final Glyph glyph, final String tip) {
-    final JToggleButton button = new JToggleButton(new MakerIcon(glyph, Theme.MAP_TOOL_ICON));
-    Theme.setMapToolStyle(button);
-    button.setToolTipText(tip);
-    button.getAccessibleContext().setAccessibleName(title);
-    return button;
-  }
-
   /** What the map's tools paint. */
   enum Paint {
     LAND("Land", Glyph.LAND, "Land: paint land; on the sea it gets a coast line"),
@@ -3626,88 +5927,214 @@ final class DrawEditor implements Editor {
       this.glyph = glyph;
       this.tip = tip;
     }
+
+    /** The color it paints in the picture: the map's land or sea; a border has none. */
+    Color color() {
+      return switch (this) {
+        case LAND -> MapCanvas.LAND;
+        case SEA -> MapCanvas.SEA;
+        case BORDER -> throw new IllegalStateException("A border is a line, it fills no area");
+      };
+    }
   }
 
   /** How they paint it. */
   enum Tool {
-    BRUSH("Brush", Glyph.BRUSH, "Brush: drag to paint"),
+    BRUSH("Brush", Glyph.BRUSH, "drag to paint", ""),
     BUCKET(
         "Bucket",
         Glyph.BUCKET,
-        "Bucket: click inside an area to fill it with land or sea, up to its lines and coast"),
+        "click inside an area to fill it with land or sea, up to its lines and coast",
+        ""),
     LINE(
         "Line",
         Glyph.POLYLINE,
-        "Line: click points; a double-click, Enter or a click on a point set before ends it;"
-            + " Backspace takes back a point, Esc the line"),
-    RECTANGLE(
-        "Rectangle",
-        Glyph.RECTANGLE,
-        "Rectangle: drag from corner to corner; Shift for a square"),
-    ELLIPSE("Ellipse", Glyph.CIRCLE, "Ellipse: drag from corner to corner; Shift for a circle"),
+        "click points; a double-click, Enter or a click on a point set before ends it",
+        "Backspace takes back a point, Esc the line"),
+    RECTANGLE("Rectangle", Glyph.RECTANGLE, "drag from corner to corner", "Shift for a square"),
+    ELLIPSE("Ellipse", Glyph.CIRCLE, "drag from corner to corner", "Shift for a circle"),
     POLYGON(
         "Polygon",
         Glyph.POLYGON,
-        "Polygon: click its corners; a double-click, Enter or a click on the first corner"
-            + " closes it; Backspace takes back a corner, Esc the polygon; or drag around an area"),
+        "click its corners or drag around an area; a double-click, Enter or a click on the first"
+            + " corner closes it",
+        "Backspace takes back a corner, Esc the polygon"),
     SHAPE(
         "Shape",
         Glyph.SHAPES,
-        "Shape: a click draws the shape, eg hexagons side by side; Snap puts them edge to edge"),
+        "a click draws the shape, eg hexagons side by side",
+        "Snap puts them edge to edge"),
     ERASER(
         "Eraser",
         Glyph.ERASER,
-        "Eraser: drag over border lines to take them away, or click a border between two"
-            + " territories");
+        "drag over border lines to take them away, or click a border between two territories",
+        ""),
+    MOVE(
+        "Move borders",
+        Glyph.MOVE_BORDERS,
+        "drag a border or a corner; Size is how far around it moves along",
+        "");
 
-    private final String title;
-    private final Glyph glyph;
-    private final String tip;
+    final String title;
+    final Glyph glyph;
+    private final String how;
+    // its keys and the like, which a tool tip says after how to use it; none for most
+    final String keys;
 
-    Tool(final String title, final Glyph glyph, final String tip) {
+    Tool(final String title, final Glyph glyph, final String how, final String keys) {
       this.title = title;
       this.glyph = glyph;
-      this.tip = tip;
+      this.how = how;
+      this.keys = keys;
+    }
+
+    /**
+     * Its name with the paint: the freehand tool is a Pen where it draws border lines and a Brush
+     * where it paints areas, so the name says which of the two a drag does.
+     */
+    String title(final Paint paint) {
+      return this == BRUSH && paint == Paint.BORDER ? "Pen" : title;
+    }
+
+    /**
+     * Its name in the row above the map: {@link #title(Paint)}, but "Move" for Move borders, so
+     * the tools keep their names in a narrow window; the tool tip has the whole name.
+     */
+    String shortTitle(final Paint paint) {
+      return this == MOVE ? "Move" : title(paint);
+    }
+
+    /** Its glyph with the paint: the Pen's is a pencil. */
+    Glyph glyph(final Paint paint) {
+      return this == BRUSH && paint == Paint.BORDER ? Glyph.PENCIL : glyph;
+    }
+
+    /** Its tool tip by its own name: how to use it, then its keys. */
+    String tip() {
+      return title + ": " + how + (keys.isEmpty() ? "" : "; " + keys);
+    }
+
+    /** Its tool tip where it draws borders outside Draw's steps: Territories' Borders. */
+    String borderTip() {
+      return this == BRUSH ? "Pen: drag a border line from border to border" : tip();
     }
   }
 
-  /** The panel's steps to a drawn map, in their order. */
+  /** The panel's steps to a drawn map, in their order; each is what the map paints. */
   enum Step {
     LAND_AND_SEA(
-        "Paint land and sea",
-        "Choose Land or Sea above the map and paint; the coast line draws itself. The bucket fills"
-            + " a lake or a whole sea at once."),
+        "Land and sea",
+        "paint areas",
+        0x3F7D3A,
+        "Paint land and sea above the map; the coast draws itself."),
     TERRITORIES(
-        "Divide into territories",
-        "Choose Border and draw the lines between territories, click shapes such as hexagons, or"
-            + " place points and let the editor draw the borders between them."),
+        "Territories",
+        "draw borders",
+        0xA4574A,
+        "Draw the borders above the map or place points, then name the territories."),
     SEA_ZONES(
         "Sea zones",
-        "Divide the sea the same way: draw border lines across it, or press Fill sea to spread"
-            + " zones evenly."),
+        "divide the sea",
+        0x2F6FA3,
+        "Divide the sea with the tools above the map or with Fill sea, then name the zones."),
     LOOK(
-        "Look: terrain, names, stamps",
-        "Paint forests and mountains, write names, place stamps and pictures, draw rivers; the"
-            + " game shows them in the relief, the rivers as look only. A text in the font Territory name or Sea name names the"
-            + " territory under it when Done makes it."),
+        "Look",
+        "terrain and labels",
+        0x7257A6,
+        "Terrain paints forests and mountains; Labels & pictures adds texts, stamps, pictures"
+            + " and rivers."),
     DONE(
-        "Done: make territories",
-        "Press Done: each area between the lines becomes a territory, each piece of sea a sea"
-            + " zone. Change them later in Territories.");
+        "Done",
+        "make the territories",
+        0x8F6A14,
+        "Done makes each area of land between the lines a territory, each piece of sea a sea"
+            + " zone.");
 
     private final String title;
+    // what it does, in grey after its title above the map
+    private final String does;
+    private final Color hue;
     private final String sentence;
 
-    Step(final String title, final String sentence) {
+    Step(final String title, final String does, final int hue, final String sentence) {
       this.title = title;
+      this.does = does;
+      this.hue = new Color(hue);
       this.sentence = sentence;
+    }
+
+    /**
+     * Its color, the one sign of the step: its badge, the line under the toolbar, the chosen tool's
+     * name and line, the pill's badge (green for land and sea, brick for borders, blue for the sea
+     * zones). White reads on it; on a dark look it is lighter, so it reads as text there too.
+     */
+    Color color() {
+      return Theme.isDark() ? Theme.mix(hue, Color.WHITE, 0.4) : hue;
+    }
+
+    /** Its row in the panel while it is chosen: the panel's ground with a little of its color. */
+    Color tone() {
+      return Theme.mix(
+          UIManager.getColor("Panel.background"), color(), Theme.isDark() ? 0.18 : 0.08);
+    }
+
+    /** What its Names tool is called, eg "Name sea zones". */
+    String namesTitle() {
+      return this == SEA_ZONES ? "Name sea zones" : "Name territories";
+    }
+
+    /** What naming does, for the banner's badge. */
+    String namesBadge() {
+      return this == SEA_ZONES ? "Names sea zones" : "Names territories";
+    }
+
+    /** What Join does, for the pill's badge. */
+    String joinBadge() {
+      return this == SEA_ZONES ? "Joins sea zones" : "Joins territories";
+    }
+
+    /** How to name, in whole sentences. */
+    String namesHowTo() {
+      return "Click in a "
+          + (this == SEA_ZONES ? "sea zone" : "territory")
+          + " to name it. Enter goes on to the next, Esc closes.";
+    }
+
+    /** Its title, as its button says it, eg "Sea zones". */
+    String title() {
+      return title;
+    }
+
+    /** The tools above the map in this step; none in steps 4 and 5. */
+    Set<Tool> tools() {
+      return switch (this) {
+        case LAND_AND_SEA -> EnumSet.complementOf(EnumSet.of(Tool.ERASER, Tool.MOVE));
+        case TERRITORIES, SEA_ZONES -> EnumSet.complementOf(EnumSet.of(Tool.BUCKET));
+        case LOOK, DONE -> EnumSet.noneOf(Tool.class);
+      };
+    }
+
+    /** Whether this step paints with it: Land and Sea in step 1, Border in steps 2 and 3. */
+    boolean paints(final Paint asked) {
+      return switch (this) {
+        case LAND_AND_SEA -> asked != Paint.BORDER;
+        case TERRITORIES, SEA_ZONES -> asked == Paint.BORDER;
+        case LOOK, DONE -> false;
+      };
     }
   }
 
-  /** What the map does: paint with the tools above it, or Points, Terrain, Labels or Reference. */
+  /**
+   * What the map does: paint with the tools above it, or Points, Names, Terrain, Labels or
+   * Reference.
+   */
   enum Mode {
     PAINT,
     POINTS,
+    // the areas between the lines named by a click in them
+    NAMES,
+    // an area made part of another's territory by two clicks
+    JOIN,
     TERRAIN,
     LABELS,
     // the reference picture moved and scaled on the map
@@ -3716,42 +6143,24 @@ final class DrawEditor implements Editor {
     TAKE
   }
 
-  // tools that work only on border lines
-  private static final Set<Tool> BORDERS_ONLY = EnumSet.of(Tool.ERASER);
-  // tools that work only on land and sea
-  private static final Set<Tool> SURFACES_ONLY = EnumSet.of(Tool.BUCKET);
-
   /** A paint and a tool that work together. */
   record Choice(Paint paint, Tool tool) {}
 
   /**
-   * The paint and tool wanted, made to work together: a tool that draws only border lines takes
-   * Border, one that paints only land and sea takes Land; but where the paint is what changed from
-   * before, the tool gives way to the brush.
+   * Paints with the paint and tool on the map, as their buttons do. Only the step's own: its
+   * paint (Land or Sea in step 1, Border in steps 2 and 3) and tools; nothing is switched to fit.
+   *
+   * @throws IllegalArgumentException for a paint or tool the step has not
    */
-  static Choice fit(final Paint before, final Paint paint, final Tool tool) {
-    final boolean fits =
-        paint == Paint.BORDER ? !SURFACES_ONLY.contains(tool) : !BORDERS_ONLY.contains(tool);
-    if (fits) {
-      return new Choice(paint, tool);
-    }
-    if (paint != before) {
-      return new Choice(paint, Tool.BRUSH);
-    }
-    return new Choice(paint == Paint.BORDER ? Paint.LAND : Paint.BORDER, tool);
-  }
-
-  /** Paints with the paint and tool, made to fit, on the map; eg a button's, or for a test. */
   void choose(final Paint wanted, final Tool with) {
-    final Choice fitted = fit(paint, wanted, with);
-    paint = fitted.paint();
-    tool = fitted.tool();
-    mode = Mode.PAINT;
-    // steps 4 and 5 have no paint or tool: the step that paints with them
-    if (step == Step.LOOK || step == Step.DONE) {
-      commit();
-      toStep(paint == Paint.BORDER ? Step.TERRITORIES : Step.LAND_AND_SEA);
+    if (!step.paints(wanted) || !step.tools().contains(with)) {
+      throw new IllegalArgumentException(
+          wanted + " with " + with + " is not in the step " + step.title);
     }
+    paint = wanted;
+    tool = with;
+    mode = Mode.PAINT;
+    dropProposal();
     showing();
   }
 
@@ -3793,8 +6202,9 @@ final class DrawEditor implements Editor {
         } catch (final ExecutionException e) {
           noPicture = Optional.of("The map's picture tiles could not be read.");
         }
-        // the brush, or why there is none, while the tool shows; it then finds the land
-        if (scroll.isShowing()) {
+        // the brush, or why there is none, while the tool has the map, also when its window
+        // showed only after Draw was chosen; it then finds the land
+        if (hasMap && !closed) {
           paint();
         }
         runWhenHeld();

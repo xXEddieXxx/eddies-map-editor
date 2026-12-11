@@ -1,12 +1,16 @@
 package eddies.mapeditor;
 
-import games.strategy.triplea.Constants;
-import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.util.UIScale;
+import eddies.mapeditor.DrawEditor.Tool;
+import eddies.mapeditor.MakerIcon.Glyph;
 import eddies.mapeditor.MapCanvas.PlaceKind;
 import eddies.mapeditor.MapCanvas.ShownPlaces;
 import eddies.mapeditor.MapFiles.Marker;
 import eddies.mapeditor.MapFiles.UnitLayout;
+import eddies.mapeditor.MapGuide.Step;
+import eddies.mapeditor.MapProject.Renamed;
+import games.strategy.triplea.Constants;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
@@ -15,14 +19,18 @@ import java.awt.Dimension;
 import java.awt.FileDialog;
 import java.awt.FlowLayout;
 import java.awt.Frame;
+import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Point;
 import java.awt.Polygon;
+import java.awt.Rectangle;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
+import java.awt.geom.Area;
+import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.Serial;
@@ -33,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,6 +54,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -58,8 +68,8 @@ import javax.swing.ButtonGroup;
 import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
-import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JCheckBox;
+import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -67,17 +77,15 @@ import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
-import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JRadioButton;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JScrollPane;
-import javax.swing.JSeparator;
 import javax.swing.JSpinner;
-import javax.swing.SpinnerNumberModel;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
-import javax.swing.MenuSelectionManager;
 import javax.swing.KeyStroke;
-import javax.swing.SwingConstants;
+import javax.swing.MenuSelectionManager;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.UIManager;
@@ -87,9 +95,6 @@ import org.triplea.map.data.elements.Initialize.UnitInitialize.UnitPlacement;
 import org.triplea.swing.FileChooser;
 import org.triplea.swing.SwingComponents;
 import org.triplea.swing.WrapLayout;
-import eddies.mapeditor.MakerIcon.Glyph;
-import eddies.mapeditor.MapGuide.Step;
-import eddies.mapeditor.MapProject.Renamed;
 
 /**
  * The main editor: every territory with its kind, owner, value, capital, victory city and the units
@@ -113,11 +118,7 @@ final class TerritoriesEditor implements Editor {
   private static final String TERRITORY = "territory";
   private static final String SPLIT = "split";
   private static final String NAME_REFUSED = "Already used, empty, or holds : < (.";
-  // banner texts short enough for 1280 px beside the brushes; the brushes' tool tips say more
-  static final String ERASER_HOW_TO = "Click erases a border, drag a part.";
   private static final int MAX_NAMED = 6;
-  // how near a border, in pixels of the screen, a drawn line's end is brought to it
-  private static final int SNAP_PIXELS = 12;
 
   // the colors a line drawn into the picture may have; the first stands for the picture's own
   private static final List<String> LINE_COLOR_NAMES = List.of("Like its lines", "Black", "Grey");
@@ -150,17 +151,6 @@ final class TerritoriesEditor implements Editor {
           (f, t) -> f.withTexture(t, Optional.empty()),
           Optional.empty());
 
-  /**
-   * How Draw borders draws: a dragged line, clicked points, an ellipse from corner to corner; or
-   * takes lines away under a dragged band.
-   */
-  private enum DrawBrush {
-    FREEHAND,
-    LINE,
-    CIRCLE,
-    ERASER
-  }
-
   /** What a click on the map does besides choosing the territory. */
   private enum Mode {
     SELECT,
@@ -169,7 +159,8 @@ final class TerritoriesEditor implements Editor {
     MOVE_PLACES,
     SPLIT,
     MERGE,
-    DRAW
+    DRAW,
+    RESHAPE
   }
 
   private final MapProject project;
@@ -178,16 +169,47 @@ final class TerritoriesEditor implements Editor {
   private final CardLayout cards = new CardLayout();
   private final JPanel page = new JPanel(cards);
   private final SearchList list;
-  private final Form inspector = new Form(280);
+  private final Form inspector = new Form(280).body();
   private final JScrollPane inspectorScroll = SwingComponents.newJScrollPane(inspector);
   private final Form splitForm = new Form(280);
-  private final JToggleButton select = new JToggleButton("Select");
-  private final JToggleButton paint = new JToggleButton("Paint ▾");
+  private final JToggleButton select = Theme.newStepTool("Select", Glyph.SELECT);
+  // a roller, as it paints whole territories: Borders' Brush and Draw's Bucket are other tools
+  private final JToggleButton paint = Theme.newStepTool(PAINT_MENU, Glyph.PAINT);
+  private static final String PAINT_MENU = "Paint ▾";
   // not shown: the Decorations mode starts from the Places menu, but its button is in the group
   private final JToggleButton decorations = new JToggleButton();
-  private final JToggleButton drawBorders = new JToggleButton("Draw borders");
+  // Draw's border tools, each starting to draw borders into the picture with it
+  private final Map<Tool, JToggleButton> borderButtons = new EnumMap<>(Tool.class);
+  private final transient BorderTools borders;
+  private final JButton makeTerritories = new JButton("Make territories");
+  private final JLabel eraserLabel = Theme.newSecondaryLabel("Size");
+  // Borders: its click turns the row into Draw's seven border tools, until Stop
+  private final JToggleButton bordersTool = Theme.newStepTool("Borders", Glyph.PENCIL);
+  // Reshape: the chosen territory painted over its neighbours, applied as one step
+  private final JToggleButton reshape = Theme.newStepTool("Reshape", Glyph.TERRITORIES);
+  private final Map<Tool, JToggleButton> reshapeButtons = new EnumMap<>(Tool.class);
+  private final JLabel reshapeSizeLabel = Theme.newSecondaryLabel("Size");
+  private final JSpinner reshapeSize = new JSpinner(new SpinnerNumberModel(40, 4, 1000, 2));
+  private final JButton applyReshape = new JButton("Apply");
+  private Tool reshapeTool = Tool.BRUSH;
+  private Area reshapePainted = new Area();
+  private Map<String, Area> reshapeTakes = Map.of();
+  // the preview's color, the territory's on the map, worked out when the painting changes
+  private Color reshapeColor = Color.GRAY;
+  private final transient MapCanvas.Overlay reshapeOverlay = new ReshapeOnMap();
+  // asked before a neighbour Reshape takes whole goes, given it and what it loses; not final, as
+  // tests answer
+  BiPredicate<String, List<String>> askTakeWhole =
+      (other, lost) ->
+          Dialogs.confirmRemove(
+              page,
+              "Take all of " + other + "?",
+              other + " becomes part of " + this.selected + ". What " + other + " has goes.\nUndo"
+                  + " takes it back.",
+              lost,
+              "Apply");
   // not a mode: the places shown on every territory stay while modes change
-  private final JToggleButton places = new JToggleButton("Places ▾");
+  private final JToggleButton places = Theme.newStepTool("Places ▾", Glyph.PLACES);
   private ShownPlaces shownPlaces = ShownPlaces.NONE;
   // the layouts' places per territory at most; huge sea zones rely on overflow
   private final JSpinner mostPlaces = new JSpinner(new SpinnerNumberModel(16, 1, 999, 1));
@@ -197,14 +219,19 @@ final class TerritoriesEditor implements Editor {
   // half the tallest unit the game has
   private final JSpinner moveCentersBy = new JSpinner(new SpinnerNumberModel(27, 1, 999, 1));
   private final Consumer<BufferedImage> findTerritories;
-  private final JPanel modes = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
-  // in the inspector, built again with it; one button, so the banner's Done can untoggle it
+  // the tools' row above the map: the tool's own, or Borders' or Reshape's while one is on
+  private final JPanel toolRow = new JPanel(new MapView.WrapRow());
+  // in the pill with Borders: the eraser's width or the shape's fields, then Make territories
+  private final JPanel drawFields = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  private final JPanel reshapeFields =
+      new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  // in the inspector, built again with it; one button, so the pill's × can untoggle it
   private final JToggleButton movePlaces = new JToggleButton("Move places");
   private final JComboBox<String> decorationPicture = new JComboBox<>();
-  // the chosen texture's offset, in the banner while its brush is chosen
+  // the chosen texture's offset, in the pill while its brush is chosen
   private final JSpinner textureX = new JSpinner(new SpinnerNumberModel(0, -9999, 9999, 1));
   private final JSpinner textureY = new JSpinner(new SpinnerNumberModel(0, -9999, 9999, 1));
-  // what the PU brush paints, in the banner while it is chosen; read when a stroke is painted
+  // what the PU brush paints, in the pill while it is chosen; read when a stroke is painted
   private final JSpinner paintedPus = Form.newNumber(1, MAX_PUS, value -> {});
   private final transient Brush pusBrush =
       new Brush(
@@ -228,10 +255,8 @@ final class TerritoriesEditor implements Editor {
   private Optional<BufferedImage> styleOf = Optional.empty();
   private Optional<Integer> chosenWidth = Optional.empty();
   private Optional<Color> chosenColor = Optional.empty();
-  // the eraser's width as last chosen; at first three times the picture's line width
-  private Optional<Integer> eraserWidth = Optional.empty();
-  // Draw borders' brush, kept for the session
-  private DrawBrush drawBrush = DrawBrush.FREEHAND;
+  // the border tool chosen, kept for the session
+  private Tool drawTool = Tool.BRUSH;
   // a picture only in tiles is put together in the background before lines go into it
   private boolean preparingPicture;
   private boolean pictureTooBig;
@@ -280,6 +305,17 @@ final class TerritoriesEditor implements Editor {
     page.add(newListCard(), LIST);
     page.add(newTerritoryCard(), TERRITORY);
     page.add(SwingComponents.newJScrollPane(splitForm), SPLIT);
+    borders =
+        new BorderTools(
+            page,
+            project,
+            map,
+            this::borderStyle,
+            () -> {
+              if (mode == Mode.DRAW) {
+                applyMode();
+              }
+            });
     buildModes();
     // the map's right-click menu lays out the territory clicked, as the Places menu the chosen one
     map.onLayOut((layout, territory) -> layOut(layout, List.of(territory)));
@@ -303,6 +339,15 @@ final class TerritoriesEditor implements Editor {
           }
           // an undo may move the texture back
           brush.flatMap(Brush::texture).ifPresent(this::showOffset);
+          showLinesDrawn();
+          if (mode == Mode.RESHAPE && selected != null) {
+            if (MapXml.territories(project.game()).contains(selected)) {
+              followReshape();
+            } else {
+              resetMode();
+              refreshMap();
+            }
+          }
           fillDecorationPictures();
           if (!editingHere) {
             showInspector();
@@ -478,19 +523,15 @@ final class TerritoriesEditor implements Editor {
   }
 
   /**
-   * Select, Paint (a brush with ▾) and Places (with ▾) above the map; behind a line of its own
-   * Draw borders, which changes the map's picture.
+   * Select, Paint (a roller with ▾), Places (with ▾), Borders and Reshape above the map; Borders
+   * and Reshape give the row to their own tools, which change the map's picture.
    */
   private void buildModes() {
     final ButtonGroup group = new ButtonGroup();
-    Theme.setNamedMapToolStyle(select, Glyph.SELECT);
-    // their glyphs also beside their names: the brush and the pencil are how they are known
-    Theme.setGlyphAndNameMapToolStyle(paint, Glyph.BRUSH);
-    Theme.setGlyphAndNameMapToolStyle(drawBorders, Glyph.PENCIL);
-    for (final JToggleButton button : List.of(select, paint, decorations, drawBorders)) {
+    for (final JToggleButton button : List.of(select, paint, decorations)) {
       group.add(button);
     }
-    List.of(select, paint).forEach(modes::add);
+    List.of(select, paint).forEach(toolRow::add);
     select.setSelected(true);
     // with the name, as only the glyph shows when the toolbar is short of room
     select.setToolTipText("Select: a click on the map chooses the territory");
@@ -505,12 +546,6 @@ final class TerritoriesEditor implements Editor {
           showModeButtons();
           paintMenu().show(paint, 0, paint.getHeight());
         });
-    drawBorders.setToolTipText(
-        "Draw borders: changes the map's picture; make territories of the lines after. The"
-            + " relief is hidden meanwhile");
-    drawBorders.addActionListener(e -> startMode(Mode.DRAW));
-    // by its name; short of room the pin alone
-    Theme.setNamedMapToolStyle(places, Glyph.PLACES);
     places.getAccessibleContext().setAccessibleName("Places");
     places.setToolTipText(
         "Places: show where the game draws units, names, flags and markers on every territory,"
@@ -521,11 +556,167 @@ final class TerritoriesEditor implements Editor {
           showModeButtons();
           placesMenu().show(places, 0, places.getHeight());
         });
-    modes.add(places);
-    final JSeparator line = new JSeparator(SwingConstants.VERTICAL);
-    line.setPreferredSize(new Dimension(line.getPreferredSize().width, UIScale.scale(24)));
-    modes.add(line);
-    modes.add(drawBorders);
+    toolRow.add(places);
+    bordersTool.setToolTipText(
+        "Borders: draw lines into the map's picture with Draw's border tools, then make"
+            + " territories of them. The relief is hidden meanwhile");
+    bordersTool.addActionListener(e -> drawWith(drawTool));
+    toolRow.add(bordersTool);
+    reshape.setToolTipText(
+        "Reshape: paint the chosen territory over its neighbours to give it their land");
+    reshape.addActionListener(e -> startReshape());
+    group.add(reshape);
+    toolRow.add(reshape);
+    for (final Tool tool : BorderTools.TOOLS) {
+      final JToggleButton button = BorderTools.button(tool);
+      button.addActionListener(e -> drawWith(tool));
+      group.add(button);
+      borderButtons.put(tool, button);
+      toolRow.add(button);
+    }
+    final ButtonGroup reshapeGroup = new ButtonGroup();
+    for (final Tool tool : List.of(Tool.BRUSH, Tool.BUCKET, Tool.POLYGON)) {
+      final JToggleButton button =
+          BorderTools.namedButton(
+              tool.title,
+              tool.glyph,
+              switch (tool) {
+                case BRUSH -> "Brush: drag to paint the territory over its neighbours";
+                case BUCKET -> "Bucket: click a neighbour's area to take all of it";
+                default ->
+                    "Polygon: click its corners, a double-click closes it; or drag around an area";
+              });
+      button.addActionListener(
+          e -> {
+            if (reshapeTool != tool) {
+              reshapeTool = tool;
+              applyMode();
+            }
+          });
+      reshapeGroup.add(button);
+      reshapeButtons.put(tool, button);
+      toolRow.add(button);
+    }
+    reshapeSize.setToolTipText("The brush's width in the picture's pixels");
+    reshapeSize.getAccessibleContext().setAccessibleName("Reshape brush size in pixels");
+    takeAsTyped(reshapeSize);
+    reshapeSize.addChangeListener(
+        e -> {
+          if (mode == Mode.RESHAPE) {
+            armReshape();
+          }
+        });
+    Theme.setPrimaryButtonStyle(applyReshape);
+    applyReshape.setToolTipText("Moves the borders as painted, as one step");
+    applyReshape.addActionListener(e -> applyReshape());
+    makeTerritories.setToolTipText(
+        "The areas between the lines become territories, as Redraw borders does");
+    Theme.setPrimaryButtonStyle(makeTerritories);
+    makeTerritories.addActionListener(e -> findDrawnTerritories());
+    toolRow.setOpaque(false);
+    // what a mode has to set stands in the pill over the map, after its sentence
+    drawFields.setOpaque(false);
+    List.of(eraserLabel, borders.eraserSize, borders.shapeTools, makeTerritories)
+        .forEach(drawFields::add);
+    reshapeFields.setOpaque(false);
+    List.of(reshapeSizeLabel, reshapeSize, applyReshape).forEach(reshapeFields::add);
+    showModeButtons();
+  }
+
+  /**
+   * The row as the mode has it: the tool's own controls, or Borders' seven tools, or Reshape's
+   * three, each with the heading that says so; Reshape is on with a territory that has an outline.
+   */
+  private void showReshapeTools() {
+    final boolean drawing = mode == Mode.DRAW;
+    final boolean reshaping = mode == Mode.RESHAPE;
+    List.of(select, paint, places, bordersTool, reshape)
+        .forEach(button -> button.setVisible(!drawing && !reshaping));
+    bordersTool.setSelected(false);
+    borderButtons.values().forEach(button -> button.setVisible(drawing));
+    reshapeButtons.values().forEach(button -> button.setVisible(reshaping));
+    reshapeSizeLabel.setVisible(reshaping && reshapeTool == Tool.BRUSH);
+    reshapeSize.setVisible(reshapeSizeLabel.isVisible());
+    reshapeButtons.get(reshapeTool).setSelected(true);
+    final boolean outlined =
+        selected != null
+            && !project.getFiles().polygons().getOrDefault(selected, List.of()).isEmpty();
+    reshape.setEnabled(outlined || reshaping);
+    reshape.setToolTipText(
+        outlined || reshaping
+            ? "Reshape: paint the chosen territory over its neighbours to give it their land"
+            : "Reshape: choose a territory with an outline first");
+    // while a brush is on, Paint says what it paints
+    final String painting =
+        mode == Mode.PAINT && brush.isPresent()
+            ? "Paint: " + kindOf(brush.get()) + " ▾"
+            : PAINT_MENU;
+    if (!Theme.mapToolName(paint).equals(Optional.of(painting))) {
+      Theme.renameMapTool(paint, painting);
+    }
+    // only while this tool has the map, which the map knows; a mode's own tools have the row
+    // to themselves, so their names fit as in Draw
+    if (drawing || reshaping) {
+      map.hideViews(this);
+    } else {
+      map.showViews(this);
+    }
+    if (drawing) {
+      map.showHeading(this, "Borders", "edit the picture");
+    } else if (reshaping) {
+      map.showHeading(this, "Reshape", "paint over neighbours");
+    } else {
+      map.showHeading(
+          this,
+          title(),
+          switch (mode) {
+            case PAINT -> "paint " + brush.map(this::kindInWords).orElse("");
+            case DECORATE -> "place decorations";
+            case MOVE_PLACES -> "move places";
+            case SPLIT -> "split a territory";
+            case MERGE -> "merge territories";
+            default -> "select";
+          });
+    }
+  }
+
+  // the brush's kind within a sentence: "owner", but "PUs"
+  private String kindInWords(final Brush painted) {
+    final String kind = kindOf(painted);
+    return kind.equals("PUs") ? kind : kind.toLowerCase(Locale.ROOT);
+  }
+
+  // what a brush paints, in a word, for Paint's button and the heading
+  private String kindOf(final Brush painted) {
+    if (painted.texture().isPresent() || painted == NO_TEXTURE) {
+      return "Texture";
+    }
+    if (painted.effect().isPresent() || painted == NO_EFFECTS) {
+      return "Effects";
+    }
+    if (painted == CAPITAL) {
+      return "Capital";
+    }
+    if (painted == pusBrush) {
+      return "PUs";
+    }
+    if (painted.title().toLowerCase(Locale.ROOT).contains("units")) {
+      return "Units";
+    }
+    return painted.title().endsWith("assable") ? "Passable" : "Owner";
+  }
+
+  /** Draws borders with the tool; the chosen one again changes nothing, so a half-set line stays. */
+  private void drawWith(final Tool tool) {
+    if (mode == Mode.DRAW && drawTool == tool) {
+      return;
+    }
+    drawTool = tool;
+    if (mode == Mode.DRAW) {
+      applyMode();
+    } else {
+      startMode(Mode.DRAW);
+    }
   }
 
   /**
@@ -995,7 +1186,7 @@ final class TerritoriesEditor implements Editor {
 
   @Override
   public void showing() {
-    map.useFor(MapMode.GAME, modes, this::clickOnMap);
+    map.useFor(MapMode.GAME, this, "select", toolRow, this::clickOnMap);
     map.showPlaces(shownPlaces);
     applyMode();
     map.select(selected);
@@ -1163,7 +1354,10 @@ final class TerritoriesEditor implements Editor {
     if (another) {
       refusedName = Optional.empty();
       // the line cuts the territory chosen before; the banner names the one whose places move
-      if (mode == Mode.SPLIT || mode == Mode.MERGE || mode == Mode.MOVE_PLACES) {
+      if (mode == Mode.SPLIT
+          || mode == Mode.MERGE
+          || mode == Mode.MOVE_PLACES
+          || mode == Mode.RESHAPE) {
         if (mode != Mode.MOVE_PLACES) {
           resetMode();
         }
@@ -1206,6 +1400,8 @@ final class TerritoriesEditor implements Editor {
     copySource = Optional.empty();
     paintedEffect = Optional.empty();
     pendingCut = Optional.empty();
+    reshapePainted = new Area();
+    reshapeTakes = Map.of();
     map.endGoal();
   }
 
@@ -1237,16 +1433,20 @@ final class TerritoriesEditor implements Editor {
         } else {
           map.paintStrokes(this::paintStroke);
         }
-        map.showBanner(
+        // a tool that stays chosen, as Draw's: Select ends it
+        map.showPill(
+            "Paints " + kindInWords(brush.orElseThrow()),
+            Theme.getAccentColor(),
             brush.orElseThrow().banner(),
             map.goalStep()
                 .filter(Step.Id.LAND::equals)
                 .map(step -> (JComponent) nationBox())
                 .or(() -> brush.flatMap(Brush::texture).map(this::offsetBox))
                 // by identity: a nation or effect may have its title
-                .or(() -> brush.filter(b -> b == pusBrush).map(b -> pusBox())),
-            "Done",
-            this::endMode);
+                .or(() -> brush.filter(b -> b == pusBrush).map(b -> pusBox()))
+                .orElseGet(JLabel::new));
+        // Select is the neutral tool here: Esc goes back to it, after a stroke begun is dropped
+        map.onEscape(this::endMode);
         paintedEffect.ifPresent(
             effect -> {
               map.showGoal(
@@ -1265,70 +1465,78 @@ final class TerritoriesEditor implements Editor {
         }
         decorationPicture.setToolTipText(
             "The picture a click places: " + decorationPicture.getSelectedItem());
-        map.showBanner(
-            "Placing decorations: click the map to place the picture chosen here. Drag one or"
-                + " press the arrow keys to move it; right-click or Delete removes it.",
-            Optional.of(decorationPicture),
-            "Done",
+        map.showPill(
+            "Places decorations",
+            Theme.getAccentColor(),
+            "Click the map to place the picture chosen here. Drag one or press the arrow keys"
+                + " to move it; right-click or Delete removes it.",
+            decorationPicture,
             this::endMode);
       }
       case MOVE_PLACES -> {
         map.editPlaces();
-        map.showBanner(
+        map.showPill(
+            "Moves places",
+            Theme.getAccentColor(),
             "Moving "
                 + territory
                 + "'s places: drag one to move it, click inside to add a unit place,"
                 + " right-click for more.",
+            new JLabel(),
             this::endMode);
       }
       case MERGE -> {
         map.stopEditingPlaces();
-        map.showEditBanner(
+        map.showEditPill(
             "Merging into "
                 + territory
                 + ": click each territory that belongs to it"
                 + (MapXml.isWater(project.game(), territory) ? "" : ", or an island in the sea")
-                + ". Esc or Done ends.",
+                + ". Esc ends.",
             this::endMode);
       }
       case DRAW -> {
         borderStyle()
             .ifPresentOrElse(
                 style -> {
-                  switch (drawBrush) {
-                    case FREEHAND -> map.drawLine(this::borderDrawn);
-                    case LINE -> map.drawLineByPoints(this::borderDrawn);
-                    case CIRCLE -> map.drawCircle(this::borderDrawn);
-                    case ERASER -> eraseOnMap(style);
-                  }
-                  // an edit mode: each line changes the map's picture, which the badge says, as
-                  // the text is cut where the brushes and the line's tools need the room
-                  map.showEditBanner(
-                      "Edits the picture",
-                      switch (drawBrush) {
-                        case FREEHAND -> "Drag a line.";
-                        case LINE -> "Click points.";
-                        case CIRCLE -> "Drag a circle.";
-                        case ERASER -> ERASER_HOW_TO;
-                      },
-                      drawingTools(style),
-                      this::endMode);
+                  final String how = borders.arm(drawTool, style);
+                  showLinesDrawn();
+                  // an edit mode: each line changes the map's picture, which the badge says
+                  map.showPill(
+                      "Edits the picture", Theme.getDangerColor(), how, drawFields, this::endMode);
                 },
                 () -> {
                   // no click places or draws anything while it says why it cannot draw
                   map.stopEditingPlaces();
-                  map.showBanner(noLineReason(), Optional.empty(), "Close", this::endMode);
+                  map.showNote(noLineReason(), this::endMode);
                 });
+      }
+      case RESHAPE -> {
+        // held in the background, so Apply can redraw the border in it
+        borderStyle();
+        armReshape();
+        map.showPill(
+            "Reshapes",
+            Theme.getAccentColor(),
+            "■ "
+                + territory
+                + " · paint over its neighbours to give it their land. Borders move when you"
+                + " apply.",
+            reshapeFields,
+            "Cancel",
+            this::endMode);
       }
       case SPLIT -> {
         map.drawLine(this::lineDrawn, line -> cut(line).isPresent());
         // after drawLine, which clears the cut
         pendingCut.ifPresent(cut -> map.showCut(cut.split()));
-        map.showBanner(
+        map.showPill(
+            "Splits",
+            Theme.getAccentColor(),
             "Splitting "
                 + territory
                 + ": drag a line across it, from outside its border to outside again.",
-            Optional.empty(),
+            new JLabel(),
             "Cancel",
             this::endMode);
       }
@@ -1346,6 +1554,11 @@ final class TerritoriesEditor implements Editor {
       map.showTextures();
     } else {
       map.hideTextures();
+    }
+    if (mode == Mode.RESHAPE) {
+      map.showOverlay(reshapeOverlay);
+    } else if (map.overlay().filter(o -> o == reshapeOverlay).isPresent()) {
+      map.hideOverlay();
     }
     // lines go into the picture alone: the relief over it would hide what changed
     if (mode == Mode.DRAW) {
@@ -1395,11 +1608,17 @@ final class TerritoriesEditor implements Editor {
     (switch (mode) {
           case PAINT -> paint;
           case DECORATE -> decorations;
-          case DRAW -> drawBorders;
+          case DRAW -> borderButtons.get(drawTool);
+          case RESHAPE -> reshape;
           default -> select;
         })
         .setSelected(true);
     movePlaces.setSelected(mode == Mode.MOVE_PLACES);
+    borders.eraserSize.setVisible(mode == Mode.DRAW && drawTool == Tool.ERASER);
+    eraserLabel.setVisible(borders.eraserSize.isVisible());
+    borders.shapeTools.setVisible(mode == Mode.DRAW && drawTool == Tool.SHAPE);
+    showReshapeTools();
+    toolRow.revalidate();
     places.setSelected(mode == Mode.DECORATE || !shownPlaces.equals(ShownPlaces.NONE));
   }
 
@@ -1408,7 +1627,7 @@ final class TerritoriesEditor implements Editor {
         TerritoryEffectsXml.territoriesWith(project.game()).getOrDefault(effect, List.of()));
   }
 
-  /** What a paint click does to a territory, its title and the banner's text. */
+  /** What a paint click does to a territory, its title and the pill's sentence. */
   private record Brush(
       String title,
       String banner,
@@ -1453,7 +1672,7 @@ final class TerritoriesEditor implements Editor {
     }
     values.addSeparator();
     final JMenuItem other = values.add("Other…");
-    other.setToolTipText("Any other value; the banner's field changes it while painting, too");
+    other.setToolTipText("Any other value; the field over the map changes it while painting, too");
     other.addActionListener(e -> askPus());
     menu.add(values);
     menu.add(unitsMenu(game));
@@ -1591,7 +1810,7 @@ final class TerritoriesEditor implements Editor {
     return textures;
   }
 
-  /** Paints the value; the banner's field changes it while painting. */
+  /** Paints the value; the pill's field changes it while painting. */
   void paintPus(final int value) {
     paintedPus.setValue(value);
     paintWith(pusBrush);
@@ -1632,7 +1851,7 @@ final class TerritoriesEditor implements Editor {
         files.polygons().keySet().stream()
             .filter(t -> MapXml.isWater(game, t))
             .collect(Collectors.toUnmodifiableSet());
-    // a second or so on a big map: the bar in the banner's row, as other work on the picture
+    // a second or so on a big map: the bar in the map's pill, as other work on the picture
     map.showProgress("Looking for textures in the map…");
     new SwingWorker<List<TextureFinder.Found>, Void>() {
       @Override
@@ -1772,6 +1991,26 @@ final class TerritoriesEditor implements Editor {
     paintKeepingGoal(CAPITAL);
   }
 
+  /** What the brush chosen paints, in a word, eg "Owner" or "PUs"; empty without a brush. */
+  Optional<String> paintingKind() {
+    return mode == Mode.PAINT ? brush.map(this::kindOf) : Optional.empty();
+  }
+
+  /** The territory whose panel shows, if one is chosen. */
+  Optional<String> chosenTerritory() {
+    return Optional.ofNullable(selected);
+  }
+
+  /** The list of territories in the panel, eg for the tutorial's ring. */
+  JComponent territoryList() {
+    return list;
+  }
+
+  /** Whether a brush of Paint ▾ is chosen, eg for the tutorial's lesson on it. */
+  boolean isPainting() {
+    return mode == Mode.PAINT && brush.isPresent();
+  }
+
   /** Back to Select, eg for a step followed while the brush of another one was still chosen. */
   void select() {
     commit();
@@ -1796,14 +2035,19 @@ final class TerritoriesEditor implements Editor {
     step.ifPresent(
         shown -> {
           map.showStep(shown);
-          // again: the banner's tools depend on the goal
+          // again: the pill's fields depend on the goal
           applyMode();
         });
   }
 
-  /** Starts Draw borders, as its button does, eg for a test. */
+  /** Starts drawing borders with the tool chosen last, as its button does, eg for a test. */
   void drawBorders() {
     startMode(Mode.DRAW);
+  }
+
+  /** The border tools, eg for a test to release a line on the map. */
+  BorderTools borders() {
+    return borders;
   }
 
   /** The first texture's brush, so every textured territory shows its texture: from Map look. */
@@ -1858,150 +2102,213 @@ final class TerritoriesEditor implements Editor {
 
   // ---- draw borders
 
-  /**
-   * A line released on the map, drawn into the picture as chosen, its ends brought to the border
-   * lines near them so the areas close; none for width 0, nor one ending far from any border.
-   */
-  void borderDrawn(final List<Point> line) {
-    final Optional<BufferedImage> picture = project.getFiles().picture();
-    final Optional<MapPicture.LineStyle> chosen =
-        borderStyle().filter(style -> style.width() > 0);
-    if (picture.isEmpty() || chosen.isEmpty()) {
-      return;
-    }
-    drawSnapped(page, project, picture.get(), line, chosen.get(), map.zoom());
-  }
-
-  /**
-   * The line drawn into the picture as a border in the style, its ends brought to the border
-   * lines near them so the areas close, as one step; one ending far from any border is not
-   * drawn, said in a toast. Draw borders and Draw's Border paint both draw so.
-   *
-   * @param zoom the map's zoom, as the reach is about as near as a hand misses a line on screen
-   */
-  static void drawSnapped(
-      final Component page,
-      final MapProject project,
-      final BufferedImage picture,
-      final List<Point> line,
-      final MapPicture.LineStyle style,
-      final double zoom) {
-    final int reach = (int) Math.ceil(SNAP_PIXELS / zoom);
-    MapPicture.snapToBorders(picture, line, reach)
-        .ifPresentOrElse(
-            snapped ->
-                project.drawBorder(
-                    new MapProject.BorderLine(snapped, style.width(), style.color())),
-            () ->
-                Dialogs.toast(
-                    page,
-                    "! Not drawn: start and end a border line near another border,"
-                        + " the map's edge, or back at its start."));
-  }
-
-  /**
-   * A band released on the map: the border lines under it go from the picture, each side's color
-   * growing over them, as one step.
-   */
-  void bordersErased(final List<Point> stroke) {
-    eraseBand(page, project, stroke, eraserWidth());
-  }
-
-  /** The border lines under the band erased as one step; a toast when there were none. */
-  static void eraseBand(
-      final Component page, final MapProject project, final List<Point> stroke, final int width) {
-    if (!project.eraseBorders(stroke, width)) {
-      Dialogs.toast(page, "! Nothing erased: no border line under the eraser.");
-    }
-  }
-
-  /** The eraser on the map: a drag erases under its band, a click the whole border it is on. */
-  private void eraseOnMap(final MapPicture.LineStyle style) {
-    map.eraseLine(this::bordersErased, eraserWidth(), style.width(), this::borderErased);
-  }
-
-  /**
-   * A click of the eraser on a border: all of the line between the two territories goes from the
-   * picture, as one step, so that they are one area for Make territories.
-   */
-  void borderErased(final MapFiles.SharedBorder border) {
-    eraseBorder(page, project, border);
-  }
-
-  /** The whole border erased as one step, told in a toast with Undo. */
-  static void eraseBorder(
-      final Component page, final MapProject project, final MapFiles.SharedBorder border) {
-    final String erased =
-        "✓ Erased the border between " + border.first() + " and " + border.second();
-    if (!project.eraseBorder(border)) {
-      Dialogs.toast(page, "! Nothing erased: the picture has no line between them.");
-    } else {
-      Dialogs.toast(page, erased, "Undo", project::undo);
-    }
-  }
-
-  /** The eraser's width in the picture's pixels: as chosen, else three times its lines' width. */
-  private int eraserWidth() {
-    return eraserWidth.orElseGet(
-        () -> 3 * foundStyle.map(MapPicture.LineStyle::width).orElse(2));
-  }
-
   /** Ends drawing and finds the territories in the picture with the lines drawn into it. */
   void findDrawnTerritories() {
     endMode();
     project.getFiles().picture().ifPresent(findTerritories);
   }
 
-  /** The brush, the line's color and width, and Make territories, for the banner. */
-  private JPanel drawingTools(final MapPicture.LineStyle style) {
-    final JButton make = new JButton("Make territories");
-    Theme.setPrimaryButtonStyle(make);
-    make.setToolTipText("The areas between the lines become territories, as Redraw borders does");
-    make.addActionListener(e -> findDrawnTerritories());
-    final JPanel tools = drawBrush == DrawBrush.ERASER ? eraserFields() : lineFields(style);
-    tools.add(brushButton(Glyph.FREEHAND, "Freehand: drag to draw", DrawBrush.FREEHAND), 0);
-    final String lineTip =
-        "Line: click points; a double-click, Enter or a click on a point set before ends it;"
-            + " Backspace takes back a point, Esc the line";
-    tools.add(brushButton(Glyph.POLYLINE, lineTip, DrawBrush.LINE), 1);
-    final JToggleButton circle =
-        brushButton(
-            Glyph.CIRCLE,
-            "Circle: drag from corner to corner; Shift for a round circle",
-            DrawBrush.CIRCLE);
-    circle.getAccessibleContext().setAccessibleName("Circle");
-    tools.add(circle, 2);
-    final JToggleButton eraser =
-        brushButton(
-            Glyph.ERASER,
-            "Eraser: drag over border lines to take them out of the picture; Make territories"
-                + " then joins the areas they parted",
-            DrawBrush.ERASER);
-    eraser.getAccessibleContext().setAccessibleName("Eraser");
-    tools.add(eraser, 3);
-    tools.add(Box.createHorizontalStrut(Theme.GAP_M), 4);
-    tools.add(Box.createHorizontalStrut(Theme.GAP_M));
-    tools.add(make);
-    return tools;
+  /** Make territories with the number of lines drawn since territories were last made. */
+  private void showLinesDrawn() {
+    final int lines = project.drawnStrokes().size();
+    makeTerritories.setText(
+        lines == 0
+            ? "Make territories"
+            : "Make territories (" + SearchList.count(lines, lines, "line", "lines") + ")");
   }
 
-  /** One part of the brush toggle, for the brush it chooses. */
-  private JToggleButton brushButton(final Glyph glyph, final String tip, final DrawBrush chosen) {
-    final JToggleButton button = new JToggleButton(MakerIcon.small(glyph), drawBrush == chosen);
-    button.putClientProperty(
-        FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
-    button.setToolTipText(tip);
-    button.getAccessibleContext().setAccessibleName(tip);
-    button.addActionListener(
-        e -> {
-          // the chosen brush again would drop a line half set
-          button.setSelected(true);
-          if (drawBrush != chosen) {
-            drawBrush = chosen;
-            applyMode();
+  // ---- reshape
+
+  /** Reshape for the chosen territory: its tools above the map, nothing painted yet. */
+  void startReshape() {
+    if (selected == null
+        || project.getFiles().polygons().getOrDefault(selected, List.of()).isEmpty()) {
+      showModeButtons();
+      return;
+    }
+    if (mode != Mode.RESHAPE) {
+      startMode(Mode.RESHAPE);
+      showInspector();
+    }
+  }
+
+  /** What a drag or click on the map does with Reshape's tool. */
+  private void armReshape() {
+    switch (reshapeTool) {
+      case BRUSH -> map.brushLine(this::reshapeStroke, (Integer) reshapeSize.getValue());
+      // as Draw's bucket: a stamp of no outline is a plain click that gives the map's point, the
+      // map showing nothing under the mouse
+      case BUCKET -> map.stampShape(List::of, at -> reshapeBucket(at.getFirst()));
+      default -> map.drawPolygon(this::reshapeOutline);
+    }
+  }
+
+  /** A brush stroke released: the territory painted along it, previewed until Apply. */
+  void reshapeStroke(final List<Point> stroke) {
+    final Path2D path = new Path2D.Double();
+    path.moveTo(stroke.getFirst().x, stroke.getFirst().y);
+    stroke.forEach(p -> path.lineTo(p.x, p.y));
+    reshapePaint(
+        new Area(
+            new BasicStroke(
+                    (Integer) reshapeSize.getValue(),
+                    BasicStroke.CAP_ROUND,
+                    BasicStroke.JOIN_ROUND)
+                .createStrokedShape(path)));
+  }
+
+  /** A bucket click: the neighbour's area there, between its lines, taken whole. */
+  void reshapeBucket(final Point at) {
+    project
+        .getFiles()
+        .territoryAt(at.x, at.y)
+        .flatMap(
+            other ->
+                project.getFiles().polygons().getOrDefault(other, List.of()).stream()
+                    .filter(outline -> outline.contains(at))
+                    .min(Comparator.comparingDouble((Polygon o) -> OutlineCut.size(new Area(o)))))
+        .ifPresent(outline -> reshapePaint(new Area(outline)));
+  }
+
+  /** A polygon closed on the map: the area inside it painted. */
+  void reshapeOutline(final List<Point> outline) {
+    final Polygon area = new Polygon();
+    outline.forEach(p -> area.addPoint(p.x, p.y));
+    reshapePaint(new Area(area));
+  }
+
+  private void reshapePaint(final Area painted) {
+    if (mode != Mode.RESHAPE || selected == null) {
+      return;
+    }
+    reshapePainted.add(painted);
+    followReshape();
+    map.repaint();
+    showInspector();
+  }
+
+  /** What the painting takes as the map is now, and the preview's color. */
+  private void followReshape() {
+    reshapeTakes = project.reshapeTakes(selected, reshapePainted);
+    reshapeColor =
+        MapXml.owner(project.game(), selected)
+            .map(project::nationColor)
+            .orElse(MapXml.isWater(project.game(), selected) ? MapCanvas.SEA : Color.GRAY);
+  }
+
+  /**
+   * What Apply will do, for the panel: "+ 2 areas from B (about 15 %)" per neighbour, "+ all of B"
+   * for one taken whole, then what stays.
+   */
+  private List<String> reshapeSummary(final String territory) {
+    if (reshapeTakes.isEmpty()) {
+      return List.of(
+          "Paint over the neighbours of "
+              + SearchList.escape(territory)
+              + " on the map to give it their land.");
+    }
+    final Set<String> whole = project.takenWhole(territory, reshapeTakes);
+    final List<String> lines = new ArrayList<>();
+    reshapeTakes.forEach(
+        (other, taken) -> {
+          if (whole.contains(other)) {
+            lines.add("+ all of " + SearchList.escape(other) + ", which goes");
+            return;
           }
+          final int parts = OutlineCut.parts(taken).size();
+          final double of =
+              OutlineCut.size(
+                  OutlineCut.areaOf(project.getFiles().polygons().getOrDefault(other, List.of())));
+          lines.add(
+              "+ "
+                  + SearchList.count(Math.max(1, parts), Math.max(1, parts), "area", "areas")
+                  + " from "
+                  + SearchList.escape(other)
+                  + " (about "
+                  + Math.max(1, Math.round(100 * OutlineCut.size(taken) / Math.max(1, of)))
+                  + " %)");
         });
-    return button;
+    lines.add(
+        "Owner, units and places stay; the shared border is redrawn in the picture. One undo"
+            + " step.");
+    return List.copyOf(lines);
+  }
+
+  /**
+   * Apply: the borders moved as painted, as one step, after asking about each neighbour taken
+   * whole that has something to lose; refused in plain words, the painting kept.
+   */
+  void applyReshape() {
+    if (mode != Mode.RESHAPE || selected == null) {
+      return;
+    }
+    final String territory = selected;
+    if (project.getFiles().picture().isEmpty() && project.getFiles().tile(0, 0).isPresent()) {
+      Dialogs.toast(page, "! " + noLineReason());
+      return;
+    }
+    final Game game = project.game();
+    for (final String other : project.takenWhole(territory, reshapeTakes)) {
+      final List<String> named = RulesXml.whereNamed(MapXml.withoutTerritory(game, other), other);
+      if (!named.isEmpty()) {
+        Dialogs.refuseNamed(page, other + " can't be taken whole yet", stillNamedText(named), named);
+        return;
+      }
+      final List<String> lost = mergeLosses(game, territory, other);
+      if (!lost.isEmpty() && !askTakeWhole.test(other, lost)) {
+        return;
+      }
+    }
+    final List<List<String>> why = new ArrayList<>();
+    map.whileWaiting(
+        () ->
+            why.add(
+                project.reshapeTerritory(
+                    territory, reshapePainted, borderStyle(), MapFiles.freeMemory())));
+    if (!why.getFirst().isEmpty()) {
+      Dialogs.toast(page, "! Not reshaped: " + why.getFirst().getFirst());
+      return;
+    }
+    endMode();
+    Dialogs.toast(page, "✓ Reshaped " + territory, "Undo", project::undo);
+  }
+
+  /** The painted part of each neighbour in the territory's color, until Apply or Cancel. */
+  private final class ReshapeOnMap implements MapCanvas.Overlay {
+    @Override
+    public void paint(
+        final Graphics2D g, final Rectangle region, final Optional<Integer> dragged, final Point by) {
+      if (reshapeTakes.isEmpty()) {
+        return;
+      }
+      final Color color = reshapeColor;
+      for (final Area taken : reshapeTakes.values()) {
+        g.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 150));
+        g.fill(taken);
+        g.setColor(color.darker());
+        g.setStroke(new BasicStroke(2f));
+        g.draw(taken);
+      }
+    }
+
+    @Override
+    public Optional<Integer> itemAt(final Point onMap) {
+      return Optional.empty();
+    }
+
+    @Override
+    public void clicked(final Point onMap) {}
+
+    @Override
+    public void moved(final int item, final Point by) {}
+
+    @Override
+    public Optional<Integer> chosen() {
+      return Optional.empty();
+    }
+
+    @Override
+    public void remove(final int item) {}
   }
 
   // ---- split
@@ -2017,9 +2324,11 @@ final class TerritoriesEditor implements Editor {
       pendingCut = Optional.empty();
       map.clearCut();
       showInspector();
-      map.showBanner(
+      map.showPill(
+          "Splits",
+          Theme.getAccentColor(),
           "That line doesn't cut " + territory + " in two. Drag again, from outside to outside.",
-          Optional.empty(),
+          new JLabel(),
           "Cancel",
           this::endMode);
       return;
@@ -2059,7 +2368,7 @@ final class TerritoriesEditor implements Editor {
             + " keeps the rest, its owner and its units.");
     splitForm.field("Name of the new territory", name);
     final FieldError error = splitForm.error(name);
-    borderStyle()
+    splitStyle()
         .ifPresentOrElse(
             style -> splitForm.field("Border line in the picture", lineFields(style)),
             () -> splitForm.note(noLineReason()));
@@ -2083,7 +2392,7 @@ final class TerritoriesEditor implements Editor {
             split(
                 territory,
                 name.getText(),
-                borderStyle()
+                splitStyle()
                     .filter(style -> style.width() > 0)
                     .map(
                         style ->
@@ -2102,8 +2411,8 @@ final class TerritoriesEditor implements Editor {
   }
 
   /**
-   * The line drawn into the picture as chosen this session: at first as wide as most of the
-   * picture's lines and in their color; empty for a map without a picture to draw into.
+   * The picture's lines, as wide as most of them and in their color, which the border tools and
+   * Reshape draw in; empty for a map without a picture to draw into, which is then got ready.
    */
   private Optional<MapPicture.LineStyle> borderStyle() {
     final Optional<BufferedImage> picture = project.getFiles().picture();
@@ -2116,10 +2425,16 @@ final class TerritoriesEditor implements Editor {
       foundStyle = picture.map(MapPicture::lineStyle);
       styleOf = picture;
     }
-    return foundStyle.map(
-        style ->
-            new MapPicture.LineStyle(
-                chosenWidth.orElse(style.width()), chosenColor.orElse(style.color())));
+    return foundStyle;
+  }
+
+  /** A split's border line: the picture's style, the width and color as chosen this session. */
+  private Optional<MapPicture.LineStyle> splitStyle() {
+    return borderStyle()
+        .map(
+            style ->
+                new MapPicture.LineStyle(
+                    chosenWidth.orElse(style.width()), chosenColor.orElse(style.color())));
   }
 
   /** Puts the picture together from its tiles in the background, once, to draw into. */
@@ -2171,27 +2486,6 @@ final class TerritoriesEditor implements Editor {
                 : "The map has no picture to draw into: choose one in the picture menu at the right.";
   }
 
-  /** The eraser's width, kept for the session as changed. */
-  private JPanel eraserFields() {
-    final JSpinner width = new JSpinner(new SpinnerNumberModel(eraserWidth(), 1, 99, 1));
-    takeAsTyped(width);
-    width.setToolTipText(
-        "Pixels wide; at first three times as wide as most of the picture's lines");
-    width.getAccessibleContext().setAccessibleName("Eraser width in pixels");
-    width.addChangeListener(
-        e -> {
-          eraserWidth = Optional.of((Integer) width.getValue());
-          // the band dragged next is as wide; the banner stays, with the field being typed in
-          borderStyle().ifPresent(this::eraseOnMap);
-        });
-    final JPanel fields = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-    fields.setOpaque(false);
-    fields.add(width);
-    fields.add(Box.createHorizontalStrut(Theme.GAP_XS));
-    fields.add(new JLabel("px"));
-    return fields;
-  }
-
   /** The color and width of the line, kept for the session as changed. */
   private JPanel lineFields(final MapPicture.LineStyle style) {
     final JComboBox<String> color = new JComboBox<>(LINE_COLOR_NAMES.toArray(String[]::new));
@@ -2235,6 +2529,8 @@ final class TerritoriesEditor implements Editor {
 
   /** The card of the moment: the split, the chosen territory or the list. */
   private void showInspector() {
+    // Reshape needs a territory chosen
+    showReshapeTools();
     final boolean known =
         selected != null && MapXml.territories(project.game()).contains(selected);
     if (known) {
@@ -2247,6 +2543,9 @@ final class TerritoriesEditor implements Editor {
     inspector.clear();
     final Game game = project.game();
     inspector.title(territory).subtitle(detail(territory));
+    if (mode == Mode.RESHAPE) {
+      reshapeSummary(territory).forEach(inspector::note);
+    }
     addName(territory);
 
     final JRadioButton land = new JRadioButton("Land", !MapXml.isWater(game, territory));
@@ -2487,6 +2786,17 @@ final class TerritoriesEditor implements Editor {
     actions.add(movePlaces);
     actions.add(split);
     onTheMap.row(actions);
+    final JButton reshapeHere = new JButton("Reshape…");
+    Theme.setSecondaryButtonStyle(reshapeHere);
+    reshapeHere.setEnabled(!outlines.isEmpty());
+    reshapeHere.setToolTipText(
+        outlines.isEmpty()
+            ? territory + " has no outline on the map to reshape."
+            : "Paint " + territory + " over its neighbours to give it their land");
+    reshapeHere.addActionListener(e -> startReshape());
+    final JPanel reshaping = leftAligned();
+    reshaping.add(reshapeHere);
+    onTheMap.row(reshaping);
     final JButton mergeHere = new JButton("Merge into this…");
     Theme.setSecondaryButtonStyle(mergeHere);
     mergeHere.setToolTipText(
@@ -2840,7 +3150,7 @@ final class TerritoriesEditor implements Editor {
           Dialogs.toast(page, "! The map changed meanwhile: click the island again.");
           return;
         }
-        // held, as Draw borders holds it, so the next click need not put the tiles together again
+        // held, as the Borders tools hold it, so the next click need not put the tiles together again
         found.picture().filter(p -> files.picture().isEmpty()).ifPresent(project::holdPicture);
         found
             .island()

@@ -4,9 +4,10 @@ import games.strategy.triplea.Constants;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Point;
-import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Shape;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -14,7 +15,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -32,7 +32,7 @@ import org.triplea.util.PointFileReaderWriter;
 /**
  * Draw's *From another map…*: another TripleA map's territories (outlines, centers, which are sea
  * zones, its small map), read to copy some of them onto this sheet with their part of its
- * picture, their borders and their names.
+ * picture, each with its borders as lines and its name.
  *
  * @param folder the other map's folder with its polygons.txt
  */
@@ -48,8 +48,8 @@ record OtherMap(
   /** What of the territories ticked is copied. */
   enum Part {
     PICTURE,
-    BORDERS,
-    NAMES
+    // each one's borders as lines and its name, land or sea zone
+    TERRITORIES
   }
 
   /** The territories ticked, where they go and what of them is copied. */
@@ -382,57 +382,13 @@ record OtherMap(
     return area;
   }
 
-  /** Each outline of the territories as a ring of points on this sheet, without its last. */
-  List<List<Point>> outlinesOn(final Collection<String> territories, final Place place) {
-    final List<List<Point>> rings = new ArrayList<>();
-    for (final String territory : territories) {
-      for (final Polygon outline : files.polygons().getOrDefault(territory, List.of())) {
-        final List<Point> ring = new ArrayList<>();
-        for (int i = 0; i < outline.npoints; i++) {
-          final Point p = place.on(new Point(outline.xpoints[i], outline.ypoints[i]));
-          if (ring.isEmpty() || !ring.getLast().equals(p)) {
-            ring.add(p);
-          }
-        }
-        if (ring.size() > 1 && ring.getFirst().equals(ring.getLast())) {
-          ring.removeLast();
-        }
-        if (ring.size() >= 3) {
-          rings.add(List.copyOf(ring));
-        }
-      }
-    }
-    return rings;
-  }
-
-  /** Where the territory's name goes on this sheet: its center, else its bounds' middle. */
-  Point centerOn(final String territory, final Place place) {
-    final Point center =
-        Optional.ofNullable(files.centers().get(territory))
-            .orElseGet(
-                () -> {
-                  final Rectangle box = bounds(List.of(territory));
-                  return new Point((int) box.getCenterX(), (int) box.getCenterY());
-                });
-    return place.on(center);
-  }
-
-
-  /**
-   * The territories' names where they go on this sheet, land or sea, as Draw keeps them for Make
-   * territories ({@link MapFiles#nameHints}): on one line, cut before what a territory's name may
-   * not have.
-   */
-  List<MapFiles.NameHint> nameHintsOn(final Collection<String> territories, final Place place) {
-    return territories.stream()
-        .filter(t -> !RedrawDialog.plain(t).isEmpty())
-        .map(
-            t ->
-                new MapFiles.NameHint(
-                    RedrawDialog.plain(t),
-                    centerOn(t, place),
-                    isSea(t) ? MapPicture.Surface.SEA : MapPicture.Surface.LAND))
-        .toList();
+  /** What the territory's outlines cover on this sheet, non-zero, so an island inside counts. */
+  Shape areaOn(final String territory, final Place place) {
+    final AffineTransform onSheet = new AffineTransform();
+    onSheet.translate(place.at().x, place.at().y);
+    onSheet.scale(place.scale(), place.scale());
+    onSheet.translate(-place.bounds().x, -place.bounds().y);
+    return onSheet.createTransformedShape(area(List.of(territory)));
   }
 
   /** "12 territories, 3 sea zones", for the dialog. */

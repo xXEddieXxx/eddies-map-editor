@@ -44,6 +44,19 @@ class AboutTest {
         .contains("GPL 3 licence ›");
   }
 
+  @Test
+  @DisplayName("About names Lucide, whose icons the drawing tools show, with its licence and link")
+  void namesTheIconSet() {
+    // when
+    final List<String> texts = texts(About.content(null));
+
+    // then
+    assertThat(String.join("\n", texts))
+        .as("the icon set, its licence and the link to it")
+        .contains("Lucide, ISC licence")
+        .contains("Lucide ›");
+  }
+
   private static List<String> texts(final Container container) {
     final List<String> texts = new ArrayList<>();
     for (final var child : container.getComponents()) {

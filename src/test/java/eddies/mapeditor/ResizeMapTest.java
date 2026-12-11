@@ -153,6 +153,30 @@ final class ResizeMapTest {
         .allMatch(x -> new Color(smaller.getRGB(x, 55)).getRed() < 120);
   }
 
+  @DisplayName("A flat picture of another map made smaller keeps its thin light grey line")
+  @Test
+  void keepsThinGreyLineOfAnotherMap() throws Exception {
+    // given a flat picture with a 1 px light grey line on an even row, no Draw land
+    final BufferedImage picture = new BufferedImage(300, 200, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(MapCanvas.LAND);
+    g.fillRect(0, 0, 300, 200);
+    g.setColor(new Color(0xA0A0A0));
+    g.drawLine(0, 100, 299, 100);
+    g.dispose();
+    final MapProject project =
+        MapProject.newMap("Grey Lines", picture, List.of("Red"), folder).project();
+
+    // when
+    final BufferedImage smaller = project.getFiles().resized(0.5).picture().orElseThrow();
+
+    // then
+    assertThat(project.getFiles().land()).as("given: not drawn in Draw").isEmpty();
+    assertThat(Stream.iterate(0, x -> x + 1).limit(150))
+        .as("the line still shows all along at y 50, smoothed into the land")
+        .allMatch(x -> new Color(smaller.getRGB(x, 50)).getRed() < MapCanvas.LAND.getRed() - 20);
+  }
+
   private static java.util.Set<Integer> colors(final BufferedImage image) {
     final java.util.Set<Integer> colors = new java.util.HashSet<>();
     for (int y = 0; y < image.getHeight(); y++) {

@@ -102,6 +102,8 @@ import eddies.mapeditor.MapPicture.DetectedTerritory;
  *     whether they are land or sea, eg copied from another map or geodata: Make territories names
  *     the area of that kind around a point after it and takes those it used; saved as {@value
  *     #NAMES_FILE}, never drawn into the map
+ * @param points Draw's points, whose cells Draw these borders draws, in the map's pixels; saved
+ *     as {@value #POINTS_FILE}
  * @param pictureTiles the held picture as this step has it, once lines went into a picture too
  *     big to copy per step ({@link #drawsInPlace}); empty before, and for another picture
  */
@@ -121,9 +123,11 @@ record MapFiles(
     Optional<BufferedImage> terrain,
     Optional<List<Labels.Item>> labels,
     List<NameHint> nameHints,
+    List<Point> points,
     Optional<PictureTiles> pictureTiles) {
 
   MapFiles {
+    points = List.copyOf(points);
     // tiles of a picture these files no longer hold, eg before a new one, would keep it in memory
     pictureTiles = pictureTiles.filter(t -> picture.filter(p -> p == t.picture()).isPresent());
   }
@@ -157,6 +161,7 @@ record MapFiles(
         Optional.empty(),
         Optional.empty(),
         Optional.empty(),
+        List.of(),
         List.of(),
         Optional.empty());
   }
@@ -200,6 +205,7 @@ record MapFiles(
   static final String LAND_FILE = "draw/land.png";
   static final String TERRAIN_FILE = "draw/terrain.png";
   static final String NAMES_FILE = "draw/names.txt";
+  static final String POINTS_FILE = "draw/points.txt";
   // the texture of each number in the terrain, eg draw.terrain.1=Forest; the game does not read it
   static final String TERRAIN_NAME = "draw.terrain.";
   static final String CENTERS = "centers.txt";
@@ -228,8 +234,8 @@ record MapFiles(
   // found effects side by side, about as wide as the game's effect pictures
   private static final int EFFECT_SPACING = 32;
   static final String MAP_PROPERTIES = "map.properties";
-  private static final String WIDTH = "map.width";
-  private static final String HEIGHT = "map.height";
+  static final String WIDTH = "map.width";
+  static final String HEIGHT = "map.height";
   // outlines this far apart somewhere differ, less is a line followed a pixel or two off
   private static final int DIFFERS_PIXELS = 2;
   // 50 million pixels, 200 MB: a picture this big is held whole whatever memory Java says it has
@@ -256,16 +262,19 @@ record MapFiles(
 
   /** The files of the map that the game XML belongs to, found in the folders above it. */
   static MapFiles of(final Path gameXml) {
+    return folderOf(gameXml).map(MapFiles::read).orElseGet(MapFiles::none);
+  }
+
+  /** The folder of the files beside the game, by its polygons.txt, else its map.properties. */
+  static Optional<Path> folderOf(final Path gameXml) {
     // a map without territories yet, eg Draw a map's blank sheet, has no polygons.txt
-    final Optional<Path> folder =
-        FileUtils.findFileInParentFolders(gameXml, POLYGONS)
-            .or(
-                () ->
-                    Optional.ofNullable(gameXml.toAbsolutePath().getParent())
-                        .map(games -> MapFolder.rootOf(games).resolve(MAP_PROPERTIES))
-                        .filter(Files::isRegularFile))
-            .map(Path::getParent);
-    return folder.map(MapFiles::read).orElseGet(MapFiles::none);
+    return FileUtils.findFileInParentFolders(gameXml, POLYGONS)
+        .or(
+            () ->
+                Optional.ofNullable(gameXml.toAbsolutePath().getParent())
+                    .map(games -> MapFolder.rootOf(games).resolve(MAP_PROPERTIES))
+                    .filter(Files::isRegularFile))
+        .map(Path::getParent);
   }
 
   /** No files: a map without outlines, colors or picture. */
@@ -284,6 +293,7 @@ record MapFiles(
         Optional.empty(),
         Optional.empty(),
         Optional.empty(),
+        List.of(),
         List.of(),
         Optional.empty());
   }
@@ -309,6 +319,7 @@ record MapFiles(
           readTerrain(folder, properties),
           Labels.read(folder),
           readNameHints(folder),
+          readPoints(folder),
           Optional.empty());
     } catch (final IOException e) {
       log.warn("Could not read the outlines of the map in {}", folder, e);
@@ -362,6 +373,38 @@ record MapFiles(
       log.warn("Could not read {}", file, e);
       return List.of();
     }
+  }
+
+  /** Draw's points, handed out as copies, as a point can be changed. */
+  @Override
+  public List<Point> points() {
+    return points.stream().map(Point::new).toList();
+  }
+
+  /**
+   * Draw's points as saved, "x;y" a line each; none without the file or for one that does not
+   * read, which the next save then writes anew.
+   */
+  private static List<Point> readPoints(final Path folder) {
+    final Path file = folder.resolve(POINTS_FILE);
+    if (!Files.isRegularFile(file)) {
+      return List.of();
+    }
+    try {
+      return Files.readAllLines(file, StandardCharsets.UTF_8).stream()
+          .filter(line -> !line.isBlank())
+          .map(line -> line.split(";"))
+          .map(xy -> new Point(Integer.parseInt(xy[0].strip()), Integer.parseInt(xy[1].strip())))
+          .toList();
+    } catch (final IOException | RuntimeException e) {
+      log.warn("Could not read {}", file, e);
+      return List.of();
+    }
+  }
+
+  /** Draw's points as {@value #POINTS_FILE} has them. */
+  String pointsText() {
+    return points.stream().map(p -> p.x + ";" + p.y + "\n").collect(Collectors.joining());
   }
 
   /** The Draw tool's land as saved; empty without the file, or for one that does not read. */
@@ -483,6 +526,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -510,6 +554,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -545,6 +590,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -589,6 +635,11 @@ record MapFiles(
     return withoutFine().equals(other.withoutFine());
   }
 
+  /** Whether these are the other files but for Draw's points. */
+  boolean differsInPointsOnly(final MapFiles other) {
+    return withPoints(List.of()).equals(other.withPoints(List.of()));
+  }
+
   private MapFiles withoutFine() {
     final Properties plain = copyOfProperties();
     plain.keySet().removeIf(key -> String.valueOf(key).startsWith(FINE));
@@ -607,6 +658,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -680,6 +732,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -736,6 +789,7 @@ record MapFiles(
             terrain,
             labels,
             nameHints,
+            points,
             pictureTiles);
   }
 
@@ -785,6 +839,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -813,6 +868,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1154,9 +1210,8 @@ record MapFiles(
           final List<Polygon> after = new ArrayList<>();
           for (final Polygon outline : before) {
             final Optional<DetectedTerritory> area =
-                areasCovering(outline, detected).stream()
-                    .filter(a -> takenBy.getOrDefault(a, territory).equals(territory))
-                    .findFirst();
+                freeArea(
+                    territory, outline, takenBy, p -> innermostAt(p, detected.territories()));
             if (area.isPresent()) {
               foundOne.add(territory);
               if (takenBy.put(area.get(), territory) == null) {
@@ -1167,7 +1222,8 @@ record MapFiles(
               kept.add(territory);
               heldBy
                   .computeIfAbsent(territory, t -> new ArrayList<>())
-                  .add(areaHoldingMost(outline, detected));
+                  .add(areaHoldingMost(
+                          outline, p -> innermostAt(p, detected.territories())));
             }
           }
           outlines.put(territory, after);
@@ -1234,6 +1290,7 @@ record MapFiles(
             terrain,
             labels,
             nameHints,
+            points,
             pictureTiles),
         changed,
         List.copyOf(kept),
@@ -1471,6 +1528,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1504,6 +1562,17 @@ record MapFiles(
     }
   }
 
+  /** The area that covers most of the territory's outline and is no other territory's. */
+  private static Optional<DetectedTerritory> freeArea(
+      final String territory,
+      final Polygon outline,
+      final Map<DetectedTerritory, String> takenBy,
+      final Function<Point, Optional<DetectedTerritory>> innermost) {
+    return areasCovering(outline, innermost).stream()
+        .filter(a -> takenBy.getOrDefault(a, territory).equals(territory))
+        .findFirst();
+  }
+
   /**
    * The areas that cover a part of the outline, the most first, counted on a grid of points inside
    * it, so a new border through the outline's middle still finds them. An area counts only when a
@@ -1511,9 +1580,9 @@ record MapFiles(
    * covers the island too, yet the island holds little of the sea.
    */
   private static List<DetectedTerritory> areasCovering(
-      final Polygon outline, final DetectedMap detected) {
+      final Polygon outline, final Function<Point, Optional<DetectedTerritory>> innermost) {
     final Map<DetectedTerritory, Integer> covered =
-        innermostCounts(pointsInside(outline), detected);
+        innermostCounts(pointsInside(outline), innermost);
     covered.keySet().removeIf(area -> !isMostlyIn(area, outline));
     return covered.entrySet().stream()
         .sorted(Map.Entry.<DetectedTerritory, Integer>comparingByValue().reversed())
@@ -1523,15 +1592,19 @@ record MapFiles(
 
   /** How many of the points each area holds innermost: the island, not the sea around it. */
   private static Map<DetectedTerritory, Integer> innermostCounts(
-      final List<Point> points, final DetectedMap detected) {
+      final List<Point> points, final Function<Point, Optional<DetectedTerritory>> innermost) {
     final Map<DetectedTerritory, Integer> counts = new HashMap<>();
-    for (final Point point : points) {
-      detected.territories().stream()
-          .filter(area -> area.outlines().stream().anyMatch(o -> o.contains(point)))
-          .min(Comparator.comparingDouble(MapFiles::boundsArea))
-          .ifPresent(area -> counts.merge(area, 1, Integer::sum));
-    }
+    points.forEach(
+        point -> innermost.apply(point).ifPresent(area -> counts.merge(area, 1, Integer::sum)));
     return counts;
+  }
+
+  /** The area innermost at the point by its outlines, the one with the smallest bounds. */
+  private static Optional<DetectedTerritory> innermostAt(
+      final Point point, final List<DetectedTerritory> areas) {
+    return areas.stream()
+        .filter(area -> area.outlines().stream().anyMatch(o -> o.contains(point)))
+        .min(Comparator.comparingDouble(MapFiles::boundsArea));
   }
 
   /**
@@ -1539,9 +1612,9 @@ record MapFiles(
    * merged into; not {@link #isMostlyIn}, as little of that area lies in the outline.
    */
   private static Optional<DetectedTerritory> areaHoldingMost(
-      final Polygon outline, final DetectedMap detected) {
+      final Polygon outline, final Function<Point, Optional<DetectedTerritory>> innermost) {
     final List<Point> points = pointsInside(outline);
-    return innermostCounts(points, detected).entrySet().stream()
+    return innermostCounts(points, innermost).entrySet().stream()
         .filter(e -> e.getValue() * 2 > points.size())
         .map(Map.Entry::getKey)
         .findFirst();
@@ -1615,6 +1688,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1635,6 +1709,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1658,6 +1733,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1677,6 +1753,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1697,6 +1774,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1717,6 +1795,7 @@ record MapFiles(
         painted,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1737,6 +1816,7 @@ record MapFiles(
         terrain,
         Optional.of(List.copyOf(items)),
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1757,7 +1837,31 @@ record MapFiles(
         terrain,
         labels,
         List.copyOf(hints),
+        points,
         pictureTiles);
+  }
+
+  /** The files with Draw's points, whose cells Draw these borders draws. */
+  MapFiles withPoints(final List<Point> changed) {
+    return changed.equals(points)
+        ? this
+        : new MapFiles(
+            folder,
+            polygons,
+            centers,
+            properties,
+            picture,
+            unitPictures,
+            nationUnitPictures,
+            relief,
+            places,
+            tiles,
+            land,
+            terrain,
+            labels,
+            nameHints,
+            changed.stream().map(Point::new).toList(),
+            pictureTiles);
   }
 
   /** With the map.properties entry set, or removed for an empty value, eg units.scale. */
@@ -1783,6 +1887,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1814,6 +1919,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1835,6 +1941,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1857,6 +1964,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1885,6 +1993,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -1994,11 +2103,12 @@ record MapFiles(
    * middle of what the game draws there. The caller holds a picture or relief that is only in
    * tiles first ({@link MapProject#holdPicture}); takes long for a big picture.
    *
-   * <p>A picture made bigger keeps its colors when it is drawn in flat colors, so its border lines
-   * stay one color, as Redraw borders needs them: it is smoothed, then each pixel takes the
-   * nearest of the picture's own colors, which keeps curves even where repeating pixels would
-   * make steps. A painted one, every relief and every picture made smaller are smoothed, as
-   * leaving pixels out would break thin lines.
+   * <p>A picture drawn in flat colors made bigger keeps its colors, so its border lines stay one
+   * color, as Redraw borders needs them: it is smoothed, then each pixel takes the nearest of
+   * the picture's own colors, which keeps curves even where repeating pixels would make steps;
+   * made smaller it is smoothed, as leaving pixels out would break thin lines, but Draw's keeps
+   * the darkest line each pixel covers ({@link #scaledPicture}). A painted one and every relief are
+   * smoothed. Draw's land is found anew in the picture resized, so the two agree.
    */
   MapFiles resized(final double factor) {
     final Dimension size = size();
@@ -2007,7 +2117,7 @@ record MapFiles(
     return resizedTo(
         width,
         height,
-        picture.map(p -> scaled(p, width, height, factor > 1 && isFlat(p))),
+        picture.map(p -> scaledPicture(p, width, height)),
         relief.map(r -> scaled(r, width, height, false)),
         tiles);
   }
@@ -2036,9 +2146,23 @@ record MapFiles(
     return resizedTo(
         width,
         height,
-        picture.map(p -> scaled(p, width, height, factor > 1 && isFlat(p))),
+        picture.map(p -> scaledPicture(p, width, height)),
         relief.map(r -> scaled(r, width, height, false)),
         Optional.of(staging));
+  }
+
+  /**
+   * The picture at the new size: Draw's (a map with {@link #land}) in flat colors made smaller
+   * keeps its lines ({@link #keepingLines}), as painting land or sea over a blend would leave it;
+   * every other as {@link #scaled}.
+   */
+  private BufferedImage scaledPicture(
+      final BufferedImage image, final int width, final int height) {
+    final boolean flat = isFlat(image);
+    final boolean smaller = width < image.getWidth();
+    return land.isPresent() && flat && smaller
+        ? keepingLines(image, width, height)
+        : scaled(image, width, height, flat && !smaller);
   }
 
   /** The land at another size, pixel by pixel, as it has only land and sea. */
@@ -2211,7 +2335,15 @@ record MapFiles(
             Collections.unmodifiableMap(decorations),
             places.unread()),
         readFrom,
-        land.map(l -> scaledLand(l, width, height)),
+        // found anew in the picture as resized, so land and picture agree pixel for pixel;
+        // shortcut: a picture resized tile by tile (over 50 million pixels) is not held here, so
+        // its land is scaled apart and may disagree with it at the coast by a pixel; find it
+        // anew from the new tiles once Draw's sheets may be that big
+        land.map(
+            l ->
+                scaledPicture
+                    .map(p -> MapPicture.landOf(p, Optional.of(scaledLand(l, width, height))))
+                    .orElseGet(() -> scaledLand(l, width, height))),
         terrain.map(t -> scaledTerrain(t, width, height)),
         labels.map(l -> Labels.scaled(l, fx, fy)),
         nameHints.stream()
@@ -2224,7 +2356,10 @@ record MapFiles(
                             (int) Math.round(hint.at().y * fy)),
                         hint.surface()))
             .toList(),
-            pictureTiles);
+        points.stream()
+            .map(p -> new Point((int) Math.round(p.x * fx), (int) Math.round(p.y * fy)))
+            .toList(),
+        pictureTiles);
   }
 
   /**
@@ -2261,6 +2396,48 @@ record MapFiles(
       from = drawnAt(from, from.getWidth() / 2, from.getHeight() / 2, false);
     }
     return drawnAt(from, width, height, false);
+  }
+
+  /**
+   * The flat picture made smaller: each pixel the darkest line pixel ({@link
+   * MapPicture#isBorder}) among the old ones it covers, else the old one at its middle, so a dark
+   * line stays unbroken and in its own color, and no blend is left that painting land or sea over
+   * it would not take. Only for Draw's pictures, whose lines are dark: a light grey line of
+   * another map could fall between the middles, so those are smoothed.
+   */
+  private static BufferedImage keepingLines(
+      final BufferedImage image, final int width, final int height) {
+    final int w = image.getWidth();
+    final int h = image.getHeight();
+    final BufferedImage drawn = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+    final int[] line = new int[width];
+    for (int y = 0; y < height; y++) {
+      final int top = (int) ((long) y * h / height);
+      final int bottom = Math.max(top + 1, (int) ((y + 1L) * h / height));
+      final int[] rows = image.getRGB(0, top, w, bottom - top, null, 0, w);
+      for (int x = 0; x < width; x++) {
+        final int left = (int) ((long) x * w / width);
+        final int right = Math.max(left + 1, (int) ((x + 1L) * w / width));
+        line[x] = rows[(bottom - top) / 2 * w + (left + right) / 2];
+        int darkest = Integer.MAX_VALUE;
+        for (int py = 0; py < bottom - top; py++) {
+          for (int px = left; px < right; px++) {
+            final int rgb = rows[py * w + px];
+            // a see-through pixel is no line here: the map's edge would grow into it
+            if (rgb >>> 24 >= 128 && MapPicture.isBorder(rgb) && brightness(rgb) < darkest) {
+              darkest = brightness(rgb);
+              line[x] = rgb;
+            }
+          }
+        }
+      }
+      drawn.setRGB(0, y, width, 1, line, 0, width);
+    }
+    return drawn;
+  }
+
+  private static int brightness(final int rgb) {
+    return ((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114;
   }
 
   /**
@@ -2335,8 +2512,31 @@ record MapFiles(
     if (folder.isPresent() && hasOutlines()) {
       MapFolder.replace(
           folder.get().resolve(POLYGONS),
-          file -> PointFileReaderWriter.writeOneToManyPolygons(file, polygons));
+          file -> PointFileReaderWriter.writeOneToManyPolygons(file, withExactPoints(polygons)));
     }
+  }
+
+  /**
+   * The outlines with arrays as long as their points: TripleA writes a polygon's whole arrays, and
+   * one built point by point, eg a grid's cell, has zeros behind its last, which would be read as
+   * points at the map's corner.
+   */
+  private static Map<String, List<Polygon>> withExactPoints(
+      final Map<String, List<Polygon>> outlines) {
+    final Map<String, List<Polygon>> exact = new LinkedHashMap<>();
+    outlines.forEach(
+        (territory, polygons) ->
+            exact.put(
+                territory,
+                polygons.stream()
+                    .map(
+                        o ->
+                            new Polygon(
+                                Arrays.copyOf(o.xpoints, o.npoints),
+                                Arrays.copyOf(o.ypoints, o.npoints),
+                                o.npoints))
+                    .toList()));
+    return exact;
   }
 
   /** Writes the centers into the map's folder; without a folder, outlines or centers, nothing. */
@@ -2791,6 +2991,30 @@ record MapFiles(
       return Collections.unmodifiableMap(taken);
     }
 
+    /**
+     * Without the territory's places of each kind that has one inside the area, so those are found
+     * again; its other kinds stay, eg after Reshape took that land.
+     */
+    Places withoutPlacesIn(final String territory, final Shape area) {
+      final boolean unitsIn =
+          Optional.ofNullable(units.get(territory))
+              .filter(placed -> placed.getFirst().stream().anyMatch(area::contains))
+              .isPresent();
+      final Map<Marker, Map<String, List<Point>>> kept = new EnumMap<>(Marker.class);
+      markers.forEach(
+          (marker, points) ->
+              kept.put(
+                  marker,
+                  points.getOrDefault(territory, List.of()).stream().anyMatch(area::contains)
+                      ? without(points, List.of(territory))
+                      : points));
+      return new Places(
+          unitsIn ? without(units, List.of(territory)) : units,
+          Map.copyOf(kept),
+          decorations,
+          unread);
+    }
+
     /** Without the places of these territories, so they are found again. */
     Places without(final Collection<String> territories) {
       final Map<Marker, Map<String, List<Point>>> kept = new EnumMap<>(Marker.class);
@@ -2984,6 +3208,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -3574,6 +3799,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -4368,6 +4594,20 @@ record MapFiles(
                 + advice);
   }
 
+  /**
+   * Why Draw does not look for the areas to show while drawing ({@link DrawAreas}): its search, a
+   * copy of the picture and the areas' numbers beside what {@link #whyNoRoomToFind} counts, and the
+   * same search again, as Done may start meanwhile; empty when there is room.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  static Optional<String> whyNoRoomForAreas(final Dimension size, final long freeBytes) {
+    final long pixels = (long) size.width * size.height;
+    return (2 * FIND_BYTES_PER_PIXEL + 4 + 2) * pixels + BESIDE_PICTURE_BYTES <= freeBytes
+        ? Optional.empty()
+        : Optional.of("Too big to show every territory now: Done finds them.");
+  }
+
   /** Bytes in plain words, eg "1.6 GB". */
   private static String gigabytes(final long bytes) {
     return String.format(Locale.ENGLISH, "%.1f GB", Math.max(0, bytes) / 1e9);
@@ -4410,6 +4650,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         Optional.of(changed));
   }
 
@@ -4496,7 +4737,7 @@ record MapFiles(
   }
 
   /**
-   * Why Draw these borders or Grid… has no room to find and draw the cells, if so: about 11 bytes a
+   * Why Draw these borders or Grid has no room to find and draw the cells, if so: about 11 bytes a
    * pixel to find them ({@link PointCells#borders}), then a copy of the picture to draw into, 4
    * bytes a pixel, or drawn in place a part of it as big as the lines' bounds, at most the
    * picture, 12 bytes a pixel ({@link MapProject#drawCellBorders}).
@@ -4506,7 +4747,7 @@ record MapFiles(
   Optional<String> whyNoRoomForCells(final long freeBytes) {
     final Dimension size = size();
     final long pixels = (long) size.width * size.height;
-    final long missing = Math.max(0, pixels * (drawsInPlace() ? 11 + 12 : 11 + 4) - freeBytes);
+    final long missing = Math.max(0, pixels * (drawsInPlace() ? 12 + 12 : 12 + 4) - freeBytes);
     return missing == 0
         ? Optional.empty()
         : Optional.of(
@@ -4713,6 +4954,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 
@@ -4736,6 +4978,7 @@ record MapFiles(
         terrain,
         labels,
         nameHints,
+        points,
         pictureTiles);
   }
 

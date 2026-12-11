@@ -72,6 +72,7 @@ import javax.swing.JSplitPane;
 import javax.swing.KeyStroke;
 import javax.swing.MenuSelectionManager;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.ToolTipManager;
 import javax.swing.SwingWorker;
 import javax.swing.WindowConstants;
@@ -172,13 +173,19 @@ public final class MapMakerWindow extends JFrame {
   private transient @Nullable Sidebar sidebar;
   // the sidebar of every tool, shown when drawing mode ends
   private transient @Nullable Sidebar allTools;
+  // the full sidebar's groups, which drawing mode shows greyed as what comes after Done
+  private transient List<Sidebar.Group> toolGroups = List.of();
   // Draw, only while a new map is drawn (drawing mode), which ends with its territories made
   private transient Optional<DrawEditor> drawing = Optional.empty();
+  // the tutorial's card over the map, while its map is open and it was not quit
+  private transient Optional<Tutorial> tutorial = Optional.empty();
   // the bytes Java may still take, asked before territories are looked for; tests give their own
   transient LongSupplier freeMemory = MapFiles::freeMemory;
   // off while its Make territories runs, so it runs once
-  private final JButton doneButton = new JButton("Done: make territories");
-  private final JPanel drawingBar = newDrawingBar();
+  private final JButton doneButton = newDoneButton();
+  // beside the map's name while it is drawn
+  private final JLabel drawingChip = Theme.newChip("Drawing");
+  private final JPanel header = new JPanel(new BorderLayout(Theme.GAP_L, 0));
   // the game's name after the map's, when the map has more than one
   private transient Optional<String> gameName = Optional.empty();
   private Check check = Check.NOT_YET;
@@ -190,6 +197,8 @@ public final class MapMakerWindow extends JFrame {
   private boolean filesAhead;
   // Play's check of the saved game is running
   private boolean playChecking;
+  // whether Play started TripleA for the map shown, for the tutorial's last lesson
+  private boolean playStarted;
 
   MapMakerWindow() {
     super("Eddie's Map Editor");
@@ -525,6 +534,7 @@ public final class MapMakerWindow extends JFrame {
 
   /** The page the map maker opens with: open a map, one opened last, or a new one. */
   private void showStart() {
+    endTutorial();
     mapShown = false;
     sidebar = null;
     setTitle("Eddie's Map Editor");
@@ -535,7 +545,13 @@ public final class MapMakerWindow extends JFrame {
     final JPanel page = new JPanel(new BorderLayout());
     page.add(top, BorderLayout.NORTH);
     page.add(
-        new StartPage(this::chooseAndOpen, this::createMap, this::drawMap, this::openProject),
+        new StartPage(
+            this::chooseAndOpen,
+            this::createMap,
+            this::drawMap,
+            this::startTutorial,
+            this::openForPart2,
+            this::openProject),
         BorderLayout.CENTER);
     setContentPane(page);
     revalidate();
@@ -571,21 +587,190 @@ public final class MapMakerWindow extends JFrame {
     createMap(NewMapWizard::showToDraw, this::startDrawing);
   }
 
+  /**
+   * The tutorial: on its map, where its drawing was quit, it goes on; else its wizard makes its
+   * map, which opens drawing with the tutorial's card.
+   */
+  private void startTutorial() {
+    if (Tutorial.isDrawnOn(project)) {
+      Tutorial.goOn(project);
+      resumeTutorial();
+    } else {
+      createMap(NewMapWizard::showTutorial, this::beginTutorial);
+    }
+  }
+
+  /**
+   * The tutorial's part 2 on the open map, which has territories: where it was left, else from
+   * its first lesson; eg for a test.
+   */
+  void playTutorial() {
+    Tutorial.play(project);
+    resumeTutorial();
+  }
+
+  // why part 2 cannot run on the open map; empty: it can
+  private Optional<String> whyNoPart2() {
+    if (drawing.isPresent() || !project.getFiles().hasOutlines()) {
+      return Optional.of("Part 2 needs a map with territories: make them first");
+    }
+    return DrawEditor.mapKey(project).isPresent()
+        ? Optional.empty()
+        : Optional.of("Save the map first");
+  }
+
+  // a tutorial map left after part 1, from the start page: opened, part 2 begun
+  private void openForPart2(final Path xml) {
+    openProject(xml);
+    if (whyNoPart2().isEmpty()) {
+      playTutorial();
+    }
+  }
+
+  /** The tutorial's map, made by its wizard, opened drawing with the first lesson, eg for a test. */
+  void createdTutorial(final NewMap made) {
+    created(made, this::beginTutorial);
+  }
+
+  private void beginTutorial() {
+    startDrawing();
+    Tutorial.begin(project);
+    resumeTutorial();
+  }
+
+  /** The tutorial's card where the open map's tutorial was left, if it has one going on. */
+  private void resumeTutorial() {
+    endTutorial();
+    tutorial = Tutorial.resume(this);
+    // the whole sheet in view, so the card's corner leaves the land to paint free
+    tutorial.flatMap(shown -> Optional.ofNullable(map)).ifPresent(MapView::fitAgain);
+  }
+
+  private void endTutorial() {
+    tutorial.ifPresent(Tutorial::hide);
+    tutorial = Optional.empty();
+  }
+
+  // the tutorial's event listener is the toolkit's: it goes with the window
+  @Override
+  public void dispose() {
+    endTutorial();
+    super.dispose();
+  }
+
+  /** The tutorial shown, eg for a test. */
+  Optional<Tutorial> tutorial() {
+    return tutorial;
+  }
+
+  /** The open map, for the tutorial's checks. */
+  MapProject project() {
+    return project;
+  }
+
+  /** Draw, while the map is drawn, for the tutorial's checks. */
+  Optional<DrawEditor> drawing() {
+    return drawing;
+  }
+
+  /** Where the tutorial's card goes: the map, if it shows, else the tools' room. */
+  Component cardRoom() {
+    return Optional.ofNullable(map)
+        .filter(TutorialCard::inView)
+        .<Component>map(shown -> shown)
+        .orElse(workspace);
+  }
+
+  /** How far above the card room's bottom the tutorial's card ends, eg above the map's zoom. */
+  int cardLift() {
+    return Optional.ofNullable(map)
+        .filter(TutorialCard::inView)
+        .map(MapView::floatsAtBottom)
+        .filter(lift -> lift > 0)
+        .orElse(Theme.GAP_L);
+  }
+
+  /** The pill over the map while it shows, for the tutorial's ring. */
+  Optional<Component> mapPill() {
+    return Optional.ofNullable(map).filter(TutorialCard::inView).flatMap(MapView::pill);
+  }
+
+  /** Room at the map's right kept free of a fitted sheet, for the tutorial's card; 0 none. */
+  void keepFreeBesideMap(final int right) {
+    Optional.ofNullable(map).ifPresent(shown -> shown.keepFree(right));
+  }
+
+  /** Where the map's zoom floats, in the layer's place: the tutorial's card never covers it. */
+  Optional<Rectangle> zoomIn(final Component layer) {
+    return Optional.ofNullable(map)
+        .filter(TutorialCard::inView)
+        .flatMap(
+            shown ->
+                shown
+                    .zoomBounds()
+                    .map(box -> SwingUtilities.convertRectangle(shown, box, layer)));
+  }
+
+  /** The map's toolbar and what says the tool's sentence, while the map shows: for a ring. */
+  List<Component> mapToolbar() {
+    return Optional.ofNullable(map)
+        .filter(TutorialCard::inView)
+        .map(MapView::toolbarAndSentence)
+        .orElse(List.of());
+  }
+
+  /** Whether the window has a tool of the title, eg one the tutorial links to. */
+  boolean hasTool(final String title) {
+    return editors.containsKey(title);
+  }
+
+  /** Territories, once a map is shown, for the tutorial's lessons. */
+  Optional<TerritoriesEditor> territoriesTool() {
+    return Optional.ofNullable(territories);
+  }
+
+  /** Whether Check ran on the map as it is and found no problem. */
+  boolean checkedWithoutProblems() {
+    return home != null && home.checked() && home.problems().isEmpty();
+  }
+
+  /** Whether Play started TripleA for the map shown. */
+  boolean playStarted() {
+    return playStarted;
+  }
+
   private void createMap(
       final BiConsumer<Frame, Consumer<NewMap>> wizard, final Runnable afterOpening) {
     if (mayLeaveProject()) {
-      wizard.accept(
-          this,
-          made -> {
-            opened(made);
-            // Home tells what was found and left out; the pill tells Check's result
-            Optional.ofNullable(home).ifPresent(shown -> shown.welcome(made));
-            if (made.project().getFiles().hasOutlines()) {
-              check(problems -> {});
-            }
-            afterOpening.run();
-          });
+      wizard.accept(this, made -> created(made, afterOpening));
     }
+  }
+
+  /** A map Draw a map's wizard made, opened in drawing mode, eg for a test. */
+  void createdToDraw(final NewMap made) {
+    created(made, this::startDrawing);
+  }
+
+  private void created(final NewMap made, final Runnable afterOpening) {
+    // a tutorial once in a folder of this name is not this map's; the tutorial's begins after
+    Tutorial.forget(made.project());
+    opened(made);
+    // Home tells what was found and left out; the pill tells Check's result
+    Optional.ofNullable(home).ifPresent(shown -> shown.welcome(made));
+    if (made.project().getFiles().hasOutlines()) {
+      check(problems -> {});
+    }
+    afterOpening.run();
+    // a base map's countries come in Draw, where they are divided further
+    made.baseMap()
+        .ifPresent(
+            countries ->
+                drawing.ifPresent(
+                    draw -> {
+                      draw.drawGeo(countries);
+                      // fitted at the view's first size, before the window's layout was done
+                      Optional.ofNullable(map).ifPresent(MapView::fitAgain);
+                    }));
   }
 
   /** Shows a map just made and saved; it has no older version of its game file to keep. */
@@ -883,11 +1068,16 @@ public final class MapMakerWindow extends JFrame {
           this,
           news + ". The relief still shows the old borders",
           "Create relief…",
-          () -> {
-            showTool("Map look");
-            look.createRelief();
-          });
+          () -> createRelief(look));
     }
+  }
+
+  /** Map look's Create relief…, with Map look shown unless drawing, which has no Map look. */
+  private void createRelief(final MapLookEditor look) {
+    if (drawing.isEmpty()) {
+      showTool("Map look");
+    }
+    look.createRelief();
   }
 
   /**
@@ -1403,6 +1593,8 @@ public final class MapMakerWindow extends JFrame {
   // ---- the editor layout
 
   void showProject(final MapProject opened) {
+    endTutorial();
+    playStarted = false;
     mapShown = true;
     filesAhead = false;
     check = Check.NOT_YET;
@@ -1495,14 +1687,11 @@ public final class MapMakerWindow extends JFrame {
     inOrder.forEach(this::addEditor);
     final Sidebar tools = new Sidebar(groups, advanced, this::showEditor, guidesMenu());
     allTools = tools;
+    toolGroups = groups;
     drawing = Optional.empty();
-    drawingBar.setVisible(false);
 
     final JPanel content = new JPanel(new BorderLayout());
-    final JPanel top = new JPanel(new BorderLayout());
-    top.add(newHeader(), BorderLayout.NORTH);
-    top.add(drawingBar, BorderLayout.SOUTH);
-    content.add(top, BorderLayout.NORTH);
+    content.add(newHeader(), BorderLayout.NORTH);
     content.add(workspace, BorderLayout.CENTER);
     setContentPane(content);
     useSidebar(tools);
@@ -1527,6 +1716,8 @@ public final class MapMakerWindow extends JFrame {
         && drawFolder(opened).filter(Files::isDirectory).isPresent()) {
       startDrawing();
     }
+    // the tutorial's map goes on with its lesson
+    resumeTutorial();
   }
 
   /** The draw/ folder beside the map's files, which drawing mode makes: Draw's layers go there. */
@@ -1561,8 +1752,9 @@ public final class MapMakerWindow extends JFrame {
   // ---- drawing mode
 
   /**
-   * Drawing mode, while a new map is drawn: the sidebar has only Draw and Map look, Draw shows,
-   * and a bar above them ends it with Done, which makes the territories.
+   * Drawing mode, while a new map is drawn: the sidebar is a rail with only Draw, the tools after
+   * Done greyed below it, Draw shows, the header says "Drawing" beside the map's name and has
+   * Done at its right, which makes the territories and ends it.
    */
   void startDrawing() {
     if (drawing.isPresent() || map == null) {
@@ -1576,28 +1768,25 @@ public final class MapMakerWindow extends JFrame {
             (region, taken, dropped, failed) ->
                 remakeRelief(opened, region, taken, dropped, failed),
             () -> {
-              showTool("Map look");
               if (editors.get("Map look") instanceof MapLookEditor look) {
-                look.createRelief();
+                createRelief(look);
               }
             },
             doneButton.getModel());
     drawing = Optional.of(draw);
     addEditor(draw);
-    final List<Editor> drawingTools = new ArrayList<>(List.of(draw));
-    // Draw's Create relief… opens it
-    Optional.ofNullable(editors.get("Map look")).ifPresent(drawingTools::add);
+    // Draw alone, the way after Done greyed below it
     useSidebar(
         new Sidebar(
-            List.of(new Sidebar.Group("Drawing", drawingTools)),
+            List.of(new Sidebar.Group("Drawing", List.of(draw))),
             new Sidebar.Group("Advanced", List.of()),
             this::showEditor,
-            guidesMenu()));
+            guidesMenu(),
+            toolGroups));
     doneButton.setEnabled(true);
-    drawingBar.setVisible(true);
-    map.hideViewsAndLegend();
     updateState();
     showEditor(draw);
+    draw.chooseStep(DrawEditor.Step.LAND_AND_SEA);
     // so the map opens drawing again until its territories are made
     drawFolder(opened)
         .ifPresent(
@@ -1610,30 +1799,14 @@ public final class MapMakerWindow extends JFrame {
             });
   }
 
-  /** The bar of drawing mode, under the header: what it is, and Done. */
-  private JPanel newDrawingBar() {
-    final JPanel bar = new JPanel(new BorderLayout(Theme.GAP_L, 0));
-    bar.setBorder(
-        BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.getSeparatorColor()),
-            BorderFactory.createEmptyBorder(Theme.GAP_S, Theme.GAP_L, Theme.GAP_S, Theme.GAP_L)));
-    final JLabel title = new JLabel("Drawing a new map");
-    title.putClientProperty(FlatClientProperties.STYLE, "font: +1 $semibold.font");
-    final JPanel words = new JPanel();
-    words.setLayout(new BoxLayout(words, BoxLayout.X_AXIS));
-    words.add(title);
-    words.add(Box.createHorizontalStrut(Theme.GAP_M));
-    words.add(
-        Theme.newSecondaryLabel(
-            "Follow the steps at the right. Done makes the territories."));
-    bar.add(words, BorderLayout.CENTER);
-    Theme.setPrimaryButtonStyle(doneButton);
-    doneButton.setToolTipText(
-        "The areas between coasts and lines become territories; Draw closes");
-    doneButton.addActionListener(e -> doneDrawing());
-    bar.add(doneButton, BorderLayout.EAST);
-    bar.setVisible(false);
-    return bar;
+  /** Done, the header's primary button while a map is drawn; step 5's shares its model. */
+  private JButton newDoneButton() {
+    final JButton done = new JButton("Done: make territories");
+    Theme.setPrimaryButtonStyle(done);
+    done.setToolTipText("The areas between coasts and lines become territories; Draw closes");
+    done.addActionListener(e -> doneDrawing());
+    done.setVisible(false);
+    return done;
   }
 
   /**
@@ -1672,10 +1845,12 @@ public final class MapMakerWindow extends JFrame {
 
   private void makeDrawnTerritories(final MapProject drawn, final DrawEditor draw) {
     final MapFiles sheet = drawn.getFiles();
+    final boolean[] taken = new boolean[1];
     redrawFrom(
         () -> sheet.basePicture().orElseThrow(() -> new IOException("The map has no picture.")),
-        drawn.drawnRegion(),
+        drawn.doneRegion(),
         () -> {
+          taken[0] = true;
           if (isDrawing(drawn, draw) && drawn.getFiles().hasOutlines()) {
             endDrawing();
           }
@@ -1694,8 +1869,6 @@ public final class MapMakerWindow extends JFrame {
               .map(Component::getParent)
               .ifPresent(workspace::remove);
           drawing = Optional.empty();
-          drawingBar.setVisible(false);
-          Optional.ofNullable(map).ifPresent(MapView::showViewsAndLegend);
           // the marker folder, if the drawing wrote no layer into it, is not left behind
           drawFolder(project).ifPresent(MapMakerWindow::removeIfEmpty);
           Optional.ofNullable(allTools).ifPresent(this::useSidebar);
@@ -1754,7 +1927,7 @@ public final class MapMakerWindow extends JFrame {
             .findFirst();
   }
 
-  private void showTool(final String title) {
+  void showTool(final String title) {
     Optional.ofNullable(editors.get(title)).ifPresent(this::showEditor);
   }
 
@@ -1878,6 +2051,9 @@ public final class MapMakerWindow extends JFrame {
 
   /** The tool's title with its one "?", its first-visit line, then the content. */
   private static JComponent titled(final Editor editor, final JComponent content) {
+    if (!editor.hasTitle()) {
+      return content;
+    }
     // no gap before the title, so it lines up with the intro line and the content below
     final JPanel titleRow = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
     titleRow.add(Theme.newTitle(editor.title()));
@@ -1980,24 +2156,39 @@ public final class MapMakerWindow extends JFrame {
    * saved and checked on the left; its problems, Undo, Redo, Check, Save and Play on the right.
    */
   private JComponent newHeader() {
-    final JPanel header = new JPanel(new BorderLayout(Theme.GAP_L, 0));
     header.setBorder(
         BorderFactory.createCompoundBorder(
             BorderFactory.createMatteBorder(0, 0, 1, 0, Theme.getSeparatorColor()),
             BorderFactory.createEmptyBorder(Theme.GAP_M, Theme.GAP_L, Theme.GAP_M, Theme.GAP_L)));
     // a long name gives way first, the save state stays
     final JPanel naming = new JPanel();
+    naming.setOpaque(false);
     naming.setLayout(new BoxLayout(naming, BoxLayout.X_AXIS));
     naming.add(fileButton);
     naming.add(Box.createHorizontalStrut(Theme.GAP_M));
     naming.add(mapButton);
     naming.add(mapName);
     naming.add(Box.createHorizontalStrut(Theme.GAP_M));
+    drawingChip.setToolTipText(
+        "Drawing a new map. Saved drawings open here again; Done makes the territories.");
+    naming.add(drawingChip);
+    naming.add(Box.createHorizontalStrut(Theme.GAP_M));
     naming.add(saveState);
     naming.add(checkState);
     naming.add(Box.createHorizontalGlue());
     header.add(naming, BorderLayout.CENTER);
     final JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, Theme.GAP_S, 0));
+    buttons.setOpaque(false);
+    // Undo and Redo bordered like the buttons beside them, all of one height
+    for (final JButton each : List.of(undoButton, redoButton)) {
+      each.putClientProperty(FlatClientProperties.BUTTON_TYPE, null);
+      each.putClientProperty(FlatClientProperties.STYLE, null);
+    }
+    for (final JButton each :
+        List.of(
+            fileButton, undoButton, redoButton, checkButton, saveButton, playButton, doneButton)) {
+      Theme.setHeaderButtonStyle(each);
+    }
     // a newer version, while there is one
     buttons.add(updateButton);
     buttons.add(pill);
@@ -2008,6 +2199,8 @@ public final class MapMakerWindow extends JFrame {
     buttons.add(checkButton);
     buttons.add(saveButton);
     buttons.add(playButton);
+    // while a map is drawn, instead of Check and Play
+    buttons.add(doneButton);
     header.add(buttons, BorderLayout.EAST);
     return header;
   }
@@ -2051,6 +2244,13 @@ public final class MapMakerWindow extends JFrame {
     menu.add(menuItem("New map…", KeyEvent.VK_N, InputEvent.CTRL_DOWN_MASK))
         .addActionListener(e -> createMap());
     menu.add(recentMaps());
+    menu.add(Tutorial.MENU_TITLE + "…").addActionListener(e -> startTutorial());
+    final JMenuItem part2 = menu.add(Tutorial.PLAY_MENU_TITLE + "…");
+    part2.setEnabled(whyNoPart2().isEmpty());
+    part2.setToolTipText(
+        whyNoPart2()
+            .orElse("Nations, land, income and units on this map, lesson by lesson"));
+    part2.addActionListener(e -> playTutorial());
     final JMenuItem newGame = menu.add("New game from this one…");
     newGame.setEnabled(project.getXmlFile().isPresent());
     newGame.setToolTipText(
@@ -2169,6 +2369,8 @@ public final class MapMakerWindow extends JFrame {
   }
 
   private void updateState() {
+    // after the map, its saving and Check's state, which the tutorial's checks read
+    tutorial.ifPresent(Tutorial::changed);
     final boolean unsaved = project.hasUnsavedChanges();
     saveState.setText(unsaved ? "• Not saved" : "All saved");
     saveState.setForeground(unsaved ? Theme.getWarningColor() : Theme.getSecondaryTextColor());
@@ -2189,6 +2391,12 @@ public final class MapMakerWindow extends JFrame {
     final boolean normal = drawing.isEmpty();
     checkButton.setVisible(normal);
     playButton.setVisible(normal);
+    doneButton.setVisible(!normal);
+    drawingChip.setVisible(!normal);
+    // on the card's color while drawing, as the toolbar below it: one calm top
+    header.setBackground(normal ? UIManager.getColor("Panel.background") : Theme.getCardColor());
+    // a drawing is not checked yet
+    checkState.setVisible(normal);
     final Primary primary = primary(project, problems, check);
     style(saveButton, normal && primary == Primary.SAVE);
     style(checkButton, primary == Primary.CHECK);
@@ -2256,7 +2464,7 @@ public final class MapMakerWindow extends JFrame {
   }
 
   /** Saves; false, with a message, if it failed. */
-  private boolean save() {
+  boolean save() {
     if (filesAhead) {
       Dialogs.warn(
           this,
@@ -2294,10 +2502,7 @@ public final class MapMakerWindow extends JFrame {
             this,
             saved + ". The game shows the new textures once the relief is made",
             "Create relief…",
-            () -> {
-              showTool("Map look");
-              look.createRelief();
-            });
+            () -> createRelief(look));
       } else if (project.leftReliefBehind(written) && editors.get("Map look") != null) {
         offerCreateRelief(saved);
       } else if (smallMapStays && editors.get("Map look") instanceof MapLookEditor look) {
@@ -2497,6 +2702,8 @@ public final class MapMakerWindow extends JFrame {
   private void startTripleA(final Path xml) {
     try {
       final String tripleA = PlayWith.play(xml);
+      playStarted = true;
+      tutorial.ifPresent(Tutorial::changed);
       Dialogs.toast(this, "Starting " + tripleA + " with this game.");
     } catch (final Exception e) {
       log.warn("Could not start the playtest", e);

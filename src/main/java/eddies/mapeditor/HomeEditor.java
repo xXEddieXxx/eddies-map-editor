@@ -366,7 +366,7 @@ final class HomeEditor implements Editor {
 
   private void fillLeft(final List<Step> steps) {
     left.clear();
-    left.row(Theme.newSectionLabel("Guide"));
+    left.row(Theme.newCapsLabel("Guide"));
     left.row(card());
     left.row((JComponent) Box.createVerticalStrut(Theme.GAP_M));
     final long done = steps.stream().filter(Step::done).count();
@@ -569,7 +569,7 @@ final class HomeEditor implements Editor {
   /** The map small with the nations' colors, then a tile per tool. */
   private void fillRight(final List<Step> steps) {
     right.clear();
-    right.row(Theme.newSectionLabel("Overview"));
+    right.row(Theme.newCapsLabel("Overview"));
     if (project.getFiles().hasOutlines()) {
       miniMap.setProblems(
           problems.stream()
@@ -582,7 +582,7 @@ final class HomeEditor implements Editor {
       right.row(noTerritories());
     }
     tools.clear();
-    tools.row(Theme.newSectionLabel("Tools"));
+    tools.row(Theme.newCapsLabel("Tools"));
     final Map<String, Long> problemsByTool =
         problems.stream()
             .flatMap(p -> p.territory().map(t -> "Territories").or(p::tool).stream())
@@ -1020,7 +1020,7 @@ final class HomeEditor implements Editor {
         BorderFactory.createCompoundBorder(
             BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.getSeparatorColor()),
             BorderFactory.createEmptyBorder(Theme.GAP_M, 0, Theme.GAP_XS, 0)));
-    heading.add(Theme.newSectionLabel(text), BorderLayout.CENTER);
+    heading.add(Theme.newCapsLabel(text), BorderLayout.CENTER);
     heading.add(Theme.newSecondaryLabel(count), BorderLayout.EAST);
     return heading;
   }

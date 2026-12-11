@@ -21,6 +21,7 @@ import java.util.Properties;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import javax.swing.AbstractButton;
+import javax.swing.DefaultButtonModel;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
@@ -87,11 +88,11 @@ final class TerritoriesEditorTest {
 
     // then
     assertThat(seen)
-        .as("the Draw borders badge over the map, not Picture loaded")
+        .as("the edit badge over the map, not Picture loaded")
         .containsExactly(true, false);
   }
 
-  @DisplayName("A blank sheet closed before drawing shows again as the map, with Draw borders")
+  @DisplayName("A blank sheet closed before drawing shows again as the map, with the border tools")
   @Test
   void reopenedBlankSheetIsTheMap() throws Exception {
     // given
@@ -107,9 +108,7 @@ final class TerritoriesEditorTest {
               all(map)
                   .anyMatch(
                       c -> c instanceof JLabel l && "No map picture yet".equals(l.getText())));
-          final AbstractButton draw =
-              find(map, AbstractButton.class, b -> "Draw borders".equals(b.getText()));
-          seen.add(shownIn(map, draw));
+          seen.add(shownIn(map, tool(map, "Borders")));
         });
 
     // then
@@ -118,7 +117,7 @@ final class TerritoriesEditorTest {
         .as("its map.properties read, though it has no polygons.txt")
         .isEqualTo(new Dimension(1600, 1000));
     assertThat(seen)
-        .as("no empty state, the Draw borders button there")
+        .as("no empty state, Borders there")
         .containsExactly(false, true);
   }
 
@@ -136,7 +135,87 @@ final class TerritoriesEditorTest {
     return new MapView(project, () -> {}, () -> {}, () -> {});
   }
 
-  @DisplayName("Draw borders draws a line into the picture, one step; Make territories hands it on")
+  @DisplayName(
+      "Each mode says what it is above the map and in the pill, and ends in one way: a brush stays"
+          + " chosen without a button, a sub-mode has × named Stop, a preview Cancel; no pill has"
+          + " a Done")
+  @Test
+  void modesSayWhatTheyAreAndEndAlike() throws Exception {
+    // given
+    final MapProject project = givenPictureMap();
+    project.addNation("Red");
+    final List<String> seen = new ArrayList<>();
+    final List<Boolean> done = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          final Runnable look =
+              () -> {
+                seen.add(
+                    map.headingText().orElse("")
+                        + " | "
+                        + map.bannerBadge().map(JLabel::getText).orElse("no pill")
+                        + " | "
+                        + map.bannerButton()
+                            .map(b -> b.getAccessibleContext().getAccessibleName())
+                            .orElse("no button"));
+                done.add(
+                    all(map)
+                        .anyMatch(
+                            c ->
+                                c instanceof AbstractButton b
+                                    && "Done".equals(b.getText())
+                                    && shownIn(map, b)));
+              };
+          look.run();
+          editor.paintOwner("Red");
+          look.run();
+          menuItem(editor, "Capital").doClick();
+          look.run();
+          menuItem(editor, "Impassable").doClick();
+          look.run();
+          tool(map, "Select").doClick();
+          look.run();
+          editor.show("Territory 1");
+          find(editor.page(), AbstractButton.class, b -> "Merge into this…".equals(b.getText()))
+              .doClick();
+          look.run();
+          map.bannerButton().orElseThrow().doClick();
+          find(editor.page(), AbstractButton.class, b -> "Split with a line…".equals(b.getText()))
+              .doClick();
+          look.run();
+          map.bannerButton().orElseThrow().doClick();
+          tool(map, "Borders").doClick();
+          look.run();
+          map.bannerButton().orElseThrow().doClick();
+          editor.startReshape();
+          look.run();
+          map.bannerButton().orElseThrow().doClick();
+          look.run();
+        });
+
+    // then
+    assertThat(seen)
+        .as("heading | the pill's badge | the pill's way out, mode by mode")
+        .containsExactly(
+            "Territories · select | no pill | no button",
+            "Territories · paint owner | Paints owner | no button",
+            "Territories · paint capital | Paints capital | no button",
+            "Territories · paint passable | Paints passable | no button",
+            "Territories · select | no pill | no button",
+            "Territories · merge territories | Edit mode | Stop",
+            "Territories · split a territory | Splits | Cancel",
+            "Borders · edit the picture | Edits the picture | Stop",
+            "Reshape · paint over neighbours | Reshapes | Cancel",
+            "Territories · select | no pill | no button");
+    assertThat(done).as("no Done anywhere on the map: that word is the header's").containsOnly(false);
+  }
+
+  @DisplayName("Borders' Pen draws a line into the picture, one step; Make territories hands it on")
   @Test
   void drawsBordersAndFindsTerritories() throws Exception {
     // given: a map whose picture is held, its lines black and 3 px wide
@@ -151,7 +230,7 @@ final class TerritoriesEditorTest {
           final TerritoriesEditor editor =
               new TerritoriesEditor(project, givenMap(project), (tool, item) -> {}, found::add);
           before[0] = project.getFiles().picture().orElseThrow();
-          editor.borderDrawn(List.of(new Point(300, 20), new Point(300, 100)));
+          editor.borders().drawn(List.of(new Point(300, 20), new Point(300, 100)));
           after[0] = project.getFiles().picture().orElseThrow();
           editor.findDrawnTerritories();
         });
@@ -168,12 +247,14 @@ final class TerritoriesEditorTest {
         .containsExactly(after[0]);
   }
 
-  @DisplayName("Draw borders is an edit mode whose badge says it edits the map's picture")
+  @DisplayName("Territories shows Draw's seven border tools; one chosen edits the map's picture")
   @Test
-  void drawBordersSaysItEditsThePicture() throws Exception {
+  void showsDrawsBorderTools() throws Exception {
     // given
     final MapProject project = givenPictureMap();
     final List<Object> seen = new ArrayList<>();
+    final List<String> names = new ArrayList<>();
+    final List<Boolean> likeDraw = new ArrayList<>();
 
     // when
     SwingUtilities.invokeAndWait(
@@ -182,20 +263,147 @@ final class TerritoriesEditorTest {
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
           editor.showing();
           seen.add(all(map).anyMatch(c -> c instanceof JLabel l && BADGE.equals(l.getText())));
-          final AbstractButton draw =
-              find(map, AbstractButton.class, b -> "Draw borders".equals(b.getText()));
-          seen.add(draw.getIcon());
-          seen.add(draw.getToolTipText().contains("changes the map's picture"));
-          draw.doClick();
+          for (final DrawEditor.Tool tool : BorderTools.TOOLS) {
+            final AbstractButton button = borderTool(map, tool);
+            names.add(button.getAccessibleContext().getAccessibleName());
+            likeDraw.add(
+                button
+                        .getIcon()
+                        .equals(
+                            new MakerIcon(
+                                tool.glyph(DrawEditor.Paint.BORDER), Theme.MAP_TOOL_ICON))
+                    && button.getToolTipText().equals(tool.borderTip()));
+          }
+          borderTool(map, DrawEditor.Tool.RECTANGLE).doClick();
           seen.add(all(map).anyMatch(c -> c instanceof JLabel l && BADGE.equals(l.getText())));
+          seen.add(map.bannerText().orElseThrow());
+          seen.add(
+              map.bannerButton()
+                  .map(b -> b.getAccessibleContext().getAccessibleName())
+                  .orElse(""));
+          seen.add(map.headingText().orElse(""));
+          seen.add(
+              BorderTools.TOOLS.stream().allMatch(t -> shownIn(map, borderTool(map, t)))
+                  && !shownIn(map, tool(map, "Select")));
+          map.bannerButton().orElseThrow().doClick();
+          seen.add(map.headingText().orElse(""));
+          seen.add(shownIn(map, tool(map, "Select")) && !shownIn(map, borderTool(map, DrawEditor.Tool.LINE)));
         });
 
     // then
+    assertThat(names)
+        .as("Draw's border tools by name, in Draw's order: the freehand one a Pen, as it draws")
+        .containsExactly("Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser");
+    assertThat(likeDraw).as("each with Draw's glyph and tool tip").containsOnly(true);
     assertThat(seen)
-        .as("no badge before; the pencil beside the name and the warning in its tool tip; the"
-            + " badge once drawing")
+        .as("no badge before; once Rectangle is chosen the badge, Draw's hint and the way back,"
+            + " the row Borders' with its seven tools; Stop brings Territories' own row back")
         .containsExactly(
-            false, new MakerIcon(MakerIcon.Glyph.PENCIL, Theme.MAP_TOOL_ICON), true, true);
+            false,
+            true,
+            "Drag from corner to corner.",
+            "Stop",
+            "Borders · edit the picture",
+            true,
+            "Territories · select",
+            true);
+  }
+
+  @DisplayName("A Rectangle, Polygon or Shape border drawn in Territories is Draw's, then Make"
+      + " territories finds the area inside")
+  @Test
+  void closedBordersAsInDraw() throws Exception {
+    final List<Point> rectangle = MapCanvas.rectangle(new Point(240, 130), new Point(360, 200));
+    final List<Point> polygon =
+        List.of(new Point(240, 130), new Point(360, 130), new Point(300, 200), new Point(240, 130));
+    for (final DrawEditor.Tool tool :
+        List.of(DrawEditor.Tool.RECTANGLE, DrawEditor.Tool.POLYGON, DrawEditor.Tool.SHAPE)) {
+      // given: Territory 4 is the grey quarter at the bottom right, (200, 110) to (400, 220)
+      final MapProject inTerritories = givenPictureMap();
+      final MapProject inDraw = givenPictureMap();
+      final BufferedImage before = inTerritories.getFiles().picture().orElseThrow();
+      final List<BufferedImage> found = new ArrayList<>();
+      final List<String> make = new ArrayList<>();
+
+      // when
+      SwingUtilities.invokeAndWait(
+          () -> {
+            final MapView map = givenMap(inTerritories);
+            final TerritoriesEditor editor =
+                new TerritoriesEditor(inTerritories, map, (t, item) -> {}, found::add);
+            editor.showing();
+            borderTool(map, tool).doClick();
+            final DrawEditor draw =
+                new DrawEditor(
+                    inDraw,
+                    givenMap(inDraw),
+                    (region, taken, dropped, failed) -> {},
+                    () -> {},
+                    new DefaultButtonModel());
+            draw.chooseStep(DrawEditor.Step.TERRITORIES);
+            draw.choose(DrawEditor.Paint.BORDER, tool);
+            if (tool == DrawEditor.Tool.SHAPE) {
+              editor.borders().chooseShape(DrawEditor.BorderShape.OCTAGON, 80, 0);
+              editor.borders().stamped(editor.borders().shapeAt(new Point(300, 165)));
+              draw.chooseShape(DrawEditor.BorderShape.OCTAGON, 80, 0);
+              draw.stamped(draw.shapeAt(new Point(300, 165)));
+            } else {
+              final List<Point> outline =
+                  tool == DrawEditor.Tool.RECTANGLE ? rectangle : polygon;
+              editor.borders().drawn(outline);
+              draw.drawn(outline);
+            }
+            final AbstractButton makeTerritories =
+                find(
+                    map,
+                    AbstractButton.class,
+                    b -> b.getText() != null && b.getText().startsWith("Make territories"));
+            make.add(makeTerritories.getText());
+            makeTerritories.doClick();
+          });
+
+      // then
+      final BufferedImage drawn = inTerritories.getFiles().picture().orElseThrow();
+      assertThat(samePixels(drawn, inDraw.getFiles().picture().orElseThrow()))
+          .as(tool + ": the same lines as Draw draws")
+          .isTrue();
+      assertThat(make).as(tool + ": Make territories counts the line").containsExactly(
+          "Make territories (1 line)");
+      assertThat(found).as(tool + ": Make territories gets the picture").containsExactly(drawn);
+      assertThat(MapPicture.detect(drawn).territories())
+          .as(tool + ": the area inside is found")
+          .hasSize(MapPicture.detect(before).territories().size() + 1);
+    }
+  }
+
+  private static boolean samePixels(final BufferedImage one, final BufferedImage other) {
+    if (one.getWidth() != other.getWidth() || one.getHeight() != other.getHeight()) {
+      return false;
+    }
+    for (int y = 0; y < one.getHeight(); y++) {
+      for (int x = 0; x < one.getWidth(); x++) {
+        if (one.getRGB(x, y) != other.getRGB(x, y)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** The border tool's button above the map. */
+  // a tool of the row above the map, by its accessible name
+  private static AbstractButton tool(final Container in, final String name) {
+    return find(
+        in, AbstractButton.class, b -> name.equals(b.getAccessibleContext().getAccessibleName()));
+  }
+
+  private static AbstractButton borderTool(final Container in, final DrawEditor.Tool tool) {
+    return find(
+        in,
+        AbstractButton.class,
+        b ->
+            tool.title(DrawEditor.Paint.BORDER)
+                .equals(b.getAccessibleContext().getAccessibleName()));
   }
 
   @DisplayName("From Map look, Territories opens with the first texture's brush")
@@ -221,9 +429,9 @@ final class TerritoriesEditorTest {
         .startsWith("Painting " + Textures.names(project.getFiles()).getFirst());
   }
 
-  @DisplayName("Draw borders' Line brush, chosen in the banner, stays chosen when drawing again")
+  @DisplayName("The border tool chosen last stays chosen when drawing again")
   @Test
-  void lineBrushIsKept() throws Exception {
+  void lineToolIsKept() throws Exception {
     // given
     final MapProject project = givenPictureMap();
     final List<Object> seen = new ArrayList<>();
@@ -234,29 +442,27 @@ final class TerritoriesEditorTest {
           final MapView map = givenMap(project);
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
           editor.showing();
-          final AbstractButton draw =
-              find(map, AbstractButton.class, b -> "Draw borders".equals(b.getText()));
-          draw.doClick();
-          brush(map, "Line:").doClick();
-          find(map, AbstractButton.class, b -> "Done".equals(b.getText())).doClick();
-          draw.doClick();
+          borderTool(map, DrawEditor.Tool.LINE).doClick();
+          map.bannerButton().orElseThrow().doClick();
+          tool(map, "Borders").doClick();
           seen.add(map.bannerText().orElseThrow());
-          seen.add(brush(map, "Line:").isSelected());
-          brush(map, "Freehand:").doClick();
+          seen.add(borderTool(map, DrawEditor.Tool.LINE).isSelected());
+          borderTool(map, DrawEditor.Tool.BRUSH).doClick();
           seen.add(map.bannerText().orElseThrow());
         });
 
     // then
-    assertThat(seen.get(0).toString()).as("the line brush's banner").startsWith("Click points");
-    assertThat(seen.get(1)).as("its toggle on").isEqualTo(true);
-    assertThat(seen.get(2))
-        .as("freehand again")
-        .isEqualTo("Drag a line.");
+    assertThat(seen)
+        .as("the line's banner and its toggle on; then the brush's")
+        .containsExactly(
+            "Click points, double-click to end.",
+            true,
+            "Drag a border line from border to border.");
   }
 
-  @DisplayName("A click on the chosen brush keeps it, and the banner with a half-set line")
+  @DisplayName("A click on the chosen border tool keeps it, and the banner")
   @Test
-  void chosenBrushAgainChangesNothing() throws Exception {
+  void chosenToolAgainChangesNothing() throws Exception {
     // given
     final MapProject project = givenPictureMap();
     final List<Object> seen = new ArrayList<>();
@@ -266,27 +472,98 @@ final class TerritoriesEditorTest {
         () -> {
           final MapView map = givenMap(project);
           new TerritoriesEditor(project, map).showing();
-          find(map, AbstractButton.class, b -> "Draw borders".equals(b.getText())).doClick();
-          brush(map, "Line:").doClick();
-          final AbstractButton line = brush(map, "Line:");
+          final AbstractButton line = borderTool(map, DrawEditor.Tool.LINE);
+          line.doClick();
+          final AbstractButton stop = map.bannerButton().orElseThrow();
+          final Object[] endedBefore = stop.getActionListeners();
           line.doClick();
           seen.add(line.isSelected());
-          seen.add(brush(map, "Line:"));
-          seen.add(line);
+          seen.add(List.of(stop.getActionListeners()).equals(List.of(endedBefore)));
         });
 
     // then
     assertThat(seen.get(0)).as("still chosen").isEqualTo(true);
     assertThat(seen.get(1))
-        .as("the banner not built again, which would drop the points set")
-        .isSameAs(seen.get(2));
+        .as("the banner not set again, as arming the map again would drop the points set")
+        .isEqualTo(true);
   }
 
-  private static AbstractButton brush(final Container in, final String tip) {
-    return find(
-        in,
-        AbstractButton.class,
-        b -> b.getToolTipText() != null && b.getToolTipText().startsWith(tip) && shows(b));
+  @DisplayName("Reshape is off without a chosen territory; with one, a stroke is previewed and"
+      + " summed up, and Apply moves the border as one step")
+  @Test
+  void reshapesWithTheBrush() throws Exception {
+    // given Territory 1 at the top left, Territory 2 beside it
+    final MapProject project = givenPictureMap();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          final AbstractButton reshape =
+              find(
+                  map,
+                  AbstractButton.class,
+                  b -> "Reshape".equals(b.getAccessibleContext().getAccessibleName()));
+          seen.add(reshape.isEnabled());
+          editor.show("Territory 1");
+          seen.add(reshape.isEnabled());
+          reshape.doClick();
+          seen.add(map.bannerText().orElseThrow());
+          editor.reshapeStroke(List.of(new Point(230, 10), new Point(230, 100)));
+          seen.add(
+              all((Container) editor.page())
+                  .anyMatch(
+                      c ->
+                          c instanceof JLabel l
+                              && l.getText() != null
+                              && l.getText().contains("1 area from Territory 2")));
+          seen.add(map.overlay().isPresent());
+          find(map, AbstractButton.class, b -> "Apply".equals(b.getText())).doClick();
+          seen.add(map.overlay().isPresent());
+        });
+
+    // then
+    assertThat(seen.subList(0, 2)).as("off, then on with a territory").containsExactly(false, true);
+    assertThat(seen.get(2).toString()).as("the banner").startsWith("■ Territory 1 · paint over");
+    assertThat(seen.subList(3, 5)).as("summed up and previewed").containsExactly(true, true);
+    assertThat(seen.get(5)).as("the preview gone after Apply").isEqualTo(false);
+    assertThat(project.getFiles().territoryAt(230, 55)).as("taken").contains("Territory 1");
+    project.undo();
+    assertThat(project.getFiles().territoryAt(230, 55)).as("one undo").contains("Territory 2");
+  }
+
+  @DisplayName("Reshape's bucket takes a neighbour whole: asked first with what it loses, merged")
+  @Test
+  void reshapeBucketAsksAndMerges() throws Exception {
+    // given Territory 2 worth 3 PUs, which a merge loses
+    final MapProject project = givenPictureMap();
+    project.edit(g -> MapXml.withProduction(g, "Territory 2", 3));
+    final List<List<String>> asked = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          editor.show("Territory 1");
+          editor.startReshape();
+          editor.askTakeWhole =
+              (other, lost) -> {
+                asked.add(lost);
+                return true;
+              };
+          editor.reshapeBucket(new Point(300, 55));
+          editor.applyReshape();
+        });
+
+    // then
+    assertThat(asked).as("asked once, with its PUs").singleElement().asString().contains("3 PUs");
+    assertThat(MapXml.territories(project.game())).as("merged").doesNotContain("Territory 2");
+    assertThat(project.getFiles().territoryAt(300, 55)).as("its land").contains("Territory 1");
   }
 
   @DisplayName("Land the random start hands out says so under its owner; owned land does not")
@@ -517,7 +794,7 @@ final class TerritoriesEditorTest {
     assertThat(maps.getFirst().progressText()).as("ended once done").isEmpty();
   }
 
-  @DisplayName("A PU brush paints the value typed into the banner's field, each stroke one step")
+  @DisplayName("A PU brush paints the value typed into the pill's field, each stroke one step")
   @Test
   void puBrushPaintsTheBannersValue() throws Exception {
     // given
@@ -688,12 +965,16 @@ final class TerritoriesEditorTest {
                     + " zones stay as they are."));
   }
 
-  @DisplayName("Paint is a brush with its name and ▾, found by its name, also with a brush chosen")
+  @DisplayName(
+      "Paint is a roller with its name and ▾, not Draw's bucket, found by its name; with a brush"
+          + " chosen it says what it paints, also above the map and in the pill")
   @Test
   void paintIsAnIcon() throws Exception {
     // given
     final MapProject project = givenMinimap();
     final List<AbstractButton> paint = new ArrayList<>();
+    final List<Object> said = new ArrayList<>();
+    final List<Boolean> escaped = new ArrayList<>();
 
     // when
     SwingUtilities.invokeAndWait(
@@ -701,21 +982,58 @@ final class TerritoriesEditorTest {
           final MapView map = givenMap(project);
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
           editor.showing();
+          said.add(tool(map, "Paint").getText());
           menuItem(editor, "Italians").doClick();
+          said.add(map.headingText().orElse(""));
+          said.add(map.bannerBadge().map(JLabel::getText).orElse(""));
+          said.add(map.bannerButton().isPresent());
           paint.add(
               find(
                   map,
                   AbstractButton.class,
                   b -> "Paint".equals(b.getAccessibleContext().getAccessibleName())));
+          said.add(paint.getFirst().getText());
+          said.add(paint.getFirst().isSelected());
+          // Select is the neutral tool: Esc goes back to it
+          escaped.add(editor.isPainting());
+          final MapCanvas canvas = find(map, MapCanvas.class, c -> true);
+          final javax.swing.KeyStroke escape =
+              javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0);
+          SwingUtilities.notifyAction(
+              canvas
+                  .getActionMap()
+                  .get(
+                      canvas
+                          .getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW)
+                          .get(escape)),
+              escape,
+              new java.awt.event.KeyEvent(
+                  canvas,
+                  java.awt.event.KeyEvent.KEY_PRESSED,
+                  0,
+                  0,
+                  java.awt.event.KeyEvent.VK_ESCAPE,
+                  java.awt.event.KeyEvent.CHAR_UNDEFINED),
+              canvas,
+              0);
+          escaped.add(editor.isPainting());
+          escaped.add(tool(map, "Select").isSelected());
         });
 
     // then
     final AbstractButton button = paint.getFirst();
-    assertThat(button.getText()).as("its name and the arrow beside the icon").isEqualTo("Paint ▾");
+    assertThat(said)
+        .as("Paint ▾ at first; with the owner brush the heading and the pill say what is painted,"
+            + " and the pill has no button: Select ends it; Paint's name says what it paints,"
+            + " the arrow beside it, and it is on while painting")
+        .containsExactly(
+            "Paint ▾", "Territories · paint owner", "Paints owner", false, "Paint: Owner ▾", true);
+    assertThat(escaped)
+        .as("painting, then Esc: no brush, Select chosen")
+        .containsExactly(true, false, true);
     assertThat(button.getIcon())
-        .as("a brush")
-        .isEqualTo(new MakerIcon(MakerIcon.Glyph.BRUSH, Theme.MAP_TOOL_ICON));
-    assertThat(button.isSelected()).as("on while painting").isTrue();
+        .as("a roller, as it paints whole territories")
+        .isEqualTo(new MakerIcon(MakerIcon.Glyph.PAINT, Theme.MAP_TOOL_ICON));
     assertThat(button.getToolTipText())
         .as("says what it does")
         .isEqualTo(
@@ -977,7 +1295,12 @@ final class TerritoriesEditorTest {
           editor.paintOwner("Italians");
           seen.add(map.goalStep());
           seen.add(map.bannerText().orElseThrow());
-          seen.add(find(map, JComboBox.class, box -> true).getSelectedItem());
+          seen.add(
+              find(
+                      map,
+                      JComboBox.class,
+                      box -> !(box.getSelectedItem() instanceof DrawEditor.BorderShape))
+                  .getSelectedItem());
         });
 
     // then
@@ -1104,7 +1427,7 @@ final class TerritoriesEditorTest {
           changed.add(changedPixels(before, shown(canvas)));
           menuItem(editor, "No texture").doClick();
           changed.add(changedPixels(before, shown(canvas)));
-          find(map, AbstractButton.class, b -> "Done".equals(b.getText())).doClick();
+          tool(map, "Select").doClick();
           changed.add(changedPixels(before, shown(canvas)));
         });
 
@@ -1137,7 +1460,7 @@ final class TerritoriesEditorTest {
     return changed;
   }
 
-  @DisplayName("The Circle draws a closed ring into the picture, one step; it makes a new area")
+  @DisplayName("The Ellipse draws a closed ring into the picture, one step; it makes a new area")
   @Test
   void circleDrawsARing() throws Exception {
     // given: Territory 4 is the grey quarter at the bottom right, (200, 110) to (400, 220)
@@ -1151,10 +1474,9 @@ final class TerritoriesEditorTest {
           final MapView map = givenMap(project);
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
           editor.showing();
-          find(map, AbstractButton.class, b -> "Draw borders".equals(b.getText())).doClick();
-          brush(map, "Circle:").doClick();
+          borderTool(map, DrawEditor.Tool.ELLIPSE).doClick();
           seen.add(map.bannerText().orElseThrow());
-          editor.borderDrawn(MapCanvas.ellipse(new Point(240, 130), new Point(360, 200)));
+          editor.borders().drawn(MapCanvas.ellipse(new Point(240, 130), new Point(360, 200)));
         });
     final BufferedImage after = project.getFiles().picture().orElseThrow();
     final int areasBefore = MapPicture.detect(before).territories().size();
@@ -1163,8 +1485,8 @@ final class TerritoriesEditorTest {
 
     // then
     assertThat(seen)
-        .as("the circle's banner")
-        .containsExactly("Drag a circle.");
+        .as("the ellipse's banner")
+        .containsExactly("Drag from corner to corner.");
     assertThat(after.getRGB(240, 165) & 0xFFFFFF).as("the ring in the lines' color").isZero();
     assertThat(after.getRGB(300, 165) & 0xFFFFFF).as("its inside as it was").isNotZero();
     assertThat(areasAfter).as("Make territories finds the inside").isEqualTo(areasBefore + 1);
@@ -1379,7 +1701,7 @@ final class TerritoriesEditorTest {
         .containsExactly(
             Optional.of(
                 "Merging into Territory 1: click each territory that belongs to it,"
-                    + " or an island in the sea. Esc or Done ends."),
+                    + " or an island in the sea. Esc ends."),
             true,
             true);
     assertThat(toastIn(window))
@@ -1510,7 +1832,7 @@ final class TerritoriesEditorTest {
     assertThat(ofSea).as("an empty sea zone has nothing to lose: no question asked").isEmpty();
   }
 
-  @DisplayName("Draw borders' eraser takes a line out of the picture, one step")
+  @DisplayName("Borders' Eraser takes a line out of the picture, one step")
   @Test
   void eraserErasesBorder() throws Exception {
     // given: a map whose picture is held, a black line 3 px wide down x 199 to 201
@@ -1521,7 +1843,8 @@ final class TerritoriesEditorTest {
     SwingUtilities.invokeAndWait(
         () ->
             new TerritoriesEditor(project, givenMap(project))
-                .bordersErased(List.of(new Point(200, 20), new Point(200, 90))));
+                .borders()
+                .erased(List.of(new Point(200, 20), new Point(200, 90))));
 
     // then
     assertThat(MapPicture.isBorder(before.getRGB(200, 50))).as("a line before").isTrue();

@@ -29,6 +29,11 @@ guide: a page for every tool, with pictures.
 
     From a picture to a game you can play, step by step.
 
+- [**Tutorial: your first map**](tutorial.md)
+
+    A guided tour in the editor, in two parts of about ten minutes: draw Iberia and France over
+    a template, then make the map playable and play it.
+
 - [**The window**](#the-window)
 
     The header, the sidebar, the keys, saving and undo.
@@ -187,10 +192,11 @@ show the map.
 
     **The map beside the tools**
 
-    - Most tools show the map. Its toolbar, views and legend are described on the
-      [Territories](territories.md) page, since that tool uses them most.
-    - The row under the toolbar shows a goal while you follow a step of Home's guide, and a
-      progress bar while the map's picture is read from its tiles or a resize works.
+    - Most tools show the map, in one frame: a row above it that says which tool it is and
+      what it does now, a pill over the map for what a mode says, the zoom at its bottom right.
+      It is described on the [Territories](territories.md) page, since that tool uses it most.
+    - The pill shows a goal while you follow a step of Home's guide, and a progress bar while
+      the map's picture is read from its tiles or a resize works.
 
     **Keys**
 
@@ -226,8 +232,9 @@ show the map.
 !!! tip "The game does not start"
     Check (F6) says why and links the tool.
 
-!!! tip "The toolbar's words are cut, like \"Draw bord…\""
+!!! tip "The toolbar shows icons without their names"
     The window is narrow for the inspector shown; widen it, or hide the sidebar's words with «.
+    Each icon's tool tip has its name.
 
 Stuck, or want to show your map? Ask in the
 [map makers' forum](https://forums.triplea-game.org/category/28/map-making), where the editor is

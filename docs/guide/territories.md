@@ -25,11 +25,13 @@ chosen territory in place of the list.
     1. Press **Paint ▾** above the map and choose a brush: **Owner**, **Capital**, **PUs per
        turn**, **Units**, **Passable**, **Terrain effects** or **Textures**.
     2. Click a territory, or drag across several.
-    3. Watch the row above the map: it says what is painted and has a field for the value.
-    4. Press **Done** in the row above the map to end.
+    3. Watch the pill over the map: it says what is painted, eg **Paints owner**, and has a
+       field for the value. The **Paint** button itself says the kind, eg **Paint: Owner ▾**.
+    4. A brush stays chosen, as a tool in Draw does: press **Select** or Esc to end painting.
+       Esc during a drag first drops that stroke.
 
-    ![The map's toolbar: View, Select, Paint, Places, Draw borders, zoom, Fit and the map picture menu](img/territories-paint.png#only-light){ .wide }
-    ![The map's toolbar: View, Select, Paint, Places, Draw borders, zoom, Fit and the map picture menu](img/territories-paint-dark.png#only-dark){ .wide }
+    ![The map's toolbar: Territories and what it does, Select, Paint, Places, Borders, Reshape, View and the map picture menu](img/territories-paint.png#only-light){ .wide }
+    ![The map's toolbar: Territories and what it does, Select, Paint, Places, Borders, Reshape, View and the map picture menu](img/territories-paint-dark.png#only-dark){ .wide }
 
     !!! tip
         To paint units, choose a territory that has them first: Paint ▾ › Units then offers
@@ -51,12 +53,17 @@ chosen territory in place of the list.
 
 ??? task "Draw new borders"
 
-    1. Press **Draw borders** above the map. The relief is hidden so the lines show. Pick the
-       line's width and colour in the row above the map; **Like its lines** takes the colour
-       most of the picture's lines have.
+    1. Press **Borders** above the map. The row then reads **Borders**, *edit the picture*, and
+       has Draw's seven border tools by glyph and name, the same as in [Draw](draw.md):
+       **Pen** (drag a line), **Line** (click points), **Rectangle**, **Ellipse**, **Polygon**,
+       **Shape** (a click draws a circle, triangle, square, hexagon or octagon; size, rotation and
+       Snap in the pill over the map) or **Eraser**. The relief is hidden so the lines show;
+       lines take the width and colour most of the picture's lines have.
     2. Draw across the picture. A line joins existing borders where it ends near them. The
-       **Eraser** takes a line away where you drag.
-    3. Press **Make territories**. The territories enclosed by the new lines are found; the rest
+       **Eraser** takes a line away where you drag, or a whole border with a click.
+    3. Press **Make territories** in the pill over the map; it counts the lines drawn since
+       territories were last made. The pill's **×** (Stop) or Esc ends drawing, keeps the lines
+       and brings Territories' own row back. The territories enclosed by the new lines are found; the rest
        stay as they were. A dialog lists the changes, each with a **Take** tick: what it
        splits, merges or moves, and the names of new territories. A change your lines cross
        starts ticked (a merge, or land moving to a neighbour, only where you used the Eraser);
@@ -70,13 +77,28 @@ chosen territory in place of the list.
     !!! tip
         New territories are named by number; rename them in the list.
 
+??? task "Move a border: reshape a territory"
+
+    1. Choose the territory, then press **Reshape** above the map (or **Reshape…** in its "On
+       the map" section).
+    2. Paint it over its neighbours: **Brush** (drag, as wide as **Size**), **Bucket** (click a
+       neighbour's area to take all of it) or **Polygon** (click corners, double-click to close).
+       Only land of land and sea of sea is taken; the painted part shows in the territory's
+       colour, and the panel says what it takes, for example *+ 1 area from Castile (about 20 %)*.
+    3. Press **Apply**. The borders move as one step: the old line between them goes from the
+       picture and a new one is drawn where they now meet. The territory keeps its owner, units
+       and places; a neighbour's places in the land it lost are found again; territories that now
+       touch it are connected. A neighbour taken whole becomes
+       part of it, after asking when it has something to lose. **Cancel** drops what you
+       painted; Ctrl+Z takes an Apply back.
+
 ??? task "Split or merge territories"
 
     1. Choose the territory.
     2. To cut it in two, press **Split with a line…**, draw a line across the territory and name
        the new one in the dialog.
     3. To add others to it, press **Merge into this…**, then click each territory that belongs
-       to it, for example the islands of a group. Esc or **Done** ends. For land, a click on an
+       to it, for example the islands of a group. The pill's **×** (Stop) or Esc ends. For land, a click on an
        island the picture shows in a sea zone, one that is no territory of its own, adds the
        island to it, connected to that sea zone.
     4. To make it part of another, press **Merge into…** and choose the other territory.
@@ -88,26 +110,50 @@ chosen territory in place of the list.
 
     **The map and its toolbar**
 
-    - **View** switches the colouring: Game, Owners, Political, Values. See View in
-      [Menus](menus.md).
+    The map has the same frame in every tool, the one of [Draw](draw.md): one row above it,
+    the sheet in the middle of a grey ground, a pill floating over its top and the zoom at its
+    bottom right. The map never moves when the pill shows or changes.
+
+    - The row starts with the tool and what it does now, eg **Territories**, *select* or *paint
+      owner*; while Borders or Reshape is on it reads **Borders**, *edit the picture* or
+      **Reshape**, *paint over neighbours*, and has that mode's tools.
     - **Select** is the usual mode: a click on the map chooses the territory.
-    - **Paint** opens the brush menu: owner, capital, PUs, units, passable, terrain effects,
-      textures. While a brush is chosen, a click or drag paints; the row above the map says what
-      is painted and has a field for the value. See Paint in [Menus](menus.md).
+    - **Paint ▾**, with a paint roller, opens the brush menu: owner, capital, PUs, units,
+      passable, terrain effects, textures. While a brush is chosen, a click or drag paints, the
+      button says what, eg **Paint: Owner ▾**, and the pill says what is painted and has a field
+      for the value. See Paint in [Menus](menus.md). **Select** or Esc ends it.
+    - The pill over the map says what a mode does: a badge, eg **Paints owner**, **Edit mode**
+      or **Edits the picture**, a sentence and the mode's fields. A brush has no button there.
+      A mode that must be left has a small **×** (Stop), as Esc: Borders, merging, moving
+      places, decorations, Connections' connecting. Where something is previewed there is
+      **Apply** and **Cancel** (Reshape) or **Cancel** (Split). While you follow a step of
+      Home's guide, the step and how far it is stand in the pill's first line, with **Next**.
+    - **View: Game ▾** and the map picture menu stand at the row's right end. **View** switches
+      the colouring: Game, Owners, Political, Values. See View in [Menus](menus.md). While
+      Borders or Reshape is on they make room for its tools.
     - **Places** shows where the game draws units, names, flags and markers on every territory,
       to drag; lays out unit places; creates missing ones. See Places in [Menus](menus.md).
-    - **Draw borders** draws dark lines into the map's picture; the Eraser takes lines out. The
-      relief is hidden meanwhile. Then **Make territories** finds the territories between the
-      lines, keeping names, owners and units where a territory stays. Lines drawn are kept with
-      the map until a save writes the tiles they touched.
-    - **−**, the zoom in percent, **+**: zoom out and in; Ctrl+wheel does the same, a click on
-      the percent goes to 100 %.
-    - **Fit the map (Ctrl+0)** shows the whole map.
+    - **Borders** turns the row into Draw's border tools: Pen, Line, Rectangle, Ellipse,
+      Polygon, Shape and Eraser draw lines into
+      the map's picture or take them out, as in [Draw](draw.md). The relief is hidden meanwhile.
+      Then **Make territories** finds the territories between the lines, keeping names, owners
+      and units where a territory stays. Lines drawn are kept with the map until a save writes
+      the tiles they touched.
+    - **Reshape** paints the chosen territory over its neighbours with its Brush, Bucket or
+      Polygon; **Apply** in the pill moves the borders, **Cancel** drops the painting.
+      Off until a territory is chosen.
+    - The zoom floats at the map's bottom right: **−**, the zoom in percent, **+**: zoom out
+      and in; Ctrl+wheel does the same, a click on the percent goes to 100 %.
+    - **Fit the map (Ctrl+0)**, beside them, shows the whole map. A drag on the grey ground
+      beside the sheet moves the map.
     - **Map picture** menu: show or hide the picture, load another, redraw borders from a
       picture, make territories again, resize, save the picture or the relief as a file. See The
       map picture menu in [Menus](menus.md).
     - The legend under the map names the nations' colours; **+n nations** opens the rest. Under
-      the Game view a hatched sea zone is one no unit may enter.
+      the Game view a hatched sea zone is one no unit may enter. **● n changed** counts the
+      territories whose owner, value, units or kind differ from the last save, each marked with
+      a dot. The territories Done has just made of a drawing are not marked: they count once
+      you change something on them.
 
     **A chosen territory**
 
@@ -153,11 +199,10 @@ chosen territory in place of the list.
     - The count, and the search field below it: type a part of a name. Each row names the
       territory with its owner and PUs; a click chooses it.
 
-    **Draw borders, step by step**
+    **Borders, step by step**
 
-    - Choose Draw borders. The relief is hidden so the lines show. Pick the line's width and
-      colour in the row above the map; "Like its lines" takes the colour most of the picture's
-      lines have.
+    - Choose a Borders tool. The relief is hidden so the lines show; lines take the width and
+      colour most of the picture's lines have.
     - Draw across the picture. A line joins existing borders where it ends near them. The Eraser
       takes a line away where you drag.
     - Choose Make territories. The territories enclosed by the new lines are found; the rest

@@ -59,8 +59,36 @@ class OutlineCut {
     return split.map(s -> new Cut(List.copyOf(kept), List.of(s)));
   }
 
+  /** The area the outlines cover together. */
+  static Area areaOf(final List<Polygon> outlines) {
+    final Area area = new Area();
+    outlines.forEach(outline -> area.add(new Area(outline)));
+    return area;
+  }
+
+  /** The area's size in square pixels, holes taken out. */
+  static double size(final Area area) {
+    double sum = 0;
+    final List<Double> ring = new ArrayList<>();
+    final double[] at = new double[6];
+    for (final PathIterator it = area.getPathIterator(null, 0.5); !it.isDone(); it.next()) {
+      final int kind = it.currentSegment(at);
+      if (kind == PathIterator.SEG_MOVETO) {
+        ring.clear();
+      }
+      if (kind == PathIterator.SEG_CLOSE) {
+        sum += signedArea(ring.stream().mapToDouble(Double::doubleValue).toArray());
+        ring.clear();
+      } else {
+        ring.add(at[0]);
+        ring.add(at[1]);
+      }
+    }
+    return Math.abs(sum);
+  }
+
   /** The area's outer rings as whole-pixel polygons, without holes and slivers. */
-  private static List<Polygon> parts(final Area area) {
+  static List<Polygon> parts(final Area area) {
     final List<double[]> rings = new ArrayList<>();
     final List<Double> ring = new ArrayList<>();
     final double[] at = new double[6];
@@ -156,6 +184,11 @@ class OutlineCut {
       }
     }
     return touching;
+  }
+
+  /** Whether they touch along more than a corner, as {@link #touching} counts neighbours. */
+  static boolean touchesAlong(final List<Polygon> outlines, final List<Polygon> others) {
+    return touches(outlines, others, CORNER);
   }
 
   /** Whether the outlines lie at or a border line's width from the others. */

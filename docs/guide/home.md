@@ -13,7 +13,7 @@ opens a map here.
     1. Read the guide's card: it names the one step that comes next.
     2. Press the card's button. It opens the step's tool or runs the step, for example Check
        (F6).
-    3. In the tool, the row above the map says what to do, and the tool is set up for it, for
+    3. In the tool, the pill over the map says what to do, and the tool is set up for it, for
        example the Paint brush with the next nation's colour.
 
     After a clean Check the card suggests what to improve.
@@ -63,7 +63,7 @@ opens a map here.
       what to improve.
     - **Steps to a playable map** folds the full list: a ✓ for each step done, ○ for the rest,
       and the tool that does it at the right. Click a step to open its tool with the step as a
-      goal: the row above the map says what to do, and the tool is set up for it, for example
+      goal: the pill over the map says what to do, and the tool is set up for it, for example
       the Paint brush with the next nation's colour.
     - **Problems** lists what the quick checks found, with a link into the tool that fixes each.
       "Check (F6) also loads the game" reminds that only Check finds what TripleA refuses. After

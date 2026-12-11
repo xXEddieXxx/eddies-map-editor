@@ -33,7 +33,7 @@ final class ProgressStripTest {
         .containsExactly("", "Resizing the map tile by tile…", -1.0, 0.5, "", false);
   }
 
-  @DisplayName("The map view shows the strip in the banner's row")
+  @DisplayName("The map view shows the strip in the pill over the map")
   @Test
   void mapViewShowsIt() throws Exception {
     final MapProject project = MapProject.newEmpty();

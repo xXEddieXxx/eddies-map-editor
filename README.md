@@ -68,21 +68,34 @@ For help and to show your map, ask in the
 be undone, and a save writes only what changed, keeping the first version of each file in the
 editor's Backups folder.
 
+**Tutorial**: *Your first map…* on the start page (and in the File menu) guides you in two parts,
+in the editor itself. Part 1, *Draw your map*: a rundown of the screen, then you paint a small
+map of Iberia and France over a template, draw its borders, join an island, divide the sea, and
+Done makes the territories. Part 2, *Make it playable*, at once or later, also on any map of yours
+with territories: nations, land, capitals, income, units, factories and neighbours, then Check
+and Play. A card beside the map says what to do, the next button is ringed, *Do it for me* does
+a lesson; it ends with what a playable game needs and what your map has of it.
+
 **Territories & map**
-- Find territories and sea zones in a picture; draw and erase borders, split and merge territories.
+- Find territories and sea zones in a picture; draw and erase borders with the same tools as Draw, reshape a territory by painting it over its neighbours, split and merge territories.
 - Draw a new map: paint land and sea with a brush, the coasts come with it, part the land with
   shapes (hexagons, squares, …) clicked as borders or into cells around points, the sea into
   sea zones at a click, then Done makes the territories (later changes in Territories).
   Paint terrain (forest, mountains, …) across borders, and place names, pictures and stamps
   (cities, ports, mountains, a compass rose, …) and draw rivers (look only), into the relief;
   copy them from another map.
-  Set the coast's waves and strength there too.
+  Set the coast's waves and strength there too. Each of Draw's five steps shows only its own
+  tools, so nothing switches by itself.
+  While you draw borders, the editor finds each area they close as Done will; *Name
+  territories* names one with a click in it, Enter going on to the next. *Move borders* drags
+  borders and corners, eg to make some cells of a grid bigger.
   Trace a real map: a reference picture shows see-through over the sheet, moved and scaled
   on the map, and never goes into the map; click its countries to take them as land and
-  borders. Or draw real borders without tracing: *Borders from geodata…* paints the countries
-  of an area (Natural Earth's built in, or any GeoJSON file) as land, borders and names. Or
-  copy territories from another TripleA map: *From another map…* brings their part of its
-  picture, their borders and their names, which Done gives the new territories.
+  borders. Or start from a base map: *A base map…* (also a choice of Draw a map) paints the
+  countries of an area (Natural Earth's built in, or any GeoJSON file) as land with their
+  borders as lines and their names, for Done to make territories of. Or copy territories from
+  another TripleA map: *Another TripleA map…* brings their part of its picture, their borders
+  and names.
 - Set owners, PUs, capitals and starting units, one territory at a time or with a paint brush.
 - Neighbours, canals and terrain effects, with a check that finds missing connections.
 - Place units, names, flags and markers by dragging them, or right-click a territory to add or
@@ -183,3 +196,6 @@ All code is in `src/main/java/eddies/mapeditor`, the tests in `src/test/java/edd
 ## License
 
 GPL-3.0, like TripleA, whose code this editor builds on. See [LICENSE](LICENSE).
+
+The drawing tools' icons are from [Lucide](https://lucide.dev), under the ISC licence
+([LICENSE](src/main/resources/eddies/mapeditor/icons/LICENSE) beside them).

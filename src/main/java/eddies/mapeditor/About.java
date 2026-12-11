@@ -138,14 +138,16 @@ final class About {
         text(
             "Free software under the <b>GNU General Public License, version 3</b>. It brings"
                 + " RSyntaxTextArea along (BSD 3-Clause licence); TripleA's own parts come with"
-                + " the TripleA it runs with. Country borders: Natural Earth, public domain.",
+                + " the TripleA it runs with. Country borders: Natural Earth, public domain."
+                + " The drawing tools' icons: Lucide, ISC licence.",
             WIDTH - 2 * Theme.GAP_L));
     card.add(
         links(
             parent,
             "GPL 3 licence", PROJECT + "/blob/main/LICENSE",
             "RSyntaxTextArea", "https://github.com/bobbylight/RSyntaxTextArea",
-            "Natural Earth", "https://www.naturalearthdata.com"));
+            "Natural Earth", "https://www.naturalearthdata.com",
+            "Lucide", "https://lucide.dev"));
     return card;
   }
 

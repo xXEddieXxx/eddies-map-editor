@@ -221,6 +221,36 @@ final class PointCells {
     return new Borders(width, height, lines(labels, land, width, height), land);
   }
 
+  /**
+   * The lines of territories given as numbers ({@link TerritoryLayer}), at scale 1: where two numbers
+   * of a side meet, none (0) counting as one too, so each is parted from the rest, and the coast
+   * where land and sea of two of them, or of one and none, meet; a piece under the least area Done keeps joins the one
+   * beside it, left joined so in the numbers.
+   */
+  static Borders painted(final BufferedImage landMask, final BufferedImage numbers) {
+    final int width = numbers.getWidth();
+    final int height = numbers.getHeight();
+    final boolean[] land = sides(landMask, width, height);
+    final int[] labels = numbers.getRaster().getSamples(0, 0, width, height, 0, (int[]) null);
+    joinSmall(labels, land, width, height, MapPicture.minArea(landMask));
+    numbers.getRaster().setSamples(0, 0, width, height, 0, labels);
+    final boolean[] line = lines(labels, land, width, height);
+    // the coast too, on the land, where one of them meets the other side: a picture laid in, eg
+    // from another map, has none, and without it Done finds land and sea as one area
+    for (int p = 0; p < labels.length; p++) {
+      if (!land[p]) {
+        continue;
+      }
+      final int x = p % width;
+      for (final int q : new int[] {x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width}) {
+        if (q >= 0 && q < labels.length && !land[q] && labels[p] != labels[q]) {
+          line[p] = true;
+        }
+      }
+    }
+    return new Borders(width, height, line, land);
+  }
+
   /** A line on the higher label's pixel where two cells of a side meet. */
   private static boolean[] lines(
       final int[] labels, final boolean[] land, final int width, final int height) {

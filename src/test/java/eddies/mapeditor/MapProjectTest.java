@@ -28,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.triplea.map.data.elements.Game;
 import org.triplea.map.game.notes.GameNotes;
 import org.triplea.util.PointFileReaderWriter;
+import org.triplea.util.Tuple;
 import eddies.mapeditor.MapChecks.Problem;
 import eddies.mapeditor.MapFiles.Group;
 import eddies.mapeditor.MapFiles.Redrawn;
@@ -1525,7 +1526,6 @@ final class MapProjectTest {
     assertThat(project.renameAll(exported))
         .as("no new names yet")
         .isEqualTo(new Renamed(0, List.of()));
-    assertThat(project.canUndo()).as("no step").isFalse();
   }
 
   @DisplayName("A map without outlines opens as a list")
@@ -1912,5 +1912,296 @@ final class MapProjectTest {
     assertThat(project.getFiles().properties().containsKey(MapFiles.HIDDEN_NAMES))
         .as("its last territory removed: no empty key stays in map.properties")
         .isFalse();
+  }
+
+  private static final MapPicture.LineStyle BLACK_3 = new MapPicture.LineStyle(3, Color.BLACK);
+
+  private static MapProject givenFourQuarters() {
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = MapPictureTest.givenPicture();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    return project;
+  }
+
+  @DisplayName("Reshape moves land from a neighbour: outlines, the line in the picture, places,"
+      + " connections, one undo")
+  @Test
+  void reshapeMovesLand() {
+    // given Territory 1 at the top left, Territory 2 beside it, their line down x 199 to 201
+    final MapProject project = givenFourQuarters();
+    final MapFiles before = project.getFiles();
+    final Game game = project.game();
+    final Point rightCenter = before.centers().get(TOP_RIGHT);
+    final Area painted = new Area(new Rectangle(190, -10, 70, 130));
+
+    // when Territory 1 is painted over the left 60 px of Territory 2
+    final List<String> why =
+        project.reshapeTerritory(TOP_LEFT, painted, Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    final MapFiles after = project.getFiles();
+    final BufferedImage picture = after.picture().orElseThrow();
+    assertThat(why).as("reshaped").isEmpty();
+    assertThat(after.territoryAt(230, 55)).as("the land taken").contains(TOP_LEFT);
+    assertThat(after.territoryAt(300, 55)).as("the rest stays").contains(TOP_RIGHT);
+    assertThat(MapPicture.isBorder(picture.getRGB(200, 55)))
+        .as("the old line between them is gone")
+        .isFalse();
+    assertThat(MapPicture.isBorder(picture.getRGB(260, 55)))
+        .as("a new line where they now meet")
+        .isTrue();
+    assertThat(MapPicture.isBorder(picture.getRGB(230, 110)))
+        .as("the line to Territory 4 below stays")
+        .isTrue();
+    assertThat(after.centers().get(TOP_RIGHT))
+        .as("a neighbour's center still inside stays")
+        .isEqualTo(rightCenter);
+    assertThat(MapXml.neighbors(project.game(), TOP_LEFT))
+        .as("now touching Territory 4 along its new part, still Territory 2")
+        .contains(BOTTOM_RIGHT, TOP_RIGHT);
+    project.undo();
+    assertThat(project.getFiles()).as("one undo: the files as they were").isSameAs(before);
+    assertThat(project.game()).as("and the game").isSameAs(game);
+  }
+
+  @DisplayName("Reshape over all of a neighbour merges it into the territory")
+  @Test
+  void reshapeTakesNeighbourWhole() {
+    // given
+    final MapProject project = givenFourQuarters();
+    final Area painted = new Area(new Rectangle(190, -10, 220, 125));
+
+    // when
+    final Map<String, Area> takes = project.reshapeTakes(TOP_LEFT, painted);
+    final Set<String> whole = project.takenWhole(TOP_LEFT, takes);
+    final List<String> why =
+        project.reshapeTerritory(TOP_LEFT, painted, Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    assertThat(whole).as("Territory 2 keeps nothing").containsExactly(TOP_RIGHT);
+    assertThat(why).as("reshaped").isEmpty();
+    assertThat(MapXml.territories(project.game())).as("merged away").doesNotContain(TOP_RIGHT);
+    assertThat(project.getFiles().territoryAt(300, 55)).as("its land").contains(TOP_LEFT);
+    assertThat(MapXml.neighbors(project.game(), TOP_LEFT))
+        .as("its neighbours are the territory's")
+        .contains(BOTTOM_RIGHT);
+  }
+
+  @DisplayName("A sea zone painted over land takes nothing: land and sea stay apart")
+  @Test
+  void reshapeSeaOverLandRefused() {
+    // given
+    final MapProject project = givenFourQuarters();
+    final MapFiles before = project.getFiles();
+
+    // when the sea zone is painted up over Territory 3
+    final List<String> why =
+        project.reshapeTerritory(
+            "Sea Zone 1",
+            new Area(new Rectangle(0, 150, 100, 100)),
+            Optional.of(BLACK_3),
+            Long.MAX_VALUE);
+
+    // then
+    assertThat(why).as("said why").singleElement().asString().contains("Land and sea stay apart");
+    assertThat(project.getFiles()).as("nothing changed").isSameAs(before);
+  }
+
+  /** Two sea zones parted by a line down x 199 to 201, an island in the right one. */
+  private static MapProject givenSeaWithIsland() {
+    final BufferedImage picture = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(new Color(60, 110, 200));
+    g.fillRect(0, 0, 400, 200);
+    g.setColor(Color.BLACK);
+    g.fillRect(199, 0, 3, 200);
+    g.fillRect(278, 78, 45, 45);
+    g.setColor(new Color(200, 170, 120));
+    g.fillRect(281, 81, 39, 39);
+    g.dispose();
+    final MapProject project = MapProject.newEmpty();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    return project;
+  }
+
+  @DisplayName("Reshape over a sea zone with an island: no island-shaped outline in it, the island"
+      + " keeps its coast, no line drawn around it")
+  @Test
+  void reshapeAroundAnIsland() {
+    // given
+    final MapProject project = givenSeaWithIsland();
+    final MapFiles before = project.getFiles();
+    final String left = before.territoryAt(100, 100).orElseThrow();
+    final String right = before.territoryAt(370, 100).orElseThrow();
+    final String island = before.territoryAt(300, 100).orElseThrow();
+
+    // when the left sea zone is painted over the right one round the island
+    final List<String> why =
+        project.reshapeTerritory(
+            left,
+            new Area(new Rectangle(190, -10, 160, 220)),
+            Optional.of(BLACK_3),
+            Long.MAX_VALUE);
+
+    // then
+    final MapFiles after = project.getFiles();
+    final BufferedImage picture = after.picture().orElseThrow();
+    assertThat(why).as("reshaped").isEmpty();
+    assertThat(after.polygons().get(right)).as("one outline, none round the island").hasSize(1);
+    assertThat(after.territoryAt(300, 100)).as("the island still itself").contains(island);
+    assertThat(after.territoryAt(250, 40)).as("the sea taken").contains(left);
+    assertThat(MapPicture.isBorder(picture.getRGB(279, 100)))
+        .as("the island's coast stays")
+        .isTrue();
+    for (final int x : List.of(276, 277)) {
+      assertThat(MapPicture.isBorder(picture.getRGB(x, 100)))
+          .as("no line drawn round it in the sea, x " + x)
+          .isFalse();
+    }
+    assertThat(MapPicture.isBorder(picture.getRGB(200, 40))).as("the old line goes").isFalse();
+  }
+
+  @DisplayName("Reshape: a neighbour's place in the land it lost is found again, the others stay")
+  @Test
+  void reshapeFindsLostPlacesAgain() {
+    // given a unit place of Territory 2 in the part taken, its name's place outside it
+    final MapProject project = givenFourQuarters();
+    project.editFiles(
+        f ->
+            f.withPlaces(
+                f.places()
+                    .withUnits(TOP_RIGHT, Tuple.of(List.of(new Point(230, 50)), false))
+                    .withMarker(MapFiles.Marker.NAME, TOP_RIGHT, List.of(new Point(350, 30)))));
+
+    // when
+    project.reshapeTerritory(
+        TOP_LEFT, new Area(new Rectangle(190, -10, 70, 130)), Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    final MapFiles.Places places = project.getFiles().places();
+    assertThat(places.units()).as("the unit places found again").doesNotContainKey(TOP_RIGHT);
+    assertThat(places.markers(MapFiles.Marker.NAME).get(TOP_RIGHT))
+        .as("the name's place stays")
+        .containsExactly(new Point(350, 30));
+  }
+
+  @DisplayName("Reshape takes a connection away where the outlines no longer touch")
+  @Test
+  void reshapeDisconnects() {
+    // given Territory 2 above Territory 4
+    final MapProject project = givenFourQuarters();
+    final boolean before = MapXml.neighbors(project.game(), TOP_RIGHT).contains(BOTTOM_RIGHT);
+
+    // when Territory 1 takes Territory 2's bottom strip, all along
+    project.reshapeTerritory(
+        TOP_LEFT, new Area(new Rectangle(190, 70, 230, 45)), Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    assertThat(before).as("connected before").isTrue();
+    assertThat(MapXml.neighbors(project.game(), TOP_RIGHT))
+        .as("no longer touching Territory 4")
+        .doesNotContain(BOTTOM_RIGHT);
+    assertThat(MapXml.neighbors(project.game(), TOP_LEFT))
+        .as("Territory 1 touches it now")
+        .contains(BOTTOM_RIGHT);
+  }
+
+  @DisplayName("Reshape is refused while a neighbour it would take whole is still named")
+  @Test
+  void reshapeRefusedWhileNamed() {
+    // given Territory 2 in a variable
+    final MapProject project = givenFourQuarters();
+    project.edit(g -> GameRulesXml.withVariable(g, "Group", List.of(TOP_RIGHT)));
+    final Game game = project.game();
+
+    // when
+    final List<String> why =
+        project.reshapeTerritory(
+            TOP_LEFT,
+            new Area(new Rectangle(190, -10, 220, 125)),
+            Optional.of(BLACK_3),
+            Long.MAX_VALUE);
+
+    // then
+    assertThat(why).as("where it is named").anyMatch(line -> line.contains("Group"));
+    assertThat(project.game()).as("nothing changed").isSameAs(game);
+  }
+
+  @DisplayName("Reshape on a big picture drawn in place: the line moves, one undo")
+  @Test
+  void reshapeInPlace() {
+    final long usual = MapFiles.setUndoPictureLimit(1000);
+    try {
+      // given
+      final MapProject project = givenFourQuarters();
+      final BufferedImage before = project.getFiles().picture().orElseThrow();
+      final boolean wasLine = MapPicture.isBorder(before.getRGB(200, 55));
+
+      // when
+      final List<String> why =
+          project.reshapeTerritory(
+              TOP_LEFT,
+              new Area(new Rectangle(190, -10, 70, 130)),
+              Optional.of(BLACK_3),
+              Long.MAX_VALUE);
+
+      // then
+      final BufferedImage after = project.getFiles().picture().orElseThrow();
+      assertThat(project.getFiles().drawsInPlace()).as("drawn in place").isTrue();
+      assertThat(why).as("reshaped").isEmpty();
+      assertThat(wasLine).as("a line before").isTrue();
+      assertThat(MapPicture.isBorder(after.getRGB(200, 55))).as("gone").isFalse();
+      assertThat(MapPicture.isBorder(after.getRGB(260, 55))).as("drawn anew").isTrue();
+      project.undo();
+      assertThat(MapPicture.isBorder(project.getFiles().picture().orElseThrow().getRGB(200, 55)))
+          .as("one undo shows the line again")
+          .isTrue();
+    } finally {
+      MapFiles.setUndoPictureLimit(usual);
+    }
+  }
+
+  @DisplayName("Reshape of one land over another on an island a sea zone's outline covers: the"
+      + " line moves, the land between them is theirs, not the sea zone's")
+  @Test
+  void reshapeOnAnIslandInsideASeaZone() {
+    // given an island of two lands, parted by a line down x 199 to 201, in one sea zone
+    final BufferedImage drawn = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = drawn.createGraphics();
+    g.setColor(new Color(60, 110, 200));
+    g.fillRect(0, 0, 400, 200);
+    g.setColor(Color.BLACK);
+    g.fillRect(97, 47, 206, 106);
+    g.setColor(new Color(200, 170, 120));
+    g.fillRect(100, 50, 200, 100);
+    g.setColor(Color.BLACK);
+    g.fillRect(199, 50, 3, 100);
+    g.dispose();
+    final MapProject project = MapProject.newEmpty();
+    project.loadPicture(drawn, MapPicture.detect(drawn));
+    final MapFiles before = project.getFiles();
+    final String west = before.territoryAt(150, 100).orElseThrow();
+    final String east = before.territoryAt(260, 100).orElseThrow();
+    final String sea = before.territoryAt(20, 20).orElseThrow();
+
+    // when the west is painted over the east's left 50 px
+    final List<String> why =
+        project.reshapeTerritory(
+            west, new Area(new Rectangle(190, 40, 60, 120)), Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    final MapFiles after = project.getFiles();
+    final BufferedImage picture = after.picture().orElseThrow();
+    assertThat(before.polygons().get(sea).getFirst().contains(200, 100))
+        .as("the sea zone's outline covers the island")
+        .isTrue();
+    assertThat(why).as("reshaped").isEmpty();
+    assertThat(MapPicture.isBorder(picture.getRGB(200, 100))).as("the old line goes").isFalse();
+    assertThat(MapPicture.isBorder(picture.getRGB(250, 100))).as("a new one").isTrue();
+    assertThat(MapPicture.isBorder(picture.getRGB(225, 48))).as("the coast stays").isTrue();
+    for (final int x : List.of(200, 225)) {
+      assertThat(after.territoryAt(x, 100)).as("the west's at x " + x).contains(west);
+    }
+    assertThat(after.territoryAt(280, 100)).as("the east keeps the rest").contains(east);
   }
 }

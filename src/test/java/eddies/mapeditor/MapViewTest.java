@@ -11,6 +11,8 @@ import java.awt.Insets;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.event.KeyEvent;
+import java.awt.event.InputEvent;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -29,6 +31,7 @@ import javax.swing.JLabel;
 import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JSeparator;
+import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
@@ -93,6 +96,26 @@ final class MapViewTest {
   }
 
   /** Lays out every container down from the component, as a window on screen would. */
+  /**
+   * Lays out after every container forgot what it measured: without a screen none is valid, so a
+   * changed text reaches no layout's kept sizes by itself.
+   */
+  private static void layOutAnew(final Component component) {
+    for (int pass = 0; pass < 3; pass++) {
+      forget(component);
+      layOut(component);
+    }
+  }
+
+  private static void forget(final Component component) {
+    if (component instanceof Container container) {
+      for (final Component child : container.getComponents()) {
+        forget(child);
+      }
+      container.invalidate();
+    }
+  }
+
   private static void layOut(final Component component) {
     if (component instanceof Container container) {
       container.doLayout();
@@ -240,7 +263,9 @@ final class MapViewTest {
     assertThat(help).as("explanations live in tool tips and the banner").containsExactly(false);
   }
 
-  @DisplayName("The views are one button at the toolbar's start, with room too; not in the legend")
+  @DisplayName(
+      "The row above the map starts with the tool's heading and its controls by name; the views'"
+          + " one button and the picture menu stand at its right end; the zoom floats over the map")
   @Test
   void viewsStartTheToolbar() throws Exception {
     // given
@@ -251,17 +276,36 @@ final class MapViewTest {
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenToolbar(1400);
+          toolbar.add(map.headingText().orElse(""));
           toolbar.addAll(toolbarTexts(map));
           inLegend.add(
               SwingUtilities.isDescendingFrom(
                   find(map, MapViewsBar.class), find(map, MapLegend.class)));
+          // Fit is among the zoom's buttons, which float over the map, below the row
+          final Component row = find(map, MapViewsBar.class).getParent().getParent();
+          inLegend.add(
+              all(map)
+                  .filter(c -> c instanceof AbstractButton b
+                      && "Fit the map (Ctrl+0)".equals(b.getToolTipText()))
+                  .anyMatch(c -> SwingUtilities.isDescendingFrom(c, row)));
         });
 
     // then
     assertThat(toolbar)
-        .as("left to right: the views' one button, then the tool's own, then the map's")
-        .startsWith("View: Game ▾", "Select", "Paint ▾", "Places ▾", "Draw borders");
-    assertThat(inLegend).as("the legend has only keys").containsExactly(false);
+        .as("the heading, then left to right the tool's own controls, then the views' one button"
+            + " and the picture menu")
+        .containsExactly(
+            "Territories · select",
+            "Select",
+            "Paint ▾",
+            "Places ▾",
+            "Borders",
+            "Reshape",
+            "View: Game ▾",
+            "▾");
+    assertThat(inLegend)
+        .as("the legend has only keys; the zoom is not in the row")
+        .containsExactly(false, false);
   }
 
   @DisplayName("Every icon of the toolbar means one thing: no glyph shows twice")
@@ -286,7 +330,7 @@ final class MapViewTest {
     // then: each glyph counts once
     final List<Icon> glyphs = icons.stream().distinct().toList();
     assertThat(glyphs)
-        .as("the Game view, Select, the brush, the pin, the pencil, Fit and the picture")
+        .as("Select, Paint's roller, the pin, Borders' pencil, Reshape, the Game view, the picture")
         .hasSize(7);
     assertThat(glyphs.stream().map(MapViewTest::painted))
         .as("and no two are drawn alike, eg the Game view is not the picture")
@@ -303,34 +347,356 @@ final class MapViewTest {
         .toList();
   }
 
-  @DisplayName("The map keeps its place when a mode's banner or the goal shows and hides")
+  @DisplayName(
+      "A badge on a color has words that read on it; an edit mode's badge is red again; a pill"
+          + " without a way out has no button, one with it has Stop")
   @Test
-  void mapStaysWhereItIs() throws Exception {
+  void badgeAndWayOutFollowTheMode() throws Exception {
     // given
-    final List<Integer> ys = new ArrayList<>();
-    final List<Integer> toolbarBottom = new ArrayList<>();
+    final Color land = new Color(0xE9DDB5);
+    final List<Object> badge = new ArrayList<>();
+    final List<Object> wayOut = new ArrayList<>();
 
     // when
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenToolbar(1400);
-          final Container row = find(map, MapViewsBar.class).getParent();
+          map.showPill("Paints land", land, TEXT, new JLabel());
+          final JLabel shown = map.bannerBadge().orElseThrow();
+          badge.add(shown.getText());
+          badge.add(shown.getBackground());
+          badge.add(Theme.contrast(shown.getForeground(), shown.getBackground()) >= 4.5);
+          wayOut.add(map.bannerButton().isPresent());
+          final boolean[] left = new boolean[1];
+          map.showPill("Places points", land, TEXT, new JLabel(), () -> left[0] = true);
+          wayOut.add(
+              map.bannerButton()
+                  .map(b -> b.getAccessibleContext().getAccessibleName())
+                  .orElse(""));
+          map.bannerButton().orElseThrow().doClick();
+          wayOut.add(left[0]);
+          wayOut.add(map.bannerText().isPresent());
+          map.showEditPill(TEXT, () -> {});
+          badge.add(map.bannerBadge().orElseThrow().getBackground());
+        });
+
+    // then
+    assertThat(badge)
+        .as("the badge on its color with words that read; an edit mode's badge red again")
+        .containsExactly("Paints land", land, true, Theme.getDangerColor());
+    assertThat(wayOut)
+        .as("no button for a tool that stays chosen; Stop for a mode, which leaves it and hides")
+        .containsExactly(false, "Stop", true, false);
+  }
+
+  @DisplayName(
+      "While a map is drawn the map keeps its place whatever the pill says, as the pill floats"
+          + " over it: one line, three lines, or none")
+  @Test
+  void mapStaysWhereItIsWhileDrawing() throws Exception {
+    // given
+    final List<Integer> ys = new ArrayList<>();
+    final List<Boolean> floats = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap();
+          map.setSize(900, 600);
+          map.startDrawing();
+          // twice, as the toolbar counts its lines in its layout
+          layOutAnew(map);
+          ys.add(mapTop(map));
+          map.showPill("Draws borders", Color.DARK_GRAY, TEXT, new JLabel());
+          layOutAnew(map);
+          ys.add(mapTop(map));
+          map.showPill(
+              "Draws borders", Color.DARK_GRAY, (TEXT + " ").repeat(12), new JLabel(), () -> {});
+          layOutAnew(map);
+          ys.add(mapTop(map));
+          final Rectangle pill = map.pillBounds().orElseThrow();
+          floats.add(pill.y > ys.getLast() - 16);
+          floats.add(pill.x >= 0 && pill.x + pill.width <= map.getWidth());
+          map.hideBanner();
+          layOutAnew(map);
+          ys.add(mapTop(map));
+        });
+
+    // then
+    assertThat(ys)
+        .as("without a pill, with one line, with a long sentence wrapped, and after: one place")
+        .containsOnly(ys.getFirst());
+    assertThat(floats)
+        .as("the pill lies over the map's room, inside it")
+        .containsExactly(true, true);
+  }
+
+  @DisplayName(
+      "In every tool the sheet lies in the middle of its room, and a click on it still finds the"
+          + " territory at that pixel; while a map is drawn too")
+  @Test
+  void sheetIsCenteredWhileDrawing() throws Exception {
+    // given
+    final List<String> clicked = new ArrayList<>();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapProject project = MapProject.newEmpty();
+          final BufferedImage picture = MapPictureTest.givenPicture();
+          project.loadPicture(picture, MapPicture.detect(picture));
+          final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+          map.useFor(MapMode.GAME, new JPanel(), clicked::add);
+          map.setSize(1200, 900);
+          final MapCanvas canvas = find(map, MapCanvas.class);
+          final String territory = MapXml.territories(project.game()).getFirst();
+          final Point center = project.getFiles().centers().get(territory);
+          layOut(map);
+          layOut(map);
+          final Point before = canvas.getLocation();
+          map.startDrawing();
+          layOut(map);
+          layOut(map);
+          // without the legend the room is higher: the same place across
+          seen.add(canvas.getX() == before.x);
+          final Container ground = canvas.getParent();
+          final double zoom = canvas.getZoom();
+          seen.add(canvas.getWidth() == (int) (picture.getWidth() * zoom));
+          seen.add(Math.abs(2 * canvas.getX() + canvas.getWidth() - ground.getWidth()) <= 1);
+          seen.add(canvas.getY() > 0);
+          // a click where the territory's center is drawn on the sheet
+          final Point at =
+              new Point((int) Math.round(center.x * zoom), (int) Math.round(center.y * zoom));
+          for (final int id :
+              new int[] {
+                MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED
+              }) {
+            canvas.dispatchEvent(
+                new MouseEvent(
+                    canvas,
+                    id,
+                    System.currentTimeMillis(),
+                    InputEvent.BUTTON1_DOWN_MASK,
+                    at.x,
+                    at.y,
+                    1,
+                    false,
+                    MouseEvent.BUTTON1));
+          }
+          seen.add(clicked.equals(List.of(territory)));
+          map.endDrawing();
+          layOut(map);
+          layOut(map);
+          seen.add(canvas.getLocation().equals(before));
+        });
+
+    // then
+    assertThat(seen)
+        .as("drawing or not, at one place: as big as the sheet at its zoom, in the middle across,"
+            + " below the top; the click finds its territory")
+        .containsExactly(true, true, true, true, true, true);
+  }
+
+  @DisplayName(
+      "While a map is drawn a fitted sheet lies clear of the pill above it and of the zoom box at"
+          + " its bottom right")
+  @Test
+  void fittedSheetIsFreeOfWhatFloats() throws Exception {
+    // given
+    final List<Boolean> free = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap();
+          map.useFor(MapMode.GAME, new JPanel(), territory -> {});
+          map.setSize(900, 600);
+          map.startDrawing();
+          map.showPill("Draws borders", Color.DARK_GRAY, TEXT, new JLabel());
+          layOutAnew(map);
+          final MapCanvas canvas = find(map, MapCanvas.class);
+          canvas.zoomToFit();
+          layOutAnew(map);
+          final Rectangle sheet =
+              SwingUtilities.convertRectangle(canvas.getParent(), canvas.getBounds(), map);
+          final Component zoom = givenZoomButton(map).getParent();
+          final Component badge = map.bannerBadge().orElseThrow();
+          free.add(
+              !sheet.intersects(
+                  SwingUtilities.convertRectangle(zoom.getParent(), zoom.getBounds(), map)));
+          free.add(
+              sheet.y
+                  >= SwingUtilities.convertPoint(badge, 0, badge.getHeight(), map).y);
+          // across it would reach under the zoom box: only its height keeps it clear
+          free.add(
+              sheet.x + sheet.width
+                  > SwingUtilities.convertPoint(zoom, 0, 0, map).x);
+        });
+
+    // then
+    assertThat(free)
+        .as("the sheet does not lie under the zoom box nor under the pill, though as wide")
+        .containsExactly(true, true, true);
+  }
+
+  @DisplayName(
+      "While a map is drawn a drag that starts on the grey ground beside the sheet moves the map"
+          + " and reaches no tool")
+  @Test
+  void dragOnTheGroundMovesTheMap() throws Exception {
+    // given
+    final List<String> clicked = new ArrayList<>();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap();
+          map.useFor(MapMode.GAME, new JPanel(), clicked::add);
+          map.setSize(500, 900);
+          map.startDrawing();
+          layOutAnew(map);
+          final MapCanvas canvas = find(map, MapCanvas.class);
+          // 800 x 600: wider than its room, less high
+          canvas.zoomBy(2 / canvas.getZoom());
+          layOutAnew(map);
+          final Container ground = canvas.getParent();
+          final JViewport viewport = (JViewport) ground.getParent();
+          seen.add(canvas.getY() > 10);
+          final int before = viewport.getViewPosition().x;
+          int x = 300;
+          for (final int id :
+              new int[] {
+                MouseEvent.MOUSE_PRESSED,
+                MouseEvent.MOUSE_DRAGGED,
+                MouseEvent.MOUSE_RELEASED,
+                MouseEvent.MOUSE_CLICKED
+              }) {
+            x -= id == MouseEvent.MOUSE_DRAGGED ? 120 : 0;
+            ground.dispatchEvent(
+                new MouseEvent(
+                    ground,
+                    id,
+                    System.currentTimeMillis(),
+                    InputEvent.BUTTON1_DOWN_MASK,
+                    x,
+                    5,
+                    x,
+                    5,
+                    1,
+                    false,
+                    MouseEvent.BUTTON1));
+          }
+          seen.add(viewport.getViewPosition().x - before);
+        });
+
+    // then
+    assertThat(seen)
+        .as("the ground shows above the sheet; a drag 120 px to the left there scrolls the map by it")
+        .containsExactly(true, 120);
+    assertThat(clicked).as("no click reaches the tool from the ground").isEmpty();
+  }
+
+  @DisplayName(
+      "Zoomed out, where the game's name font is too small to read, the territories' names show"
+          + " at a readable size: none over another, none much wider than its territory, worked"
+          + " out once per zoom and change; at 100 % the names are the game's own")
+  @Test
+  void namesAreReadableZoomedOut() throws Exception {
+    // given
+    final List<List<PlacedName>> seen = new ArrayList<>();
+    final List<Boolean> kept = new ArrayList<>();
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = MapPictureTest.givenPicture();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          project.loadPicture(picture, MapPicture.detect(picture));
+          final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+          map.useFor(MapMode.GAME, new JPanel(), territory -> {});
+          map.setSize(1200, 900);
+          layOut(map);
+          final MapCanvas canvas = find(map, MapCanvas.class);
+          for (final double zoom : new double[] {1, 0.5, 0.1}) {
+            canvas.zoomBy(zoom / canvas.getZoom());
+            seen.add(canvas.readableNames());
+          }
+          canvas.zoomBy(0.5 / canvas.getZoom());
+          final List<PlacedName> first = canvas.readableNames();
+          kept.add(canvas.readableNames() == first);
+          project.editFiles(files -> files.withProperty("changed", "since"));
+          kept.add(canvas.readableNames() == first);
+        });
+
+    // then
+    assertThat(seen.get(0)).as("at 100 % the game's own names are drawn").isEmpty();
+    final List<PlacedName> half = seen.get(1);
+    assertThat(half.stream().map(PlacedName::name))
+        .as("at 50 % the land's names show, each once")
+        .isNotEmpty()
+        .doesNotHaveDuplicates()
+        .allMatch(name -> MapXml.territories(project.game()).contains(name));
+    for (int i = 0; i < half.size(); i++) {
+      for (int j = i + 1; j < half.size(); j++) {
+        assertThat(half.get(i).box().intersects(half.get(j).box()))
+            .as("%s and %s keep apart", half.get(i).name(), half.get(j).name())
+            .isFalse();
+      }
+      final Rectangle area =
+          project.getFiles().polygons().get(half.get(i).name()).getFirst().getBounds();
+      assertThat(half.get(i).box().getWidth())
+          .as("%s is not much wider than its territory on screen", half.get(i).name())
+          .isLessThanOrEqualTo(1.5 * area.width * 0.5 + 8);
+    }
+    assertThat(seen.get(2)).as("at 10 % no name fits its territory: none shows").isEmpty();
+    assertThat(kept)
+        .as("the same list while nothing changed; made anew after a change")
+        .containsExactly(true, false);
+  }
+
+  @DisplayName(
+      "In every tool the map keeps its place when a mode's pill or the goal shows and hides: they"
+          + " float over it, right under the toolbar's one row")
+  @Test
+  void mapStaysWhereItIs() throws Exception {
+    // given
+    final List<Integer> ys = new ArrayList<>();
+    final List<Integer> toolbarBottom = new ArrayList<>();
+    final List<Boolean> goalInPill = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenToolbar(1400);
+          final Container row = find(map, MapViewsBar.class).getParent().getParent();
           toolbarBottom.add(SwingUtilities.convertPoint(row, 0, row.getHeight(), map).y);
           ys.add(mapTop(map));
-          map.showBanner(TEXT, () -> {});
+          map.showNote(TEXT, () -> {});
           ys.add(mapTop(map));
-          map.showEditBanner(TEXT, () -> {});
+          map.showEditPill(TEXT, () -> {});
           ys.add(mapTop(map));
           map.showStep(MapGuide.Step.Id.NATIONS);
           ys.add(mapTop(map));
+          layOutAnew(map);
+          final Rectangle pill = map.pillBounds().orElseThrow();
+          final GoalStrip goal = find(map, GoalStrip.class);
+          goalInPill.add(
+              pill.contains(
+                  SwingUtilities.convertRectangle(goal.getParent(), goal.getBounds(), map)));
+          goalInPill.add(pill.x >= 0 && pill.x + pill.width <= map.getWidth());
           map.hideBanner();
           ys.add(mapTop(map));
         });
 
     // then
     assertThat(ys)
-        .as("without a banner, with one, in an edit mode, with the goal, and after: one place")
-        .containsOnly(toolbarBottom.getFirst() + MapView.BANNER_HEIGHT);
+        .as("without a pill, with one, in an edit mode, with the goal, and after: one place")
+        .containsOnly(toolbarBottom.getFirst());
+    assertThat(goalInPill)
+        .as("the goal's line has its place in the pill, above the sentence, inside the view")
+        .containsExactly(true, true);
   }
 
   /** Where the map's frame, its scroll pane, starts in the view once that is laid out again. */
@@ -341,11 +707,13 @@ final class MapViewTest {
     return SwingUtilities.convertPoint(canvas.getParent().getParent(), 0, 0, map).y;
   }
 
-  @DisplayName("At 1280 px the tools keep their names beside the views' button, none is cut")
+  @DisplayName("At 1280 px every tool fits beside the views' button by its name, none is cut")
   @Test
   void narrowToolbarCutsNothing() throws Exception {
     // given
     final List<String> toolbar = new ArrayList<>();
+    final List<String> withBrush = new ArrayList<>();
+    final List<String> borders = new ArrayList<>();
     final List<Boolean> fits = new ArrayList<>();
 
     // when
@@ -357,17 +725,45 @@ final class MapViewTest {
                   final MapView map = givenToolbar(734);
                   toolbar.addAll(toolbarTexts(map));
                   fits.add(cutNothing(map));
+                  // and with a brush chosen, when Paint says what it paints
+                  final MapProject project = MapProject.newEmpty();
+                  final BufferedImage picture = MapPictureTest.givenPicture();
+                  project.loadPicture(picture, MapPicture.detect(picture));
+                  project.addNation("Red");
+                  final MapView painting = new MapView(project, () -> {}, () -> {}, () -> {});
+                  final TerritoriesEditor editor = new TerritoriesEditor(project, painting);
+                  editor.showing();
+                  editor.paintOwner("Red");
+                  painting.setSize(734, 600);
+                  layOutAnew(painting);
+                  withBrush.addAll(toolbarTexts(painting));
+                  fits.add(cutNothing(painting));
+                  // and with Borders on, whose seven tools have the row to themselves
+                  toolbarButton(painting, "Borders").doClick();
+                  layOutAnew(painting);
+                  borders.addAll(toolbarTexts(painting));
+                  fits.add(cutNothing(painting));
                 }));
 
     // then
-    assertThat(fits).as("every control whole, none over another").containsExactly(true);
+    assertThat(fits)
+        .as("every control whole, none over another")
+        .containsExactly(true, true, true);
     // which names still fit at this width depends on the font: wider ones, eg on Linux, drop more
     assumeTrue(
         System.getProperty("os.name").startsWith("Windows"),
         "the width is the one of Windows' fonts");
     assertThat(toolbar)
-        .as("one button for the views, so Select, Paint, Places and Draw borders stay named")
-        .startsWith("View: Game ▾", "Select", "Paint ▾", "Places ▾", "Draw borders");
+        .as("the tool's five controls by their names, the views' button named too")
+        .containsExactly(
+            "Select", "Paint ▾", "Places ▾", "Borders", "Reshape", "View: Game ▾", "▾");
+    assertThat(withBrush)
+        .as("with an owner brush on, Paint says so and the names still fit")
+        .containsExactly(
+            "Select", "Paint: Owner ▾", "Places ▾", "Borders", "Reshape", "View: Game ▾", "▾");
+    assertThat(borders)
+        .as("Borders' seven tools by name, as in Draw; the views and picture menu make room")
+        .containsExactly("Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser");
   }
 
   @DisplayName("Shorter of room the tool's modes show only their glyphs too, nothing is cut")
@@ -385,7 +781,9 @@ final class MapViewTest {
                 () -> {
                   // narrower than any window lets the map be beside a panel, eg a dragged divider
                   final MapView map = givenToolbar(470);
-                  toolbar.addAll(toolbarTexts(map));
+                  for (final String mode : List.of("Select", "Paint", "Places")) {
+                    toolbar.add(toolbarButton(map, mode).getText());
+                  }
                   final AbstractButton button = toolbarButton(map, "Select");
                   select.add(button.getIcon());
                   select.add(button.getToolTipText());
@@ -399,8 +797,8 @@ final class MapViewTest {
         System.getProperty("os.name").startsWith("Windows"),
         "the width is the one of Windows' fonts");
     assertThat(toolbar)
-        .as("the views' button, then glyphs only, Paint and Places with their arrows")
-        .startsWith("View: Game ▾", "", "▾", "▾", "");
+        .as("glyphs only, Paint and Places with their arrows")
+        .containsExactly("", "▾", "▾");
     assertThat(select)
         .as("Select as its glyph, named in its tool tip")
         .containsExactly(
@@ -408,7 +806,9 @@ final class MapViewTest {
             "Select: a click on the map chooses the territory");
   }
 
-  @DisplayName("On a very narrow map the toolbar wraps: the map's tools stay whole and reachable")
+  @DisplayName(
+      "On a very narrow map the toolbar wraps: the views and the picture menu stay whole and"
+          + " reachable on a line of their own")
   @Test
   void narrowestToolbarWraps() throws Exception {
     // given
@@ -425,15 +825,16 @@ final class MapViewTest {
                   fits.add(cutNothing(map));
                   fits.add(
                       toolbarButtons(map).stream()
-                          .anyMatch(b -> "Fit the map (Ctrl+0)".equals(b.getToolTipText())));
-                  rowHeight.add(find(map, MapViewsBar.class).getParent().getHeight());
+                          .anyMatch(b -> "Map picture".equals(b.getToolTipText())));
+                  rowHeight.add(
+                      find(map, MapViewsBar.class).getParent().getParent().getHeight());
                 }));
 
     // then
     assertThat(fits)
-        .as("every control whole, none over another; Fit among them")
+        .as("every control whole, none over another; the picture menu among them")
         .containsExactly(true, true);
-    assertThat(rowHeight.getFirst()).as("more than one line").isGreaterThan(48);
+    assertThat(rowHeight.getFirst()).as("more than one line").isGreaterThan(60);
   }
 
   @DisplayName("While Connections has the map there is no view button; another tool has it again")
@@ -617,7 +1018,9 @@ final class MapViewTest {
     assertThat(cut).as("every control inside the toolbar").isEmpty();
   }
 
-  @DisplayName("The toolbar stands out: about 46 px high, its controls 32 px")
+  @DisplayName(
+      "The toolbar is one row of 56 px with a line under it, its tools 36 px, the views' button"
+          + " and the picture menu a step smaller")
   @Test
   void toolbarIsTall() throws Exception {
     // given
@@ -627,14 +1030,15 @@ final class MapViewTest {
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenToolbar(1400);
-          heights.add(find(map, MapViewsBar.class).getParent().getHeight());
+          heights.add(find(map, MapViewsBar.class).getParent().getParent().getHeight());
           toolbarButtons(map).forEach(button -> heights.add(button.getHeight()));
         });
 
     // then
-    assertThat(heights.getFirst()).as("the row").isBetween(44, 48);
-    assertThat(heights.subList(1, heights.size()))
-        .as("its buttons and toggles")
+    assertThat(heights.getFirst()).as("the row").isBetween(54, 58);
+    assertThat(heights.subList(1, 6)).as("the tool's five controls").containsOnly(36);
+    assertThat(heights.subList(6, heights.size()))
+        .as("the views' button and the picture menu")
         .isNotEmpty()
         .containsOnly(32);
   }
@@ -792,7 +1196,8 @@ final class MapViewTest {
         .orElseThrow();
   }
 
-  @DisplayName("A banner with something to choose and its own verb, its text replaced on a call")
+  @DisplayName(
+      "A pill with something to choose and Cancel as its way out, its text replaced on a call")
   @Test
   void bannerWithExtraAndVerb() throws Exception {
     final List<Object> seen = new ArrayList<>();
@@ -802,9 +1207,11 @@ final class MapViewTest {
         () -> {
           final MapView map = givenMap();
           final JComboBox<String> pictures = new JComboBox<>(new String[] {"tree.png"});
-          map.showBanner("Click to place.", Optional.of(pictures), "Cancel", () -> done.add("x"));
+          map.showPill(
+              "Places", Color.DARK_GRAY, "Click to place.", pictures, "Cancel", () -> done.add("x"));
           seen.add(shownComponent(map, pictures));
-          map.showBanner(TEXT, Optional.empty(), "Cancel", () -> done.add("cancelled"));
+          map.showPill(
+              "Places", Color.DARK_GRAY, TEXT, new JLabel(), "Cancel", () -> done.add("cancelled"));
           seen.add(map.bannerText().orElseThrow());
           seen.add(shownComponent(map, pictures));
           button(map, "Cancel").orElseThrow().doClick();
@@ -829,6 +1236,79 @@ final class MapViewTest {
     return true;
   }
 
+  @DisplayName(
+      "Every tool on the map says above it which tool it is and what it does there; a mode's word"
+          + " follows only the tool that has the map")
+  @Test
+  void eachToolHasItsHeading() throws Exception {
+    // given
+    final List<String> headings = new ArrayList<>();
+    final List<Boolean> pills = new ArrayList<>();
+    final List<Boolean> lines = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapProject project = MapProject.newEmpty();
+          final BufferedImage picture = MapPictureTest.givenPicture();
+          project.loadPicture(picture, MapPicture.detect(picture));
+          final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+          final TerritoriesEditor territories = new TerritoriesEditor(project, map);
+          final ConnectionsEditor connections = new ConnectionsEditor(project, map);
+          final String first = MapXml.territories(project.game()).getFirst();
+          final java.util.function.BooleanSupplier thinLine =
+              () ->
+                  all(map)
+                      .anyMatch(
+                          c ->
+                              c instanceof JPanel
+                                  && c.isVisible()
+                                  && c.getPreferredSize().width == 1);
+          territories.showing();
+          headings.add(map.headingText().orElse(""));
+          lines.add(thinLine.getAsBoolean());
+          connections.showing();
+          headings.add(map.headingText().orElse(""));
+          connections.click(first);
+          headings.add(map.headingText().orElse(""));
+          pills.add(
+              map.bannerBadge().filter(b -> "Edit mode".equals(b.getText())).isPresent());
+          pills.add(
+              map.bannerButton()
+                  .filter(b -> "Stop".equals(b.getAccessibleContext().getAccessibleName()))
+                  .isPresent());
+          // Territories, hidden, hears of a change: the heading stays Connections'
+          territories.show(first);
+          headings.add(map.headingText().orElse(""));
+          new CanalsEditor(project, map).showing();
+          headings.add(map.headingText().orElse(""));
+          new NationsEditor(project, map).showing();
+          headings.add(map.headingText().orElse(""));
+          lines.add(thinLine.getAsBoolean());
+          map.useFor(MapMode.GAME, new JPanel(), territory -> {});
+          headings.add(map.headingText().orElse("none"));
+        });
+
+    // then
+    assertThat(headings)
+        .as("Territories, Connections before and with a territory chosen, still Connections',"
+            + " Canals, Nations; none for a tool that says itself what it is, eg Draw")
+        .containsExactly(
+            "Territories · select",
+            "Connections · click a territory",
+            "Connections · connect and part",
+            "Connections · connect and part",
+            "Canals · click a canal's territories",
+            "Nations · who owns what",
+            "none");
+    assertThat(pills)
+        .as("Connections' connecting is an edit mode with × named Stop")
+        .containsExactly(true, true);
+    assertThat(lines)
+        .as("a thin line parts Territories' heading from its controls; Nations has none")
+        .containsExactly(true, false);
+  }
+
   @DisplayName("A mode's banner shows until another tool takes the map")
   @Test
   void useForHidesTheBanner() throws Exception {
@@ -837,7 +1317,7 @@ final class MapViewTest {
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenMap();
-          map.showBanner(TEXT, () -> {});
+          map.showNote(TEXT, () -> {});
           shown.add(bannerShown(map));
           map.useFor(MapMode.GAME, new JPanel(), territory -> {});
           shown.add(bannerShown(map));
@@ -855,7 +1335,7 @@ final class MapViewTest {
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenMap();
-          map.showBanner(TEXT, () -> done.add("done"));
+          map.showNote(TEXT, () -> done.add("done"));
           pressEscape(map);
           shown.add(bannerShown(map));
           pressEscape(map);
@@ -879,7 +1359,7 @@ final class MapViewTest {
           final MapView map = givenMap();
           map.showStep(MapGuide.Step.Id.NATIONS);
           seen.add(map.bannerText().orElseThrow());
-          map.showBanner(TEXT, () -> {});
+          map.showNote(TEXT, () -> {});
           seen.add(map.goalStep().orElseThrow());
           map.hideBanner();
           seen.add(map.goalText().isPresent());
@@ -905,9 +1385,9 @@ final class MapViewTest {
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenMap();
-          map.showEditBanner(TEXT, () -> {});
+          map.showEditPill(TEXT, () -> {});
           seen.add(editBadgeShown(map));
-          map.showBanner(TEXT, () -> {});
+          map.showNote(TEXT, () -> {});
           seen.add(editBadgeShown(map));
         });
 
@@ -916,8 +1396,7 @@ final class MapViewTest {
   }
 
   private static boolean editBadgeShown(final MapView map) {
-    return labels(button(map, "Done").orElseThrow().getParent().getParent())
-        .anyMatch(l -> "Edit mode".equals(l.getText()));
+    return map.bannerBadge().filter(badge -> "Edit mode".equals(badge.getText())).isPresent();
   }
 
   private static Stream<JLabel> labels(final Component in) {
@@ -927,27 +1406,40 @@ final class MapViewTest {
         : self;
   }
 
-  @DisplayName("Short of room the banner cuts its text, never the control after it")
+  @DisplayName("Short of room the pill wraps its text, never cuts the control after it")
   @Test
   void narrowBannerKeepsItsControls() throws Exception {
     // given
     final List<Integer> widths = new ArrayList<>();
+    final List<Boolean> inside = new ArrayList<>();
     final JComboBox<String> pictures = new JComboBox<>(new String[] {"a_long_picture_name.png"});
 
     // when
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenMap();
-          map.showBanner(TEXT.repeat(5), Optional.of(pictures), "Done", () -> {});
+          map.showPill("Places", Color.DARK_GRAY, TEXT.repeat(5), pictures, () -> {});
           map.setSize(500, 400);
-          layOut(map);
+          layOutAnew(map);
           widths.add(pictures.getWidth());
+          // and with fields too wide to stand beside any sentence: they go below it
+          final JPanel many = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0));
+          many.add(new JComboBox<>(new String[] {"a_long_picture_name.png"}));
+          many.add(new JButton("Make territories"));
+          map.showPill("Edits the picture", Color.DARK_GRAY, TEXT, many, () -> {});
+          layOutAnew(map);
+          final Rectangle pill = map.pillBounds().orElseThrow();
+          inside.add(pill.x >= -20 && pill.x + pill.width <= 520);
+          inside.add(many.getWidth() == many.getPreferredSize().width);
         });
 
     // then
     assertThat(widths)
         .as("the picture box keeps its width")
         .containsExactly(pictures.getPreferredSize().width);
+    assertThat(inside)
+        .as("the pill stays in the view, its fields whole under the sentence")
+        .containsExactly(true, true);
   }
 
   @DisplayName("An opened map is fitted once its view has a size, at most at 100 %, then left")

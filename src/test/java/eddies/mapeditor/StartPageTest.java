@@ -32,7 +32,7 @@ final class StartPageTest {
   @Test
   void offersAbout() {
     // given
-    final StartPage page = new StartPage(() -> {}, () -> {}, () -> {}, game -> {}, List.of());
+    final StartPage page = givenStartPage(List.of());
 
     // when
     final List<String> buttons = buttonTexts(page);
@@ -41,19 +41,25 @@ final class StartPageTest {
     assertThat(buttons).as("the way to About before a map is open").contains("About ›");
   }
 
-  @DisplayName("The start page has three cards side by side: Open, New and Draw a map")
+  @DisplayName(
+      "The start page has four cards side by side: Open, New, Draw a map and the tutorial")
   @Test
-  void threeCards() {
+  void fourCards() {
     // given
-    final StartPage page = new StartPage(() -> {}, () -> {}, () -> {}, game -> {}, List.of());
+    final StartPage page = givenStartPage(List.of());
 
     // when
     final List<Component> cards = cards(page);
 
     // then
     assertThat(cards.stream().map(card -> card.getAccessibleContext().getAccessibleName()))
-        .as("the three ways to start")
-        .containsExactly("Open a map…", "New map…", "Draw a map…");
+        .as("the four ways to start")
+        .containsExactly("Open a map…", "New map…", "Draw a map…", "Your first map…");
+  }
+
+  private static StartPage givenStartPage(final List<Path> recentGames) {
+    return new StartPage(
+        () -> {}, () -> {}, () -> {}, () -> {}, game -> {}, game -> {}, recentGames);
   }
 
   /** The panels that act as buttons, named for screen readers. */
@@ -84,7 +90,7 @@ final class StartPageTest {
 
   /** The page's one column, laid out in a 1440 x 900 window. */
   private static Component givenColumnLaidOut(final List<Path> recentGames) {
-    final StartPage page = new StartPage(() -> {}, () -> {}, () -> {}, game -> {}, recentGames);
+    final StartPage page = givenStartPage(recentGames);
     page.setSize(1424, 861);
     page.doLayout();
     return page.getComponent(0);

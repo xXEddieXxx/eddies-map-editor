@@ -140,55 +140,10 @@ final class TerritoryGridTest {
     assertThat(shape.cells()).as("stopped just past the limit").isEqualTo(GridChoice.MAX_CELLS + 1);
   }
 
-  @DisplayName("The borders are drawn into the picture as black lines; the rest stays")
-  @Test
-  void drawsTheBorders() {
-    final BufferedImage picture = new BufferedImage(100, 60, BufferedImage.TYPE_INT_RGB);
-    final Graphics2D g = picture.createGraphics();
-    g.setColor(Color.WHITE);
-    g.fillRect(0, 0, 100, 60);
-    g.dispose();
-    final DetectedMap grid = TerritoryGrid.grid(SIZE, Pattern.SQUARES, 20);
-
-    final BufferedImage drawn = TerritoryGrid.withBorders(picture, grid);
-
-    assertThat(new Color(drawn.getRGB(20, 10))).as("on a border").isEqualTo(Color.BLACK);
-    assertThat(new Color(drawn.getRGB(40, 30))).as("on a border").isEqualTo(Color.BLACK);
-    assertThat(new Color(drawn.getRGB(10, 10))).as("inside a cell").isEqualTo(Color.WHITE);
-    assertThat(new Color(picture.getRGB(20, 10)))
-        .as("the picture given stays")
-        .isEqualTo(Color.WHITE);
-  }
-
-  @DisplayName("The grid replaces the map's territories as one step, which Undo takes back")
-  @Test
-  void isOneStep() {
-    final MapProject project = MapProject.newEmpty();
-    final BufferedImage picture = MapPictureTest.givenPicture();
-    project.loadPicture(picture, MapPicture.detect(picture));
-    final List<String> found = MapXml.territories(project.game());
-    final Dimension size = new Dimension(picture.getWidth(), picture.getHeight());
-    final DetectedMap grid = TerritoryGrid.grid(size, Pattern.HEX_ROWS, 50);
-
-    project.loadPicture(TerritoryGrid.withBorders(picture, grid), grid);
-
-    assertThat(MapXml.territories(project.game()))
-        .as("the cells are the territories")
-        .isEqualTo(names(grid));
-    assertThat(project.getFiles().polygons().keySet()).isEqualTo(Set.copyOf(names(grid)));
-    assertThat(project.getFiles().centers()).hasSize(grid.territories().size());
-    assertThat(MapXml.connections(project.game()))
-        .as("the connections too")
-        .hasSize(grid.connections().size());
-    assertThat(found).as("the picture's own areas were found before").isNotEmpty();
-    project.undo();
-    assertThat(MapXml.territories(project.game())).as("undone").isEqualTo(found);
-  }
-
   @DisplayName("The choice counts the cells for a width or a number of columns, refuses too few")
   @Test
   void dialogCounts() {
-    final GridChoice dialog = new GridChoice(SIZE);
+    final GridChoice dialog = givenChoice(SIZE);
 
     dialog.setCellWidth(20);
     assertThat(dialog.resultText())
@@ -210,7 +165,7 @@ final class TerritoryGridTest {
   @Test
   void choiceFollowsSheet() {
     // given
-    final GridChoice choice = new GridChoice(new Dimension(1600, 1000));
+    final GridChoice choice = givenChoice(new Dimension(1600, 1000));
 
     // when
     choice.setPattern(Pattern.HEX_COLUMNS);
@@ -256,5 +211,11 @@ final class TerritoryGridTest {
                     b.center().distanceSq(size.width / 2.0, size.height / 2.0)))
         .map(DetectedTerritory::name)
         .orElseThrow();
+  }
+
+  // the wizard's choice: every pattern but squares with diagonals
+  private static GridChoice givenChoice(final Dimension size) {
+    return new GridChoice(
+        size, java.util.EnumSet.complementOf(java.util.EnumSet.of(Pattern.SQUARES_DIAGONAL)), "territories");
   }
 }

@@ -1,5 +1,6 @@
 package eddies.mapeditor;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -13,9 +14,9 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
-import java.awt.geom.Area;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -23,9 +24,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.prefs.Preferences;
 import java.util.stream.Stream;
@@ -162,8 +165,8 @@ class RedrawDialog {
         strokes.isEmpty()
             ? " Cancel changes nothing."
             : whyOff.values().stream().anyMatch(why -> !why.isEmpty())
-                ? " Cancel keeps your lines: close a gap in Draw borders and make territories"
-                    + " again."
+                ? " Cancel keeps your lines: close a gap with a border tool and make"
+                    + " territories again."
                 : " Cancel keeps your lines.";
     final Map<DetectedTerritory, String> names = names(project, from, redrawn, whyOff);
     final String nothing =
@@ -266,10 +269,15 @@ class RedrawDialog {
 
   /**
    * On a map without territories yet, eg Done after drawing, every area is taken, so instead of
-   * cards a name field per area, land and sea zones apart, each in reading order; a field's area
-   * shows beside the list while it has the focus. Land is named by labels and Draw's names
+   * cards one line that counts what Done makes and how many territories have no name yet, then
+   * the names in two lists, apart: Land, those without a name first, then from A to Z, and Sea
+   * zones as they lie, under the prefix their numbered ones are named by, so a prefix typed anew
+   * is seen to rename them. Beside each other where the dialog has the room, else land above. A
+   * field's area shows beside the lists while it has the focus. Land is named by Draw's names
    * ({@link #wanted}), else "Territory n"; sea zones too, else the prefix field's "Sea Zone n",
-   * which renames every such name not typed over.
+   * which renames every such name not typed over. A territory of several areas, eg an island
+   * joined in Draw, says so, in the summary and in its row. A row is made when it first comes
+   * into view, as a map may have thousands of areas.
    */
   private static Content nameList(
       final MapProject project, final MapFiles from, final Redrawn redrawn) {
@@ -277,10 +285,455 @@ class RedrawDialog {
     final Map<DetectedTerritory, String> wanted = wanted(from, redrawn);
     final List<DetectedTerritory> areas =
         redrawn.groups().stream().flatMap(group -> group.added().stream()).toList();
-    final List<DetectedTerritory> land = inReadingOrder(ofKind(areas, false), picture);
-    final List<DetectedTerritory> sea = inReadingOrder(ofKind(areas, true), picture);
-    // the names wanted first, so they keep their plain form
-    final List<String> given = new ArrayList<>();
+    final Proposed proposed = proposed(project, wanted, areas, picture.getHeight());
+    final List<Named> all =
+        Stream.concat(proposed.land().stream(), proposed.sea().stream())
+            .map(
+                a ->
+                    new Named(
+                        proposed.partsOf(a), proposed.named().get(a), !wanted.containsKey(a)))
+            .toList();
+    final List<Named> unnamedLand = all.stream().filter(n -> n.numbered && !n.sea()).toList();
+    final List<Named> unnamedSea = all.stream().filter(n -> n.numbered && n.sea()).toList();
+    final List<Named> named =
+        all.stream()
+            .filter(n -> !n.numbered)
+            .sorted(Comparator.comparing(n -> n.name, String.CASE_INSENSITIVE_ORDER))
+            .toList();
+    final JLabel preview = new JLabel();
+    preview.setPreferredSize(new Dimension(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT));
+    preview.setVerticalAlignment(JLabel.TOP);
+    final Runnable check = () -> showNames(project, all);
+    final Function<Named, Row> row = n -> new Row(() -> nameRow(n, picture, preview, check));
+    // what needs a name on top, then the named from A to Z
+    final LazyRows land = new LazyRows();
+    land.show(
+        Stream.concat(unnamedLand.stream(), named.stream().filter(n -> !n.sea())).map(row).toList());
+    // every sea zone as it lies, so a new prefix is seen to rename the numbered ones
+    final LazyRows sea = new LazyRows();
+    sea.show(all.stream().filter(Named::sea).map(row).toList());
+    final List<JComponent> lists = new ArrayList<>();
+    if (!proposed.land().isEmpty()) {
+      lists.add(
+          listed(
+              heading("Land (" + proposed.land().size() + ")", 0), Optional.empty(), land));
+    }
+    if (!proposed.sea().isEmpty()) {
+      lists.add(
+          listed(
+              heading("Sea zones (" + proposed.sea().size() + ")", 0),
+              unnamedSea.isEmpty()
+                  ? Optional.empty()
+                  : Optional.of(prefixRow(project, unnamedSea, all, check)),
+              sea));
+    }
+    all.stream()
+        .filter(n -> n.numbered)
+        .findFirst()
+        .or(() -> all.stream().findFirst())
+        .ifPresent(n -> preview.setIcon(thumbnail(picture, n.outlines(), List.of())));
+    final boolean drawnHere = from.picture().equals(redrawn.files().picture());
+    final int unnamed = unnamedLand.size();
+    // numbered sea zones are usual: said, not asked for
+    final String numbered =
+        unnamedSea.isEmpty()
+            ? ""
+            : unnamedSea.size() == proposed.sea().size()
+                ? unnamedSea.size() == 1 ? "the sea zone is numbered" : "the sea zones are numbered"
+                : count(unnamedSea.size(), "sea zone is numbered", "sea zones are numbered");
+    final JPanel summary = new JPanel();
+    summary.setLayout(new BoxLayout(summary, BoxLayout.Y_AXIS));
+    summary.setOpaque(false);
+    summary.add(
+        leftAligned(
+            wrapped(
+                count(proposed.land().size(), "territory", "territories")
+                    + " and "
+                    + count(proposed.sea().size(), "sea zone", "sea zones")
+                    + ". "
+                    + (unnamed == 0
+                        ? numbered.isEmpty()
+                            ? "All are named."
+                            : "All territories are named; " + numbered + "."
+                        : (unnamed == 1 ? "1 territory has" : unnamed + " territories have")
+                            + " no name yet: name "
+                            + (unnamed == 1 ? "it" : "them")
+                            + " here or later in Territories.")
+                    + (drawnHere && !project.drawnStrokes().isEmpty()
+                        ? " Cancel keeps your lines."
+                        : " Cancel changes nothing."),
+                WIDTH)));
+    final List<String> joined =
+        all.stream()
+            .filter(n -> n.parts.size() > 1)
+            .map(n -> n.name + " (" + n.parts.size() + " parts)")
+            .toList();
+    if (!joined.isEmpty()) {
+      summary.add(Box.createVerticalStrut(Theme.GAP_XS));
+      summary.add(
+          leftAligned(
+              wrapped(
+                  "Areas of one name become one territory: "
+                      + String.join(", ", joined.subList(0, Math.min(MOST_JOINED, joined.size())))
+                      + (joined.size() > MOST_JOINED
+                          ? " and " + (joined.size() - MOST_JOINED) + " more."
+                          : "."),
+                  WIDTH)));
+    }
+    final JPanel root = new JPanel(new BorderLayout(Theme.GAP_M, Theme.GAP_M));
+    root.setOpaque(false);
+    root.add(summary, BorderLayout.NORTH);
+    root.add(
+        new Lists(lists, MAX_HEIGHT - summary.getPreferredSize().height - Theme.GAP_M),
+        BorderLayout.CENTER);
+    root.add(preview, BorderLayout.EAST);
+    check.run();
+    return new Content(
+        root,
+        () -> all.stream().filter(n -> n.refused).map(n -> n.name).findFirst(),
+        () -> {
+          // every area of a territory is added under its one name, so Done makes one of them
+          final Map<DetectedTerritory, DetectedTerritory> added = new LinkedHashMap<>();
+          all.forEach(
+              n ->
+                  n.parts.forEach(
+                      part ->
+                          added.put(
+                              part,
+                              new DetectedTerritory(
+                                  n.name, part.water(), part.outlines(), part.center()))));
+          return new RedrawChoices(added, Map.of(), Set.of());
+        },
+        () -> {},
+        () -> {});
+  }
+
+  // how many joined territories the summary names
+  private static final int MOST_JOINED = 6;
+  // a list of names: its field with the note after it, eg "2 parts"
+  private static final int LIST_WIDTH = 330;
+
+  /** A list under its heading, the sea zones' under their prefix too; it scrolls by itself. */
+  private static JComponent listed(
+      final JComponent heading, final Optional<JComponent> above, final LazyRows rows) {
+    final JScrollPane scroll = SwingComponents.newJScrollPane(rows);
+    scroll.setBorder(BorderFactory.createEmptyBorder());
+    scroll.getVerticalScrollBar().setUnitIncrement(rows.rowHeight);
+    scroll.getViewport().addChangeListener(e -> rows.makeIn(scroll.getViewport().getViewRect()));
+    final JPanel top = new JPanel();
+    top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+    top.setOpaque(false);
+    top.add(leftAligned(heading));
+    above.ifPresent(part -> top.add(leftAligned(part)));
+    final JPanel list = new JPanel(new BorderLayout(0, Theme.GAP_XS));
+    list.setOpaque(false);
+    list.add(top, BorderLayout.NORTH);
+    list.add(scroll, BorderLayout.CENTER);
+    return list;
+  }
+
+  /**
+   * Done's lists, land left and sea zones right where they have the room beside each other, else
+   * one under the other; as high as the longer one, up to a height they scroll from.
+   */
+  private static final class Lists extends JPanel {
+    @java.io.Serial private static final long serialVersionUID = 1L;
+    private final int most;
+
+    Lists(final List<JComponent> lists, final int most) {
+      super(null);
+      this.most = most;
+      setOpaque(false);
+      lists.forEach(this::add);
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+      int high = 0;
+      for (final Component list : getComponents()) {
+        high = Math.max(high, list.getPreferredSize().height);
+      }
+      final int lists = getComponentCount();
+      return new Dimension(
+          lists * LIST_WIDTH + Math.max(0, lists - 1) * Theme.GAP_L, Math.min(high, most));
+    }
+
+    @Override
+    public void doLayout() {
+      final int lists = getComponentCount();
+      if (lists == 0) {
+        return;
+      }
+      final boolean beside = getWidth() >= lists * LIST_WIDTH + (lists - 1) * Theme.GAP_L;
+      final int wide = beside ? (getWidth() - (lists - 1) * Theme.GAP_L) / lists : getWidth();
+      final int high = beside ? getHeight() : (getHeight() - (lists - 1) * Theme.GAP_M) / lists;
+      for (int i = 0; i < lists; i++) {
+        getComponent(i)
+            .setBounds(
+                beside ? i * (wide + Theme.GAP_L) : 0,
+                beside ? 0 : i * (high + Theme.GAP_M),
+                wide,
+                high);
+      }
+    }
+  }
+
+  /**
+   * A territory to come in Done's list: its areas, the listed one first, its name as typed so
+   * far, and its field and note once its row was shown.
+   */
+  private static final class Named {
+    private final List<DetectedTerritory> parts;
+    private final boolean numbered;
+    private String name;
+    private boolean refused;
+    private Optional<JTextField> field = Optional.empty();
+    private final JLabel note = Theme.newSecondaryLabel("");
+
+    Named(final List<DetectedTerritory> parts, final String name, final boolean numbered) {
+      this.parts = parts;
+      this.name = name;
+      this.numbered = numbered;
+    }
+
+    boolean sea() {
+      return parts.getFirst().water();
+    }
+
+    List<Polygon> outlines() {
+      return parts.stream().flatMap(part -> part.outlines().stream()).toList();
+    }
+
+    void rename(final String to) {
+      name = to;
+      field.filter(f -> !f.getText().equals(to)).ifPresent(f -> f.setText(to));
+    }
+  }
+
+  /** A row of the list, made when it first shows. */
+  private static final class Row {
+    private final Supplier<JComponent> make;
+    private Optional<JComponent> made = Optional.empty();
+
+    Row(final Supplier<JComponent> make) {
+      this.make = make;
+    }
+
+    JComponent component() {
+      if (made.isEmpty()) {
+        made = Optional.of(make.get());
+      }
+      return made.get();
+    }
+  }
+
+  /** Rows of one height under each other, each made when it first comes into view. */
+  private static final class LazyRows extends JPanel {
+    @java.io.Serial private static final long serialVersionUID = 1L;
+    // the rows made at once, before the list has a size: a screen of them
+    private static final int FIRST = 20;
+    private final int rowHeight = new JTextField().getPreferredSize().height + Theme.GAP_XS;
+    private transient List<Row> rows = List.of();
+    private final java.util.BitSet added = new java.util.BitSet();
+
+    LazyRows() {
+      super(null);
+      setOpaque(false);
+    }
+
+    void show(final List<Row> shown) {
+      rows = List.copyOf(shown);
+      added.clear();
+      removeAll();
+      makeIn(getVisibleRect());
+      revalidate();
+      repaint();
+    }
+
+    /** Makes the rows in the part in view and a screen below it, so Tab goes on. */
+    void makeIn(final Rectangle view) {
+      final int from = Math.max(0, view.y / rowHeight);
+      final int to = Math.min(rows.size(), (view.y + view.height) / rowHeight + 1 + FIRST);
+      for (int i = from; i < to; i++) {
+        if (!added.get(i)) {
+          // in the list's order, which is the order Tab goes
+          add(rows.get(i).component(), added.get(0, i).cardinality());
+          added.set(i);
+        }
+      }
+      doLayout();
+    }
+
+    @Override
+    public Dimension getPreferredSize() {
+      return new Dimension(0, rows.size() * rowHeight);
+    }
+
+    // in a scroll pane: as high as its rows, which the lists' panel cuts to its room
+    public Dimension getPreferredScrollableViewportSize() {
+      return getPreferredSize();
+    }
+
+    @Override
+    public void doLayout() {
+      for (int i = added.nextSetBit(0); i >= 0; i = added.nextSetBit(i + 1)) {
+        rows.get(i).component().setBounds(0, i * rowHeight, getWidth(), rowHeight);
+      }
+    }
+  }
+
+  /** A territory's name field and what is to say of it; with the focus its areas show beside. */
+  private static JComponent nameRow(
+      final Named named, final BufferedImage picture, final JLabel preview, final Runnable check) {
+    final JTextField name = new JTextField(named.name, 22);
+    name.getAccessibleContext().setAccessibleName("Name of the new territory");
+    name.addFocusListener(
+        new FocusAdapter() {
+          @Override
+          public void focusGained(final FocusEvent e) {
+            preview.setIcon(thumbnail(picture, named.outlines(), List.of()));
+            // a row reached by Tab comes into view
+            name.scrollRectToVisible(new Rectangle(name.getSize()));
+          }
+        });
+    named.field = Optional.of(name);
+    OnTyping.attach(
+        name,
+        () -> {
+          named.name = name.getText();
+          check.run();
+        });
+    final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEADING, Theme.GAP_S, 0));
+    row.setOpaque(false);
+    row.add(name);
+    row.add(named.note);
+    check.run();
+    return row;
+  }
+
+  /**
+   * The numbered sea zones in one line, "32 sea zones, numbered: [Sea Zone] 1 to 32": the prefix
+   * typed anew renames each of them not typed over.
+   */
+  private static JComponent prefixRow(
+      final MapProject project,
+      final List<Named> numbered,
+      final List<Named> all,
+      final Runnable check) {
+    final List<String> names = new ArrayList<>(numbered.stream().map(n -> n.name).toList());
+    final List<String> fixed =
+        all.stream().filter(n -> !numbered.contains(n)).map(n -> n.name).toList();
+    final JTextField prefix = new JTextField(SEA_PREFIX, 12);
+    prefix.getAccessibleContext().setAccessibleName("Sea zones are named");
+    prefix.setToolTipText("Renames each numbered sea zone not typed over");
+    OnTyping.attach(
+        prefix,
+        () -> {
+          final List<String> renamed =
+              numbered(project, prefix.getText().strip(), numbered.size(), fixed);
+          for (int i = 0; i < numbered.size(); i++) {
+            if (numbered.get(i).name.equals(names.get(i))) {
+              numbered.get(i).rename(renamed.get(i));
+            }
+            names.set(i, renamed.get(i));
+          }
+          check.run();
+        });
+    final JLabel title =
+        new JLabel(count(numbered.size(), "sea zone", "sea zones") + ", numbered:");
+    title.setLabelFor(prefix);
+    return line(
+        title, prefix, new JLabel(numbered.size() == 1 ? "1" : "1 to " + numbered.size()));
+  }
+
+  /**
+   * Each name the map cannot take, or that another territory of the list has too, whatever its
+   * capitals, is refused and says so at its field, with what else is to say of it: its areas.
+   */
+  private static void showNames(final MapProject project, final List<Named> all) {
+    final Map<String, Integer> uses = new HashMap<>();
+    all.forEach(n -> uses.merge(n.name.toLowerCase(Locale.ROOT), 1, Integer::sum));
+    for (final Named each : all) {
+      each.refused =
+          !project.isFreeName(each.name) || uses.get(each.name.toLowerCase(Locale.ROOT)) > 1;
+      if (each.field.isPresent()) {
+        each.field
+            .get()
+            .putClientProperty(
+                FlatClientProperties.OUTLINE,
+                each.refused ? FlatClientProperties.OUTLINE_ERROR : null);
+        final String parts =
+            each.parts.size() > 1
+                ? each.parts.size() + " parts"
+                : each.sea() && !each.numbered ? "sea zone" : "";
+        each.note.setText(each.refused ? NAME_REFUSED : parts);
+        each.note.setForeground(
+            each.refused ? Theme.getDangerColor() : Theme.getSecondaryTextColor());
+        each.note.setToolTipText(
+            each.parts.size() > 1 && !each.refused
+                ? "Its areas carry one name, eg an island joined in Draw: Done makes one"
+                    + " territory of them"
+                : null);
+      }
+    }
+  }
+
+  /**
+   * The territories of a map without territories yet, in reading order, each with the name
+   * proposed. Areas of one side wanted under one name are one territory, eg an island joined to
+   * its mainland: listed by its biggest area, all of them named alike.
+   *
+   * @param parts for each listed area of a territory of several its areas, the listed one first
+   */
+  record Proposed(
+      List<DetectedTerritory> land,
+      List<DetectedTerritory> sea,
+      Map<DetectedTerritory, String> named,
+      Map<DetectedTerritory, List<DetectedTerritory>> parts) {
+
+    /** The areas of the territory the area is listed for: itself, or all joined to it. */
+    List<DetectedTerritory> partsOf(final DetectedTerritory listed) {
+      return parts.getOrDefault(listed, List.of(listed));
+    }
+  }
+
+  /**
+   * The names proposed for the areas of a map without territories yet: the names wanted ({@link
+   * #wanted}) first, so they keep their plain form, then "Territory n" and "Sea Zone n".
+   *
+   * @param height the picture's, as the areas are read in bands of rows
+   */
+  static Proposed proposed(
+      final MapProject project,
+      final Map<DetectedTerritory, String> wanted,
+      final List<DetectedTerritory> areas,
+      final int height) {
+    final Map<String, List<DetectedTerritory>> alike = new LinkedHashMap<>();
+    areas.stream()
+        .filter(wanted::containsKey)
+        .sorted(Comparator.comparingDouble(a -> -size(a)))
+        .forEach(
+            a ->
+                alike
+                    .computeIfAbsent(
+                        // whatever its capitals: "Spain" and "spain" are one name
+                        (a.water() ? "sea " : "land ") + wanted.get(a).toLowerCase(Locale.ROOT),
+                        k -> new ArrayList<>())
+                    .add(a));
+    final Map<DetectedTerritory, List<DetectedTerritory>> parts = new HashMap<>();
+    final Set<DetectedTerritory> joined = new HashSet<>();
+    alike.values().stream()
+        .filter(group -> group.size() > 1)
+        .forEach(
+            group -> {
+              parts.put(group.getFirst(), List.copyOf(group));
+              joined.addAll(group.subList(1, group.size()));
+            });
+    final List<DetectedTerritory> listed = areas.stream().filter(a -> !joined.contains(a)).toList();
+    final List<DetectedTerritory> land = inReadingOrder(ofKind(listed, false), height);
+    final List<DetectedTerritory> sea = inReadingOrder(ofKind(listed, true), height);
+    // names that differ only in their capitals count as one, so no two territories get such
+    final Collection<String> given = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     final Map<DetectedTerritory, String> named = new HashMap<>();
     Stream.concat(land.stream(), sea.stream())
         .filter(wanted::containsKey)
@@ -289,98 +742,23 @@ class RedrawDialog {
               named.put(area, project.freeName(wanted.get(area), given));
               given.add(named.get(area));
             });
-    final List<DetectedTerritory> landNumbered =
-        land.stream().filter(a -> !named.containsKey(a)).toList();
-    final List<String> landNames = numbered(project, "Territory", landNumbered.size(), given);
-    given.addAll(landNames);
-    for (int i = 0; i < landNumbered.size(); i++) {
-      named.put(landNumbered.get(i), landNames.get(i));
-    }
-    final List<DetectedTerritory> seaNumbered =
-        sea.stream().filter(a -> !named.containsKey(a)).toList();
-    final List<String> fixed = List.copyOf(given);
-    final List<String> seaNames =
-        new ArrayList<>(numbered(project, SEA_PREFIX, seaNumbered.size(), fixed));
-    for (int i = 0; i < seaNumbered.size(); i++) {
-      named.put(seaNumbered.get(i), seaNames.get(i));
-    }
-    final List<NewRow> rows = new ArrayList<>();
-    final Map<DetectedTerritory, NewRow> rowOf = new HashMap<>();
-    final Runnable check = () -> showRefused(project, rows);
-    final JLabel preview = new JLabel();
-    preview.setPreferredSize(new Dimension(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT));
-    preview.setVerticalAlignment(JLabel.TOP);
-    final JPanel list = new JPanel();
-    list.setLayout(new BoxLayout(list, BoxLayout.Y_AXIS));
-    list.setOpaque(false);
-    final int listWidth = WIDTH - THUMBNAIL_WIDTH - Theme.GAP_M;
-    if (!land.isEmpty()) {
-      list.add(leftAligned(heading("Land (" + land.size() + ")", 0)));
-      land.forEach(a -> rowOf.put(a, nameRow(a, named.get(a), picture, preview, check, list)));
-    }
-    if (!sea.isEmpty()) {
-      list.add(
-          leftAligned(
-              heading("Sea zones (" + sea.size() + ")", land.isEmpty() ? 0 : Theme.GAP_L)));
-      final JTextField prefix = new JTextField(SEA_PREFIX, 12);
-      prefix.getAccessibleContext().setAccessibleName("Sea zones are named");
-      prefix.setToolTipText("Renames each numbered sea zone not typed over");
-      OnTyping.attach(
-          prefix,
-          () -> {
-            final List<String> renamed =
-                numbered(project, prefix.getText().strip(), seaNumbered.size(), fixed);
-            for (int i = 0; i < seaNumbered.size(); i++) {
-              final JTextField name = rowOf.get(seaNumbered.get(i)).name();
-              if (name.getText().equals(seaNames.get(i))) {
-                name.setText(renamed.get(i));
-              }
-              seaNames.set(i, renamed.get(i));
-            }
-          });
-      if (!seaNumbered.isEmpty()) {
-        final JLabel title = new JLabel("Named");
-        title.setLabelFor(prefix);
-        list.add(leftAligned(line(title, prefix, new JLabel("1, 2, 3…"))));
+    for (final Map.Entry<String, List<DetectedTerritory>> side :
+        List.of(Map.entry("Territory", land), Map.entry(SEA_PREFIX, sea))) {
+      final List<DetectedTerritory> left =
+          side.getValue().stream().filter(a -> !named.containsKey(a)).toList();
+      final List<String> names = numbered(project, side.getKey(), left.size(), given);
+      given.addAll(names);
+      for (int i = 0; i < left.size(); i++) {
+        named.put(left.get(i), names.get(i));
       }
-      sea.forEach(a -> rowOf.put(a, nameRow(a, named.get(a), picture, preview, check, list)));
     }
-    Stream.concat(land.stream(), sea.stream()).map(rowOf::get).forEach(rows::add);
-    rows.stream()
-        .findFirst()
-        .ifPresent(r -> preview.setIcon(thumbnail(picture, r.area().outlines(), List.of())));
-    check.run();
-    final boolean drawnHere = from.picture().equals(redrawn.files().picture());
-    final JLabel summary =
-        wrapped(
-            "Makes "
-                + count(land.size(), "territory", "territories")
-                + " and "
-                + count(sea.size(), "sea zone", "sea zones")
-                + ". Name them here or later in Territories."
-                + (drawnHere && !project.drawnStrokes().isEmpty()
-                    ? " Cancel keeps your lines."
-                    : " Cancel changes nothing."),
-            WIDTH);
-    final JScrollPane scroll = SwingComponents.newJScrollPane(list);
-    scroll.setBorder(BorderFactory.createEmptyBorder());
-    scroll.setPreferredSize(
-        new Dimension(
-            listWidth,
-            Math.min(
-                MAX_HEIGHT - summary.getPreferredSize().height - Theme.GAP_M,
-                list.getPreferredSize().height + 4)));
-    final JPanel root = new JPanel(new BorderLayout(Theme.GAP_M, Theme.GAP_M));
-    root.setOpaque(false);
-    root.add(summary, BorderLayout.NORTH);
-    root.add(scroll, BorderLayout.CENTER);
-    root.add(preview, BorderLayout.EAST);
-    return new Content(
-        root,
-        () -> refusedName(project, rows),
-        () -> choices(rows, Map.of(), Map.of()),
-        () -> {},
-        () -> {});
+    parts.forEach((first, group) -> group.forEach(part -> named.put(part, named.get(first))));
+    return new Proposed(land, sea, named, parts);
+  }
+
+  // all its outlines' area, by which a territory's biggest area is its first
+  private static double size(final DetectedTerritory area) {
+    return area.outlines().stream().mapToDouble(TerritoryGrid::area).sum();
   }
 
   /**
@@ -388,9 +766,9 @@ class RedrawDialog {
    * over the picture's height, then by its x.
    */
   private static List<DetectedTerritory> inReadingOrder(
-      final List<DetectedTerritory> areas, final BufferedImage picture) {
+      final List<DetectedTerritory> areas, final int height) {
     final int band =
-        Math.max(1, picture.getHeight() / Math.max(1, (int) Math.round(Math.sqrt(areas.size()))));
+        Math.max(1, height / Math.max(1, (int) Math.round(Math.sqrt(areas.size()))));
     return areas.stream()
         .sorted(
             Comparator.<DetectedTerritory>comparingInt(a -> a.center().y / band)
@@ -400,7 +778,10 @@ class RedrawDialog {
 
   /** "Sea Zone 1", "Sea Zone 2"…, skipping numbers the map or the names given have. */
   private static List<String> numbered(
-      final MapProject project, final String prefix, final int n, final List<String> given) {
+      final MapProject project,
+      final String prefix,
+      final int n,
+      final Collection<String> given) {
     final List<String> names = new ArrayList<>();
     // a prefix no name may hold, eg one typed as far as "Sea (", frees no number: numbered all
     // the same, the rows telling why
@@ -414,40 +795,13 @@ class RedrawDialog {
     return names;
   }
 
-  /** An area's name field, its error below; with the focus its area shows in the preview. */
-  private static NewRow nameRow(
-      final DetectedTerritory area,
-      final String named,
-      final BufferedImage picture,
-      final JLabel preview,
-      final Runnable check,
-      final JPanel list) {
-    final JTextField name = new JTextField(named, 24);
-    name.getAccessibleContext().setAccessibleName("Name of the new territory");
-    name.addFocusListener(
-        new FocusAdapter() {
-          @Override
-          public void focusGained(final FocusEvent e) {
-            preview.setIcon(thumbnail(picture, area.outlines(), List.of()));
-          }
-        });
-    final JComboBox<String> kind = new JComboBox<>(new String[] {LAND, SEA});
-    kind.setSelectedItem(area.water() ? SEA : LAND);
-    final FieldError error = new FieldError(name);
-    OnTyping.attach(name, check);
-    list.add(Box.createVerticalStrut(Theme.GAP_XS));
-    list.add(leftAligned(line(name)));
-    list.add(leftAligned(error));
-    return new NewRow(area, name, kind, error);
-  }
-
   private static JComponent leftAligned(final JComponent component) {
     component.setAlignmentX(Component.LEFT_ALIGNMENT);
     return component;
   }
 
   /**
-   * Why a change starts off after Draw borders: no stroke touched it ({@link Stroke#crosses}); or
+   * Why a change starts off after border lines drawn: no stroke touched it ({@link Stroke#crosses}); or
    * land runs where no erased or painted stroke lets it ({@link Stroke#lets}), eg through a gap: a
    * territory taking part of another, or territories becoming one. None without strokes, eg from
    * a new picture, where every change starts taken.
@@ -567,55 +921,74 @@ class RedrawDialog {
       final MapFiles from,
       final Redrawn redrawn,
       final Map<Group, List<String>> whyOff) {
-    final Map<DetectedTerritory, String> wanted = wanted(from, redrawn);
+    return newNames(
+        project,
+        wanted(from, redrawn),
+        Stream.concat(
+                redrawn.groups().stream()
+                    .filter(group -> startsTaken(from, group, whyOff.get(group))),
+                redrawn.groups().stream()
+                    .filter(group -> !startsTaken(from, group, whyOff.get(group))))
+            .flatMap(group -> group.added().stream())
+            .toList());
+  }
+
+  /** The names of new areas of a map with territories, in their order: the one wanted, else new. */
+  static Map<DetectedTerritory, String> newNames(
+      final MapProject project,
+      final Map<DetectedTerritory, String> wanted,
+      final List<DetectedTerritory> added) {
     final Map<DetectedTerritory, String> names = new HashMap<>();
     final List<String> given = new ArrayList<>();
-    Stream.concat(
-            redrawn.groups().stream().filter(group -> startsTaken(from, group, whyOff.get(group))),
-            redrawn.groups().stream()
-                .filter(group -> !startsTaken(from, group, whyOff.get(group))))
-        .flatMap(group -> group.added().stream())
-        .forEach(
-            area -> {
-              final String name =
-                  project.freeName(
-                      Optional.ofNullable(wanted.get(area))
-                          .orElse(area.water() ? "New sea zone" : "New territory"),
-                      given);
-              names.put(area, name);
-              given.add(name);
-            });
+    for (final DetectedTerritory area : added) {
+      final String name =
+          project.freeName(
+              Optional.ofNullable(wanted.get(area))
+                  .orElse(area.water() ? "New sea zone" : "New territory"),
+              given);
+      names.put(area, name);
+      given.add(name);
+    }
     return names;
   }
 
   /**
    * The names meant for new areas: each of Draw's names for the territories to come ({@link
-   * MapFiles#nameHints}), then each label of a territory's or sea's name (Territory name on land,
-   * Sea name at sea), goes to the smallest outline around its point, as a click finds a
-   * territory ({@link MapFiles#territoryAt}), so an enclave's name stays the enclave's, if that
-   * area is of its kind, land or sea, so an islet's name does not name its sea zone; an area
-   * keeps the first name it gets, and one inside an old territory's smaller outline names nothing.
-   * A name on one line, cut before the characters a territory's name may not have; none left, no
-   * name.
+   * MapFiles#nameHints}; labels are look only) goes to the smallest outline around its point, as
+   * a click finds a territory ({@link MapFiles#territoryAt}), so an enclave's name stays the
+   * enclave's, if that area is of its kind, land or sea, so an islet's name does not name its sea
+   * zone; an area keeps the first name it gets, and one inside an old territory's smaller outline
+   * names nothing. A name on one line, cut before the characters a territory's name may not have;
+   * none left, no name.
    */
   static Map<DetectedTerritory, String> wanted(final MapFiles from, final Redrawn redrawn) {
     final List<DetectedTerritory> added =
         redrawn.groups().stream().flatMap(group -> group.added().stream()).toList();
-    final Map<DetectedTerritory, String> wanted = new HashMap<>();
-    for (final MapFiles.NameHint hint : from.nameHints()) {
-      smallestAt(ofKind(added, hint.surface() == MapPicture.Surface.SEA), from, hint.at())
-          .ifPresent(area -> wanted.putIfAbsent(area, plain(hint.name())));
+    return plainNames(givers(from.nameHints(), added, from.polygons()));
+  }
+
+  /** Each name on one line, without the areas whose name has nothing left. */
+  static Map<DetectedTerritory, String> plainNames(
+      final Map<DetectedTerritory, MapFiles.NameHint> givers) {
+    final Map<DetectedTerritory, String> names = new HashMap<>();
+    givers.forEach((area, hint) -> names.put(area, plain(hint.name())));
+    names.values().removeIf(String::isEmpty);
+    return names;
+  }
+
+  /** The name point that names each area, by the rule of {@link #wanted}: the first of an area. */
+  static Map<DetectedTerritory, MapFiles.NameHint> givers(
+      final Collection<MapFiles.NameHint> hints,
+      final List<DetectedTerritory> added,
+      final Map<String, List<Polygon>> old) {
+    final Map<DetectedTerritory, MapFiles.NameHint> givers = new HashMap<>();
+    final List<DetectedTerritory> land = ofKind(added, false);
+    final List<DetectedTerritory> sea = ofKind(added, true);
+    for (final MapFiles.NameHint hint : hints) {
+      smallestAt(hint.surface() == MapPicture.Surface.SEA ? sea : land, old, hint.at())
+          .ifPresent(area -> givers.putIfAbsent(area, hint));
     }
-    for (final Labels.Item item : from.labels().orElse(List.of())) {
-      if (item instanceof Labels.Text text
-          && (text.preset() == Labels.Preset.TERRITORY_NAME
-              || text.preset() == Labels.Preset.SEA_NAME)) {
-        smallestAt(ofKind(added, text.preset() == Labels.Preset.SEA_NAME), from, text.at())
-            .ifPresent(area -> wanted.putIfAbsent(area, plain(text.text())));
-      }
-    }
-    wanted.values().removeIf(String::isEmpty);
-    return wanted;
+    return givers;
   }
 
   // only areas of the name's kind, so a lake inside a land territory does not keep its name away
@@ -626,7 +999,9 @@ class RedrawDialog {
 
   /** The new area whose outline is the smallest around the point, unless an old one is smaller. */
   private static Optional<DetectedTerritory> smallestAt(
-      final List<DetectedTerritory> added, final MapFiles from, final Point at) {
+      final List<DetectedTerritory> added,
+      final Map<String, List<Polygon>> old,
+      final Point at) {
     Optional<DetectedTerritory> found = Optional.empty();
     double smallest = Double.MAX_VALUE;
     for (final DetectedTerritory area : added) {
@@ -637,7 +1012,7 @@ class RedrawDialog {
         }
       }
     }
-    for (final List<Polygon> outlines : from.polygons().values()) {
+    for (final List<Polygon> outlines : old.values()) {
       for (final Polygon outline : outlines) {
         if (outline.contains(at) && size(outline) < smallest) {
           smallest = size(outline);
@@ -793,7 +1168,7 @@ class RedrawDialog {
     final int taken = total - kept;
     final List<String> parts = new ArrayList<>();
     if (!choices.added().isEmpty()) {
-      parts.add(count(choices.added().size(), "new territory", "new territories"));
+      parts.add(count(choices.territoriesAdded(), "new territory", "new territories"));
     }
     if (!choices.keepers().isEmpty()) {
       parts.add(count(choices.keepers().size(), "merge", "merges"));
@@ -855,7 +1230,7 @@ class RedrawDialog {
       parts.add(count(changed, "territory changed", "territories changed"));
     }
     if (!choices.added().isEmpty()) {
-      parts.add(count(choices.added().size(), "added", "added"));
+      parts.add(count(choices.territoriesAdded(), "added", "added"));
     }
     if (removed > 0) {
       parts.add(count(removed, "merged into another", "merged into others"));

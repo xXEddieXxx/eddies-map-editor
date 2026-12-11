@@ -443,6 +443,52 @@ final class MapCanvasTest {
     }
   }
 
+  @DisplayName(
+      "A brush shows its round tip under the mouse in the color it paints; an eraser's band has"
+          + " none")
+  @Test
+  void brushShowsItsTipInItsColor() throws Exception {
+    // given
+    final Color land = new Color(0xE9DDB5);
+    final List<Boolean> tinted = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          // 40 map px wide: at zoom 0.5 a tip of 20 px around the mouse
+          canvas.brushLine(line -> {}, 40, land);
+          final BufferedImage before = painted(canvas);
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_MOVED, new Point(200, 150)));
+          final BufferedImage brush = painted(canvas);
+          tinted.add(before.getRGB(200, 150) != brush.getRGB(200, 150));
+          tinted.add(before.getRGB(200, 170) == brush.getRGB(200, 170));
+          tinted.add(nearer(brush.getRGB(204, 154), before.getRGB(204, 154), land));
+          canvas.eraseLine(line -> {}, 40);
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_MOVED, new Point(200, 150)));
+          tinted.add(before.getRGB(204, 154) == painted(canvas).getRGB(204, 154));
+        });
+
+    // then
+    assertThat(tinted)
+        .as("the tip changes the pixels under the mouse, not those 20 px off; towards the brush's"
+            + " color; an eraser shows no tip")
+        .containsExactly(true, true, true, true);
+  }
+
+  private static BufferedImage painted(final MapCanvas canvas) {
+    final BufferedImage picture = new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = picture.createGraphics();
+    canvas.paint(g);
+    g.dispose();
+    return picture;
+  }
+
+  /** Whether the pixel is nearer the color than it was before. */
+  private static boolean nearer(final int now, final int before, final Color color) {
+    return distance(new Color(now), color) < distance(new Color(before), color);
+  }
+
   @DisplayName("A shape stamp: a click draws it at the release, a drag or right click does not")
   @Test
   void stampDrawnByLeftClickOnly() throws Exception {
@@ -1037,6 +1083,67 @@ final class MapCanvasTest {
         .hasSize(3)
         .doesNotHaveDuplicates();
     assertThat(clicked).as("a drag is no click").isEmpty();
+  }
+
+  @DisplayName(
+      "Esc drops a paint stroke begun: the rest of the drag paints nothing; only without a stroke"
+          + " Esc does what the tool says, eg back to Select")
+  @Test
+  void escapeDropsTheStrokeFirst() throws Exception {
+    // given
+    final List<List<String>> strokes = new ArrayList<>();
+    final List<String> left = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.paintStrokes(strokes::add);
+          canvas.onEscape(Optional.of(() -> left.add("left")));
+          final KeyStroke escape = KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0);
+          final Runnable press =
+              () ->
+                  SwingUtilities.notifyAction(
+                      canvas
+                          .getActionMap()
+                          .get(canvas.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).get(escape)),
+                      escape,
+                      new KeyEvent(
+                          canvas,
+                          KeyEvent.KEY_PRESSED,
+                          0,
+                          0,
+                          KeyEvent.VK_ESCAPE,
+                          KeyEvent.CHAR_UNDEFINED),
+                      canvas,
+                      0);
+          final java.util.function.BiConsumer<Integer, Point> mouse =
+              (id, at) ->
+                  canvas.dispatchEvent(
+                      new MouseEvent(
+                          canvas,
+                          id,
+                          System.currentTimeMillis(),
+                          id == MouseEvent.MOUSE_RELEASED ? 0 : InputEvent.BUTTON1_DOWN_MASK,
+                          at.x,
+                          at.y,
+                          1,
+                          false,
+                          MouseEvent.BUTTON1));
+          mouse.accept(MouseEvent.MOUSE_PRESSED, new Point(50, 25));
+          mouse.accept(MouseEvent.MOUSE_DRAGGED, new Point(150, 25));
+          press.run();
+          left.add("after the first Esc");
+          mouse.accept(MouseEvent.MOUSE_DRAGGED, new Point(150, 80));
+          mouse.accept(MouseEvent.MOUSE_RELEASED, new Point(150, 80));
+          press.run();
+        });
+
+    // then
+    assertThat(strokes).as("the dropped stroke paints nothing, nor does the drag's rest").isEmpty();
+    assertThat(left)
+        .as("the first Esc only drops the stroke, the second leaves")
+        .containsExactly("after the first Esc", "left");
   }
 
   @DisplayName("A click with a brush stays a click; without a brush a drag paints nothing")

@@ -1,13 +1,17 @@
 package eddies.mapeditor;
 
 import com.formdev.flatlaf.FlatClientProperties;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.FontMetrics;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -19,7 +23,7 @@ import javax.swing.Timer;
 
 /**
  * News that needs no answer, eg "Saved", at the bottom of the window above everything for a few
- * seconds; one at a time, a new one replaces the old. It never takes the focus.
+ * seconds; one at a time, a new one replaces the old; a long one wraps. It never takes the focus.
  */
 final class Toast extends JPanel {
   private static final int SHORT_MILLIS = 4000;
@@ -38,19 +42,31 @@ final class Toast extends JPanel {
     setFocusable(false);
     getAccessibleContext().setAccessibleDescription(text);
     final JLabel label = new JLabel(text);
-    label.setForeground(Theme.getToastTextColor());
+    label.setForeground(textColor());
     add(label);
     actions.forEach(this::add);
     final JButton close = newButton("×", this::close);
     close.setToolTipText("Close");
     close.getAccessibleContext().setAccessibleName("Close");
     add(close);
-    // a long text is cut in its middle, so the buttons stay in sight beside it
+    // a long text wraps onto more lines, so the buttons stay in sight beside it and no sentence
+    // is cut; only a word too long for a line, eg a file's name, is cut in its middle
     final int room = MAX_WIDTH - (getPreferredSize().width - label.getPreferredSize().width);
-    final String shown = SearchList.cutMiddle(text, label.getFontMetrics(label.getFont()), room);
-    label.setText(shown);
-    if (!shown.equals(text)) {
-      label.setToolTipText(text);
+    if (label.getPreferredSize().width > room) {
+      final FontMetrics metrics = label.getFontMetrics(label.getFont());
+      final String fitting =
+          Stream.of(text.split(" "))
+              .map(word -> SearchList.cutMiddle(word, metrics, room))
+              .collect(Collectors.joining(" "));
+      label.setText(
+          "<html><div style='width:"
+              + Theme.htmlWidth(room)
+              + "'>"
+              + SearchList.escape(fitting)
+              + "</div></html>");
+      if (!fitting.equals(text)) {
+        label.setToolTipText(text);
+      }
     }
     timer = new Timer(millis, e -> close());
     timer.setRepeats(false);
@@ -133,11 +149,18 @@ final class Toast extends JPanel {
             });
   }
 
+  // the toast's own color, not the look's: a color of the look is replaced by the button's usual
+  // one when the look styles the button again, eg for the action's semibold, and a dark word on
+  // the dark toast does not show
+  private static Color textColor() {
+    return new Color(Theme.getToastTextColor().getRGB());
+  }
+
   private static JButton newButton(final String text, final Runnable action) {
     final JButton button = new JButton(text);
     Theme.setBorderlessButtonStyle(button);
     button.setFocusable(false);
-    button.setForeground(Theme.getToastTextColor());
+    button.setForeground(textColor());
     button.addActionListener(e -> action.run());
     return button;
   }

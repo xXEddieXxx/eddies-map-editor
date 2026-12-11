@@ -151,6 +151,10 @@ final class MapProject {
   private static final int STROKE_MARGIN = 4;
   // pixels around a line drawn or erased in place that are cut out with it
   private static final int IN_PLACE_MARGIN = 64;
+  // a piece painted over a neighbour smaller than this, in square pixels, takes nothing
+  private static final double RESHAPE_SLIVER = 4;
+  // how far apart the outlines of neighbours may lie, as each goes to the middle of their line
+  private static final int RESHAPE_GAP = 3;
   // a resized picture: the picture it was made from, so a save writes its tiles and leaves the
   // small map and the preview, which show the same map, as they are
   private final Map<BufferedImage, BufferedImage> resizedFrom = new WeakHashMap<>();
@@ -188,6 +192,14 @@ final class MapProject {
   // how many territories changed since the save, worked out once per step and save for the legend
   private @Nullable State changedOf;
   private @Nullable State changedSince;
+  // the saved game's territories, looked up once per save: one not among them is new
+  private @Nullable State savedNamesOf;
+  private Set<String> savedNames = Set.of();
+  // the game as Done made it of a drawing, with its territories: the start they are compared with
+  private @Nullable Game madeByDone;
+  private Set<String> madeNames = Set.of();
+  // the step being taken is Done's on a drawing
+  private boolean doneMakes;
   private long changedCount;
 
   /**
@@ -202,12 +214,17 @@ final class MapProject {
     }
 
     /**
-     * The pictures the step holds in memory: the map's, its relief, the Draw tool's land and
-     * terrain, as far as held, and the tiles of a picture changed in place as the step has them.
+     * The pictures the step holds in memory: the map's, its relief, the Draw tool's land,
+     * terrain, as far as held, and the tiles of a picture changed in
+     * place as the step has them.
      */
     List<BufferedImage> pictures() {
       return Stream.concat(
-              Stream.of(files.picture(), files.relief(), files.land(), files.terrain())
+              Stream.of(
+                      files.picture(),
+                      files.relief(),
+                      files.land(),
+                      files.terrain())
                   .flatMap(Optional::stream),
               files.pictureTiles().stream().flatMap(t -> t.heldTiles().stream()))
           .toList();
@@ -243,12 +260,13 @@ final class MapProject {
 
   /**
    * Whether a stroke drew a line into the picture (pencil, circle, split), erased lines, or
-   * painted land or sea (Draw), which moves coasts on purpose.
+   * painted land or sea (Draw), which moves coasts on purpose, or moved borders (Draw).
    */
   enum Kind {
     DRAWN,
     ERASED,
-    PAINTED
+    PAINTED,
+    MOVED
   }
 
   /**
@@ -281,6 +299,10 @@ final class MapProject {
      * that touched, as their border line ends at the old coast.
      */
     boolean lets(final MapFiles.Move move, final MapFiles from, final Game game) {
+      // borders moved again and again may reach land whose first neighbour was another territory
+      if (kind == Kind.MOVED) {
+        return crosses(from.polygons().getOrDefault(move.from(), List.of()));
+      }
       return reachesBoth(move, from)
           && (kind == Kind.ERASED
               || (kind == Kind.PAINTED
@@ -534,8 +556,20 @@ final class MapProject {
         List.copyOf(refused));
   }
 
-  /** A map the new-map wizard made, and the nation names it refused, eg twice the same. */
-  record NewMap(MapProject project, List<String> refusedNations) {}
+  /**
+   * A map the new-map wizard made, the nation names it refused, eg twice the same, and the
+   * countries Draw brings onto it once it opens, for Draw a map's base map.
+   */
+  record NewMap(
+      MapProject project, List<String> refusedNations, Optional<GeoData.Request> baseMap) {
+    NewMap(final MapProject project, final List<String> refusedNations) {
+      this(project, refusedNations, Optional.empty());
+    }
+
+    NewMap withBaseMap(final GeoData.Request countries) {
+      return new NewMap(project, refusedNations, Optional.of(countries));
+    }
+  }
 
   /** The game XML, empty for a new map not saved yet. */
   Optional<Path> getXmlFile() {
@@ -583,6 +617,30 @@ final class MapProject {
   /** The step the map is at: the same while no change, undo or redo came since. */
   Object currentStep() {
     return current;
+  }
+
+  /**
+   * How many steps after the one given changed only Draw's points up to the current step; empty
+   * when the current step is not reached so from it, eg after another change or once it is
+   * forgotten.
+   */
+  Optional<Integer> pointsOnlySince(final Object step) {
+    State later = current;
+    int steps = 0;
+    for (final State before : undos) {
+      if (later == step) {
+        return Optional.of(steps);
+      }
+      if (before.game() != later.game()
+          || before.texts() != later.texts()
+          || !before.drawn().equals(later.drawn())
+          || !before.files().differsInPointsOnly(later.files())) {
+        return Optional.empty();
+      }
+      later = before;
+      steps++;
+    }
+    return later == step ? Optional.of(steps) : Optional.empty();
   }
 
   /** The map's outlines, centers, colors and picture as they are now. */
@@ -634,6 +692,11 @@ final class MapProject {
     undos.push(current);
     redos.clear();
     current = whole(withNeutralColor(next));
+    if (doneMakes) {
+      doneMakes = false;
+      madeByDone = current.game();
+      madeNames = Set.copyOf(MapXml.territories(madeByDone));
+    }
     showPicture();
     forgetOldPictures();
     listeners.forEach(Runnable::run);
@@ -729,13 +792,18 @@ final class MapProject {
             current.texts()));
   }
 
-  /** The Draw tool's terrain kept for a new picture of its size: painted by hand, not found. */
+  /**
+   * The Draw tool's terrain kept for a new picture of its size: painted by hand, not found.
+   */
   private static MapFiles withTerrainFitting(final MapFiles files, final BufferedImage picture) {
-    return files.withTerrain(
-        files
-            .terrain()
-            .filter(
-                t -> t.getWidth() == picture.getWidth() && t.getHeight() == picture.getHeight()));
+    return files
+        .withTerrain(
+            files
+                .terrain()
+                .filter(
+                    t ->
+                        t.getWidth() == picture.getWidth()
+                            && t.getHeight() == picture.getHeight()));
   }
 
   /**
@@ -1226,6 +1294,330 @@ final class MapProject {
   }
 
   /**
+   * What the territory takes of the area painted over it, Territories' Reshape: from each other
+   * territory of its kind (land of land, sea zones of sea zones) the part the paint covers, inside
+   * the map and outside territories of the other kind, eg an island in a sea zone; in the order of
+   * the territories, none that loses nothing.
+   */
+  Map<String, Area> reshapeTakes(final String territory, final Area painted) {
+    final MapFiles files = current.files();
+    final Kinds kinds = kinds(territory);
+    final Area paint = new Area(painted);
+    paint.intersect(new Area(new Rectangle(files.size())));
+    paint.subtract(OutlineCut.areaOf(files.polygons().getOrDefault(territory, List.of())));
+    final Map<String, Area> takes = new LinkedHashMap<>();
+    if (paint.isEmpty()) {
+      return takes;
+    }
+    final Rectangle within = paint.getBounds();
+    final Map<String, List<Polygon>> near = within(files, within);
+    final Rectangle ownBounds = boundsOf(files.polygons().getOrDefault(territory, List.of()));
+    near.forEach(
+        (other, outlines) -> {
+          // not one around it, eg a sea zone whose outline covers the island it lies on
+          if (kinds.other().contains(other) && !boundsOf(outlines).contains(ownBounds)) {
+            paint.subtract(OutlineCut.areaOf(outlines));
+          }
+        });
+    near.forEach(
+        (other, outlines) -> {
+          if (kinds.same().contains(other) && !other.equals(territory)) {
+            final Area taken = OutlineCut.areaOf(outlines);
+            taken.intersect(paint);
+            if (OutlineCut.size(taken) >= RESHAPE_SLIVER) {
+              takes.put(other, taken);
+            }
+          }
+        });
+    return takes;
+  }
+
+  /** The territories of its kind and of the other kind, worked out once per question. */
+  private record Kinds(Set<String> same, Set<String> other) {}
+
+  private Kinds kinds(final String territory) {
+    final Game game = game();
+    final Set<String> seaZones = MapXml.seaZones(game);
+    final boolean water = seaZones.contains(territory);
+    final Set<String> same = new HashSet<>();
+    final Set<String> other = new HashSet<>();
+    for (final String name : MapXml.territories(game)) {
+      (seaZones.contains(name) == water ? same : other).add(name);
+    }
+    return new Kinds(same, other);
+  }
+
+  /** The territories with an outline whose bounds meet the box, in the files' order. */
+  private static Map<String, List<Polygon>> within(final MapFiles files, final Rectangle box) {
+    final Map<String, List<Polygon>> near = new LinkedHashMap<>();
+    files
+        .polygons()
+        .forEach(
+            (name, outlines) -> {
+              if (outlines.stream().anyMatch(o -> o.getBounds().intersects(box))) {
+                near.put(name, outlines);
+              }
+            });
+    return near;
+  }
+
+  private static Rectangle boundsOf(final List<Polygon> outlines) {
+    final Rectangle bounds = new Rectangle(-1, -1);
+    outlines.forEach(o -> bounds.add(o.getBounds()));
+    return bounds;
+  }
+
+  /** The area and what lies within a few pixels of it, as far as a gap between outlines goes. */
+  private static Area grown(final Area area) {
+    final Area grown = new Area(new BasicStroke(2 * RESHAPE_GAP).createStrokedShape(area));
+    grown.add(area);
+    return grown;
+  }
+
+  /**
+   * What each neighbour keeps of its outlines once the territory took its part: without what lies
+   * inside them that is another territory's, eg an island in a sea zone or an enclave, as the outer
+   * ring keeps covering those.
+   */
+  private Map<String, Area> rests(final String territory, final Map<String, Area> takes) {
+    final MapFiles files = current.files();
+    final Map<String, Area> rests = new LinkedHashMap<>();
+    takes.forEach(
+        (other, taken) -> {
+          final List<Polygon> outlines = files.polygons().get(other);
+          final Rectangle bounds = boundsOf(outlines);
+          final Area rest = OutlineCut.areaOf(outlines);
+          rest.subtract(taken);
+          within(files, bounds)
+              .forEach(
+                  (name, inner) -> {
+                    if (!name.equals(other)
+                        && !name.equals(territory)
+                        && !takes.containsKey(name)
+                        && inner.stream().allMatch(o -> bounds.contains(o.getBounds()))) {
+                      rest.subtract(OutlineCut.areaOf(inner));
+                    }
+                  });
+          rests.put(other, rest);
+        });
+    return rests;
+  }
+
+  /** The territories of the takes that keep nothing worth a territory, so they would go whole. */
+  Set<String> takenWhole(final String territory, final Map<String, Area> takes) {
+    return whole(rests(territory, takes));
+  }
+
+  private Set<String> whole(final Map<String, Area> rests) {
+    final Set<String> whole = new LinkedHashSet<>();
+    rests
+        .forEach(
+            (other, rest) -> {
+              if (OutlineCut.size(rest) < leastKept()) {
+                whole.add(other);
+              }
+            });
+    return whole;
+  }
+
+  // a rest smaller than Make territories keeps is no territory of its own
+  private double leastKept() {
+    final Dimension size = current.files().size();
+    return Math.max(RESHAPE_SLIVER, (double) size.width * size.height / 20_000);
+  }
+
+  /**
+   * Gives the territory the area painted over its neighbours of its kind ({@link #reshapeTakes}),
+   * as one step: its outlines and theirs change; in the map's picture held the lines that were
+   * between them where it now lies go, and lines in the style are drawn where it now meets them
+   * ({@link MapPicture#withMovedBorders}), also in a big picture drawn in place. It keeps its
+   * owner, units, center and places; a neighbour's places in the land it lost are found again.
+   * Territories that now touch it along more than a corner are connected; ones whose outlines
+   * touched and no longer do are not. A neighbour that keeps nothing ({@link #takenWhole}) is
+   * merged into it ({@link #mergeTerritories}).
+   *
+   * @param style the picture's lines; empty draws nothing
+   * @return why nothing changed, in plain words, eg where a neighbour taken whole is still named;
+   *     empty when it was reshaped
+   */
+  List<String> reshapeTerritory(
+      final String territory,
+      final Area painted,
+      final Optional<MapPicture.LineStyle> style,
+      final long freeBytes) {
+    final MapFiles files = current.files();
+    final Game game = game();
+    final List<Polygon> own = files.polygons().getOrDefault(territory, List.of());
+    if (own.isEmpty()) {
+      return List.of(territory + " has no outline on the map to reshape.");
+    }
+    final Map<String, Area> takes = reshapeTakes(territory, painted);
+    if (takes.isEmpty()) {
+      return List.of(
+          "Nothing taken: paint over neighbours of "
+              + territory
+              + (MapXml.isWater(game, territory) ? " that are sea zones" : " that are land")
+              + ". Land and sea stay apart.");
+    }
+    final Map<String, Area> rests = rests(territory, takes);
+    final Set<String> whole = whole(rests);
+    Game changed = game;
+    for (final String other : whole) {
+      changed = withMerged(changed, territory, other);
+      final List<String> named = RulesXml.whereNamed(changed, other);
+      if (!named.isEmpty()) {
+        return named;
+      }
+    }
+    final Area ownBefore = OutlineCut.areaOf(own);
+    final Area ownAfter = new Area(ownBefore);
+    final Area allTaken = new Area();
+    takes.values().forEach(allTaken::add);
+    ownAfter.add(allTaken);
+    final Rectangle box = new Rectangle(allTaken.getBounds());
+    final Optional<MapPicture.LineStyle> lines = style.filter(s -> s.width() > 0);
+    final boolean pictured = lines.isPresent() && files.picture().isPresent();
+    if (lines.isPresent() && files.picture().isEmpty() && files.tile(0, 0).isPresent()) {
+      return List.of("The map's picture is not ready yet: try again in a moment.");
+    }
+    final int margin = 2 * lines.map(MapPicture.LineStyle::width).orElse(0) + 16;
+    box.grow(margin, margin);
+    // two rasters of ints and a few of booleans over the box, and the part changed: 32 bytes a
+    // pixel, as memoryMissing counts 4 a pixel
+    if (pictured && MapFiles.memoryMissing(8L * box.width * box.height, freeBytes) > 0) {
+      return List.of(
+          "Not enough memory to redraw the border over an area this big: paint a smaller part,"
+              + " save and open the map again, or start the editor's Java with more (-Xmx).");
+    }
+    // outlines lie in the middle of their lines, a pixel or so apart: the gap between the
+    // territory and what it takes becomes its too, but no other territory's
+    final Area gaps = grown(ownBefore);
+    gaps.intersect(grown(allTaken));
+    // the other territories there: those around the involved ones, eg a sea zone whose outline
+    // covers an island of two territories, lie under them; the others, eg an island or an enclave
+    // inside, over them, as territoryAt decides by the smallest outline
+    final List<Rectangle> involvedBounds = new ArrayList<>();
+    involvedBounds.add(boundsOf(own));
+    takes.keySet().forEach(name -> involvedBounds.add(boundsOf(files.polygons().get(name))));
+    final Map<String, List<Polygon>> under = new LinkedHashMap<>();
+    final Map<String, List<Polygon>> over = new LinkedHashMap<>();
+    within(files, box)
+        .forEach(
+            (name, outlines) -> {
+              if (!name.equals(territory) && !takes.containsKey(name)) {
+                final Rectangle bounds = boundsOf(outlines);
+                (involvedBounds.stream().anyMatch(bounds::contains) ? under : over)
+                    .put(name, outlines);
+              }
+            });
+    over.values().forEach(outlines -> gaps.subtract(OutlineCut.areaOf(outlines)));
+    rests.forEach((other, rest) -> gaps.subtract(rest));
+    ownAfter.add(gaps);
+    final Map<String, List<Polygon>> after = new LinkedHashMap<>();
+    after.put(territory, OutlineCut.parts(ownAfter));
+    // the territory and its neighbours, then every other territory there as it is, so the
+    // picture's lines around an island or an enclave stay
+    final List<Area> areasBefore = new ArrayList<>(List.of(ownBefore));
+    final List<Area> areasAfter = new ArrayList<>(List.of(ownAfter));
+    rests.forEach(
+        (other, rest) -> {
+          areasBefore.add(OutlineCut.areaOf(files.polygons().get(other)));
+          areasAfter.add(whole.contains(other) ? new Area() : rest);
+          if (!whole.contains(other)) {
+            after.put(other, OutlineCut.parts(rest));
+          }
+        });
+    final int involved = areasBefore.size();
+    for (final Map<String, List<Polygon>> others : List.of(over, under)) {
+      others.values().forEach(
+          outlines -> {
+            final Area as = OutlineCut.areaOf(outlines);
+            areasBefore.add(as);
+            areasAfter.add(as);
+          });
+    }
+    final int lyingOver = over.size();
+    // outlines, centers and places
+    MapFiles reshaped = files;
+    for (final String other : whole) {
+      reshaped = reshaped.withMerged(territory, other);
+    }
+    for (final Map.Entry<String, List<Polygon>> outlines : after.entrySet()) {
+      final String name = outlines.getKey();
+      reshaped = reshaped.withOutlines(name, outlines.getValue());
+      final MapFiles.Places kept = reshaped.places().withPlacesOf(files.places(), name);
+      reshaped =
+          reshaped.withPlaces(
+              name.equals(territory) ? kept : kept.withoutPlacesIn(name, takes.get(name)));
+    }
+    changed = withReshapedConnections(changed, files, reshaped, after.keySet(), box);
+    if (pictured && files.drawsInPlace()) {
+      final MapFiles outlined = reshaped;
+      final Optional<MapFiles> drawn =
+          changedInPlace(
+              box,
+              (part, at) ->
+                  MapPicture.withMovedBorders(
+                      part, at, box, areasBefore, areasAfter, involved, lyingOver, lines.get()));
+      if (drawn.isPresent()) {
+        reshaped = outlined.withPictureTiles(drawn.get().pictureTiles().orElseThrow());
+      }
+    } else if (pictured) {
+      final BufferedImage picture = files.picture().get();
+      final Optional<BufferedImage> drawn =
+          MapPicture.withMovedBorders(
+              picture, new Point(), box, areasBefore, areasAfter, involved, lyingOver, lines.get());
+      if (drawn.isPresent()) {
+        drawnOn.put(drawn.get(), firstOf(picture));
+        reshaped = reshaped.withPicture(drawn.get());
+      }
+    }
+    step(new State(changed, reshaped, current.texts(), current.drawn()));
+    return List.of();
+  }
+
+  /**
+   * The game with the reshaped territories connected to those they now touch along more than a
+   * corner, and no longer to those whose outlines touched before and no longer do; connections
+   * of territories that never touched, eg across a strait, stay.
+   */
+  private static Game withReshapedConnections(
+      final Game game,
+      final MapFiles before,
+      final MapFiles after,
+      final Set<String> reshaped,
+      final Rectangle box) {
+    final Rectangle near = new Rectangle(box);
+    near.grow(16, 16);
+    final Set<String> around = new LinkedHashSet<>(within(after, near).keySet());
+    for (final String name : reshaped) {
+      around.addAll(MapXml.neighbors(game, name));
+    }
+    final Set<String> territories = new HashSet<>(MapXml.territories(game));
+    Game changed = game;
+    for (final String name : reshaped) {
+      final List<Polygon> now = after.polygons().getOrDefault(name, List.of());
+      for (final String other : around) {
+        if (other.equals(name) || !territories.contains(other)) {
+          continue;
+        }
+        final List<Polygon> otherNow = after.polygons().getOrDefault(other, List.of());
+        final boolean connected = MapXml.neighbors(changed, name).contains(other);
+        if (!connected && OutlineCut.touchesAlong(now, otherNow)) {
+          changed = MapXml.withConnection(changed, name, other);
+        } else if (connected
+            && !OutlineCut.touches(now, otherNow)
+            && OutlineCut.touches(
+                before.polygons().getOrDefault(name, List.of()),
+                before.polygons().getOrDefault(other, List.of()))) {
+          changed = MapXml.withoutConnection(changed, name, other);
+        }
+      }
+    }
+    return changed;
+  }
+
+  /**
    * Splits the territory along the cut, as one step: it keeps the kept outlines with all that
    * belongs to it; the split ones become a new territory, land or sea as it is, with its owner,
    * connected to it and to the neighbours it touches. A neighbour only the new part touches is no
@@ -1342,10 +1734,17 @@ final class MapProject {
           borders.stream().map(MapProject::reachOf).reduce(Rectangle::union).orElseThrow(),
           drawn,
           (part, at) ->
-              Optional.of(withLines(part, borders.stream().map(b -> moved(b, at)).toList())));
+              Optional.of(
+                  withLines(
+                      part, borders.stream().map(b -> moved(b, at)).toList(), files.land(), at)));
     }
     final BufferedImage picture = files.picture().orElseThrow();
-    final BufferedImage changed = withLines(picture, borders);
+    final BufferedImage changed = withLines(picture, borders, files.land(), new Point());
+    // lines of one side drawn wholly over the other leave the picture as it is: no step
+    if (borders.stream().allMatch(b -> b.onlyOn().isPresent())
+        && borders.stream().noneMatch(b -> differs(changed, picture, reachOf(b)))) {
+      return false;
+    }
     drawnOn.put(changed, firstOf(picture));
     step(new State(game(), files.withPicture(changed), current.texts(), withDrawn(drawn)));
     return true;
@@ -1357,10 +1756,52 @@ final class MapProject {
    * false without a picture held ({@link #holdPicture}) or a line that changes it.
    */
   boolean drawCellBorders(final PointCells.Borders borders, final MapPicture.LineStyle style) {
+    return drawCellBorders(borders, style, current.files().nameHints());
+  }
+
+  /**
+   * As {@link #drawCellBorders(PointCells.Borders, MapPicture.LineStyle)}, with these points as
+   * Draw's in the same step, eg those Fill proposed, whose cells the lines part.
+   */
+  boolean drawCellBordersOf(
+      final List<Point> points,
+      final PointCells.Borders borders,
+      final MapPicture.LineStyle style) {
+    if (!drawCellBorders(borders, style)) {
+      return false;
+    }
+    if (!points.equals(current.files().points())) {
+      // into the step just made, no step of its own
+      current =
+          new State(
+              current.game(),
+              current.files().withPoints(points),
+              current.texts(),
+              current.drawn());
+      listeners.forEach(Runnable::run);
+    }
+    return true;
+  }
+
+  /**
+   * As {@link #drawCellBorders(PointCells.Borders, MapPicture.LineStyle)}, with these name points
+   * in the same step, eg a base map's countries' names; one step even without a line.
+   */
+  boolean drawCellBorders(
+      final PointCells.Borders borders,
+      final MapPicture.LineStyle style,
+      final List<MapFiles.NameHint> hints) {
     final MapFiles files = current.files();
     final Rectangle bounds = borders.bounds();
-    if (files.picture().isEmpty() || bounds.isEmpty()) {
+    if (files.picture().isEmpty()) {
       return false;
+    }
+    if (bounds.isEmpty()) {
+      if (hints.equals(files.nameHints())) {
+        return false;
+      }
+      editFiles(f -> f.withNameHints(hints));
+      return true;
     }
     final Rectangle region = new Rectangle(bounds);
     final int reach = 3 * style.width() + 2;
@@ -1368,11 +1809,18 @@ final class MapProject {
     final Drawn drawn = new Drawn(List.of(new Stroke(Kind.DRAWN, borders.area(), region)));
     if (files.drawsInPlace()) {
       bounds.grow(style.width(), style.width());
-      return changeInPlace(
-          bounds,
-          drawn,
-          (part, at) ->
-              borders.drawInto(part, at, style) ? Optional.of(part) : Optional.empty());
+      final boolean changed =
+          changeInPlace(
+              bounds,
+              drawn,
+              (part, at) ->
+                  borders.drawInto(part, at, style) ? Optional.of(part) : Optional.empty(),
+              f -> f.withNameHints(hints));
+      if (!changed && !hints.equals(files.nameHints())) {
+        editFiles(f -> f.withNameHints(hints));
+        return true;
+      }
+      return changed;
     }
     final BufferedImage picture = files.picture().get();
     final BufferedImage copy =
@@ -1381,11 +1829,47 @@ final class MapProject {
     g.drawImage(picture, 0, 0, null);
     g.dispose();
     if (!borders.drawInto(copy, new Point(), style)) {
-      return false;
+      if (hints.equals(files.nameHints())) {
+        return false;
+      }
+      editFiles(f -> f.withNameHints(hints));
+      return true;
     }
     drawnOn.put(copy, firstOf(picture));
-    step(new State(game(), files.withPicture(copy), current.texts(), withDrawn(drawn)));
+    step(
+        new State(
+            game(), files.withPicture(copy).withNameHints(hints), current.texts(), withDrawn(drawn)));
     return true;
+  }
+
+  /**
+   * Draw's Move borders: the borders pushed, in the picture held, and the name points, as one step and one stroke, so Make
+   * territories looks there.
+   */
+  void moveBorders(final BorderPush push) {
+    final MapFiles files = current.files();
+    final Optional<MapFiles> drawn;
+    if (files.drawsInPlace()) {
+      drawn =
+          changedInPlace(
+              push.box(),
+              (part, at) -> push.drawInto(part, at) ? Optional.of(part) : Optional.empty());
+    } else {
+      final BufferedImage copy = MapPicture.copyOf(files.picture().orElseThrow());
+      drawn =
+          push.drawInto(copy, new Point())
+              ? Optional.of(files.withPicture(copy))
+              : Optional.empty();
+      drawn.ifPresent(d -> drawnOn.put(copy, firstOf(files.picture().orElseThrow())));
+    }
+    step(
+        new State(
+            game(),
+            drawn
+                .orElse(files)
+                .withNameHints(push.hints()),
+            current.texts(),
+            withDrawn(new Drawn(List.of(new Stroke(Kind.MOVED, push.area(), push.box()))))));
   }
 
   /**
@@ -1394,16 +1878,36 @@ final class MapProject {
    * picture held ({@link #holdPicture}) or a line under the stroke.
    */
   boolean eraseBorders(final List<Point> stroke, final int width) {
+    return eraseBorders(stroke, width, Optional.empty());
+  }
+
+  /**
+   * As {@link #eraseBorders(List, int)}, in Draw only the lines of the step's side: those between
+   * two seas, or between two lands ({@link MapPicture#linesOf} over Draw's land). The coast and
+   * the other side's lines under the stroke stay, so sea never joins land by the eraser.
+   */
+  boolean eraseBorders(
+      final List<Point> stroke, final int width, final Optional<MapPicture.Surface> onlyOn) {
+    final Optional<BufferedImage> land = current.files().land();
+    // which line pixels of the picture, or of a part of it at a place, may go
+    final java.util.function.BiFunction<BufferedImage, Point, MapPicture.Erasable> erasable =
+        (pictured, at) ->
+            onlyOn
+                .flatMap(side -> land.map(bits -> MapPicture.linesOf(pictured, at, bits, side)))
+                .orElse((x, y) -> true);
     if (current.files().drawsInPlace()) {
       final BorderLine band = new BorderLine(stroke, width, Color.BLACK);
       return changeInPlace(
           reachOf(band),
           drawnOf(band, Kind.ERASED),
-          (part, at) -> MapPicture.withoutLines(part, moved(band, at).line(), width));
+          (part, at) ->
+              MapPicture.withoutLines(
+                  part, moved(band, at).line(), width, erasable.apply(part, at)));
     }
     final Optional<BufferedImage> picture = current.files().picture();
     final Optional<BufferedImage> erased =
-        picture.flatMap(p -> MapPicture.withoutLines(p, stroke, width));
+        picture.flatMap(
+            p -> MapPicture.withoutLines(p, stroke, width, erasable.apply(p, new Point())));
     if (erased.isEmpty()) {
       return false;
     }
@@ -1873,8 +2377,27 @@ final class MapProject {
             () -> IntStream.range(1, 256).filter(n -> !names.containsKey(n)).findFirst().orElse(0));
   }
 
-  /** A border line to draw into the map's picture: where, how wide in pixels, in which color. */
-  record BorderLine(List<Point> line, int width, Color color) {}
+  /**
+   * A border line to draw into the map's picture: where, how wide in pixels, in which color; and,
+   * in Draw, the side it is drawn on alone, land or sea: over the other side, and for a sea line
+   * over the coast, the picture stays as it is, so the line ends at the coast.
+   */
+  record BorderLine(List<Point> line, int width, Color color, Optional<MapPicture.Surface> onlyOn) {
+    BorderLine(final List<Point> line, final int width, final Color color) {
+      this(line, width, color, Optional.empty());
+    }
+  }
+
+  /**
+   * Where Done's Make territories looks: on a map without territories the whole sheet, as an area
+   * painted or drawn in an earlier session, eg an island painted as one territory, has no line
+   * drawn since; else where borders were drawn since ({@link #drawnRegion}).
+   */
+  Optional<Rectangle> doneRegion() {
+    return getFiles().hasOutlines()
+        ? drawnRegion()
+        : Optional.of(new Rectangle(getFiles().size()));
+  }
 
   /**
    * Where borders were drawn into the picture since territories were last made, for Make
@@ -1940,7 +2463,8 @@ final class MapProject {
     return new BorderLine(
         border.line().stream().map(p -> new Point(p.x - at.x, p.y - at.y)).toList(),
         border.width(),
-        border.color());
+        border.color(),
+        border.onlyOn());
   }
 
   /**
@@ -2134,6 +2658,54 @@ final class MapProject {
   }
 
   /** A copy of the picture with the lines drawn into it, as {@link #withLine} draws one. */
+  private static boolean differs(
+      final BufferedImage one, final BufferedImage other, final Rectangle in) {
+    final Rectangle box = in.intersection(new Rectangle(one.getWidth(), one.getHeight()));
+    for (int y = box.y; y < box.y + box.height; y++) {
+      for (int x = box.x; x < box.x + box.width; x++) {
+        if (one.getRGB(x, y) != other.getRGB(x, y)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * As {@link #withLines(BufferedImage, List)}; a line of one side of Draw's land is kept only
+   * over that side: elsewhere the picture's pixels are as they were.
+   *
+   * @param at the picture's corner in the map, eg of a part of a big picture
+   */
+  private static BufferedImage withLines(
+      final BufferedImage picture,
+      final List<BorderLine> borders,
+      final Optional<BufferedImage> land,
+      final Point at) {
+    final BufferedImage drawn = withLines(picture, borders);
+    for (final BorderLine border : borders) {
+      if (border.onlyOn().isEmpty() || land.isEmpty()) {
+        continue;
+      }
+      final boolean onLand = border.onlyOn().get() == MapPicture.Surface.LAND;
+      final java.awt.image.Raster bits = land.get().getRaster();
+      final Rectangle box =
+          reachOf(border).intersection(new Rectangle(drawn.getWidth(), drawn.getHeight()));
+      for (int y = box.y; y < box.y + box.height; y++) {
+        for (int x = box.x; x < box.x + box.width; x++) {
+          final int lx = x + at.x;
+          final int ly = y + at.y;
+          final boolean inside =
+              lx >= 0 && ly >= 0 && lx < bits.getWidth() && ly < bits.getHeight();
+          if (!inside || (bits.getSample(lx, ly, 0) != 0) != onLand) {
+            drawn.setRGB(x, y, picture.getRGB(x, y));
+          }
+        }
+      }
+    }
+    return drawn;
+  }
+
   private static BufferedImage withLines(
       final BufferedImage picture, final List<BorderLine> borders) {
     final BufferedImage copy =
@@ -2507,20 +3079,35 @@ final class MapProject {
       }
     }
     choices.added().forEach((area, chosen) -> areaOf.put(area.name(), chosen.name()));
-    for (final Map.Entry<DetectedTerritory, DetectedTerritory> add : choices.added().entrySet()) {
-      final String area = add.getKey().name();
-      final DetectedTerritory chosen = add.getValue();
+    // areas added under one name are one territory with all their outlines, eg an island joined
+    // to its mainland: the first's center, the neighbours of all
+    final Map<String, List<DetectedTerritory>> areasOf = new LinkedHashMap<>();
+    choices
+        .added()
+        .forEach(
+            (area, chosen) ->
+                areasOf.computeIfAbsent(chosen.name(), n -> new ArrayList<>()).add(area));
+    for (final Map.Entry<String, List<DetectedTerritory>> add : areasOf.entrySet()) {
+      final String name = add.getKey();
+      final Set<String> areas =
+          add.getValue().stream().map(DetectedTerritory::name).collect(Collectors.toSet());
       final Set<String> neighbours = new LinkedHashSet<>();
       for (final Neighbours pair : redrawn.detected().connections()) {
         final String other =
-            pair.t1().equals(area) ? pair.t2() : pair.t2().equals(area) ? pair.t1() : "";
+            areas.contains(pair.t1()) ? pair.t2() : areas.contains(pair.t2()) ? pair.t1() : "";
         Optional.ofNullable(areaOf.get(other)).ifPresent(neighbours::add);
       }
-      g = MapXml.withTerritory(g, chosen.name(), neighbours);
-      if (chosen.water()) {
-        g = MapXml.withWater(g, chosen.name());
+      neighbours.remove(name);
+      g = MapXml.withTerritory(g, name, neighbours);
+      if (choices.added().get(add.getValue().getFirst()).water()) {
+        g = MapXml.withWater(g, name);
       }
-      f = f.withOutlines(chosen.name(), chosen.outlines());
+      f =
+          f.withOutlines(
+              name,
+              add.getValue().stream()
+                  .flatMap(area -> choices.added().get(area).outlines().stream())
+                  .toList());
     }
     // the territories are made from the lines drawn; those of a change kept as it was stay drawn
     // strokes of a picture loaded instead belong to the one replaced
@@ -2532,6 +3119,8 @@ final class MapProject {
                     choices.asItWas().stream()
                         .anyMatch(group -> stroke.crosses(group, from, redrawn)))
             .toList();
+    // Done on a drawing: its territories are new, not changed; known before the step is told
+    doneMakes = !from.hasOutlines();
     // Draw's names for the territories to come inside an area added have named it
     step(
         new State(
@@ -2587,6 +3176,11 @@ final class MapProject {
     static RedrawChoices none() {
       return new RedrawChoices(Map.of(), Map.of(), Set.of());
     }
+
+    /** How many territories the added areas make: those of one name are one. */
+    int territoriesAdded() {
+      return (int) added.values().stream().map(DetectedTerritory::name).distinct().count();
+    }
   }
 
   /** The unit type as the game draws it again, as one step; nothing without an uploaded one. */
@@ -2637,6 +3231,21 @@ final class MapProject {
 
   boolean canUndo() {
     return !undos.isEmpty();
+  }
+
+  /**
+   * Takes the step back while it is the current one, eg a check found it wrong, so redo cannot
+   * bring it back; nothing otherwise.
+   *
+   * @return whether it was taken back
+   */
+  boolean takeBack(final Object step) {
+    if (current != step || !canUndo()) {
+      return false;
+    }
+    undo();
+    redos.clear();
+    return true;
   }
 
   void undo() {
@@ -2824,14 +3433,27 @@ final class MapProject {
     return changedCount;
   }
 
-  /** Whether the territory differs from the last save in owner, value, units or its kind. */
+  /**
+   * Whether the territory differs from the last save in owner, value, units, its kind or its
+   * neighbours. A territory Done made of a drawing since the save is no change as Done made it:
+   * what counts is what differs from that since. One renamed or split off since the save is a
+   * change, as any other the saved game does not have.
+   */
   boolean isChanged(final String territory) {
     // asked for every territory shown after a change: a part of the game a change kept, as each
     // change makes a new game from the parts it does not touch, needs no comparing
     if (current == saved) {
       return false;
     }
-    final Game was = saved.game();
+    if (savedNamesOf != saved) {
+      savedNamesOf = saved;
+      savedNames = Set.copyOf(MapXml.territories(saved.game()));
+    }
+    // what Done made is compared with how Done made it, the rest with the last save
+    final Game was =
+        madeByDone != null && madeNames.contains(territory) && !savedNames.contains(territory)
+            ? madeByDone
+            : saved.game();
     final Game now = current.game();
     return (was.getMap() != now.getMap()
             && !mapSummary(was, territory).equals(mapSummary(now, territory)))
@@ -3280,6 +3902,14 @@ final class MapProject {
             files.nameHints().stream()
                 .map(hint -> hint.line() + "\n")
                 .collect(Collectors.joining()));
+      }
+    }
+    if (!files.points().equals(saved.files().points())) {
+      final Path pointsFile = mapFolder.resolve(MapFiles.POINTS_FILE);
+      if (files.points().isEmpty()) {
+        MapFolder.remove(pointsFile);
+      } else {
+        MapFolder.writeDrawText(pointsFile, files.pointsText());
       }
     }
     final Game before = firstSave ? Game.builder().build() : saved.game();

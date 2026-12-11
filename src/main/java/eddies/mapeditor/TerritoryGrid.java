@@ -3,14 +3,10 @@ package eddies.mapeditor;
 import eddies.mapeditor.MapPicture.DetectedMap;
 import eddies.mapeditor.MapPicture.DetectedTerritory;
 import eddies.mapeditor.MapPicture.Neighbours;
-import java.awt.BasicStroke;
-import java.awt.Color;
 import java.awt.Dimension;
-import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.geom.Point2D;
-import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,7 +20,7 @@ import java.util.TreeSet;
  * A grid of territories laid over a picture that has none: squares, hexagons or offset squares,
  * every cell a land territory named by its row and column (A1, A2, B1), with its outline, its
  * center and its neighbours. Cells at the picture's edge are cut to it, so the cells tile the
- * picture whole. The borders are drawn into the picture as black lines, as Draw borders draws
+ * picture whole. The borders are drawn into the picture as black lines, as the Borders tools draw
  * them, so the saved tiles show the grid.
  */
 final class TerritoryGrid {
@@ -87,21 +83,6 @@ final class TerritoryGrid {
               names.get(cell), false, List.of(cell.outline()), centerOf(cell.outline())));
     }
     return new DetectedMap(new Dimension(size), territories, connections(cells, names, pattern));
-  }
-
-  /** The picture with the grid's borders drawn in as black lines, one pixel wide. */
-  static BufferedImage withBorders(final BufferedImage picture, final DetectedMap grid) {
-    final BufferedImage drawn =
-        new BufferedImage(picture.getWidth(), picture.getHeight(), BufferedImage.TYPE_INT_ARGB);
-    final Graphics2D g = drawn.createGraphics();
-    g.drawImage(picture, 0, 0, null);
-    g.setColor(Color.BLACK);
-    g.setStroke(new BasicStroke(1));
-    for (final DetectedTerritory territory : grid.territories()) {
-      territory.outlines().forEach(g::drawPolygon);
-    }
-    g.dispose();
-    return drawn;
   }
 
   /**
@@ -340,7 +321,7 @@ final class TerritoryGrid {
     return polygon;
   }
 
-  private static double area(final Polygon polygon) {
+  static double area(final Polygon polygon) {
     double twice = 0;
     for (int i = 0; i < polygon.npoints; i++) {
       final int j = (i + 1) % polygon.npoints;

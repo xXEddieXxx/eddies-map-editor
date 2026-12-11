@@ -160,7 +160,7 @@ final class NationsEditor implements Editor {
   private final SearchList list;
   // the list's icons, made once per nation until the game changes
   private final Map<String, Icon> listIcons = new HashMap<>();
-  private final Form inspector = new Form(280);
+  private final Form inspector = new Form(280).body();
   // the first two sections, side by side when wide enough
   private final Form start = new Form(280);
   private @Nullable String selected;
@@ -321,7 +321,7 @@ final class NationsEditor implements Editor {
   /** The map in the nations' colors; a click on land chooses its owner. */
   @Override
   public void showing() {
-    map.useFor(MapMode.OWNERS, new JPanel(), this::click);
+    map.useFor(MapMode.OWNERS, this, "who owns what", new JPanel(), this::click);
     // the colors are made here
     map.hideNationsLink();
     markChosen();

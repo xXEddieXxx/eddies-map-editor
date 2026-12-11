@@ -24,7 +24,7 @@ the territories, and a relief picture over it. Everything here goes into map.pro
 
     1. Press **Create relief…** in the section **Relief**.
     2. Choose the look: its **Strength**, **Waves along the coasts** and **Texture on the land**.
-       It starts as the relief was made last; Draw's **Coast** row changes it later.
+       It starts as the relief was made last; Draw's **Relief** card in step 4 changes it later.
     3. Press **Create relief**. The relief is made from the outlines: coasts, waves and raised
        land.
     4. Leave **Show the relief** ticked, so the game draws it.
@@ -127,7 +127,7 @@ the territories, and a relief picture over it. Everything here goes into map.pro
     What happens:
 
     - A saved map is resized tile by tile from its tiles on disk, never holding the whole picture,
-      so any size works. A progress bar above the map and a spinner beside the button show it
+      so any size works. A progress bar in the pill over the map and a spinner beside the button show it
       working; a big map takes a few minutes. The new tiles show at once; a save moves them into the
       map's folder and keeps the old ones aside, so an undo after the save still has them.
     - A picture not saved yet is held whole, as big as the memory has room for (at least 50

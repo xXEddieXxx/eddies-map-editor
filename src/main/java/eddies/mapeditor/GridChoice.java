@@ -4,10 +4,13 @@ import eddies.mapeditor.TerritoryGrid.Pattern;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
@@ -17,6 +20,7 @@ import javax.swing.JPanel;
 import javax.swing.JRadioButton;
 import javax.swing.JSpinner;
 import javax.swing.SpinnerNumberModel;
+import org.triplea.swing.WrapLayout;
 
 /**
  * Grid of territories, in Draw a map's start step: which pattern, and how big its cells are, by
@@ -31,21 +35,18 @@ final class GridChoice {
 
   private Dimension size;
   private final JPanel content = new JPanel();
-  private final Map<Pattern, JRadioButton> patterns = new EnumMap<>(Pattern.class);
+  final Map<Pattern, JRadioButton> patterns = new EnumMap<>(Pattern.class);
   private final JRadioButton byWidth = new JRadioButton("Cells this wide:");
   private final JRadioButton byColumns = new JRadioButton("This many columns:");
   private final SpinnerNumberModel widthModel;
   private final SpinnerNumberModel columnsModel;
   private final JLabel result = new JLabel(" ");
+  private final List<JLabel> hints = new ArrayList<>();
   private Pattern pattern = Pattern.SQUARES;
   // counted once per change, and only up to just past MAX_CELLS
   private TerritoryGrid.Shape shape = new TerritoryGrid.Shape(0, 0, 0);
   private Runnable changed = () -> {};
   private final String noun;
-
-  GridChoice(final Dimension size) {
-    this(size, EnumSet.allOf(Pattern.class), "territories");
-  }
 
   /**
    * Only the patterns offered, eg not those whose neighbours lines alone cannot say, counted as
@@ -75,7 +76,9 @@ final class GridChoice {
       button.addActionListener(e -> setPattern(p));
       kinds.add(button);
       patterns.put(p, button);
-      content.add(leftAligned(button, Theme.newSecondaryLabel(p.neighbours)));
+      final JLabel neighbours = Theme.newSecondaryLabel(p.neighbours);
+      hints.add(neighbours);
+      content.add(leftAligned(button, neighbours));
     }
     content.add(Box.createVerticalStrut(Theme.GAP_M));
     final ButtonGroup sizes = new ButtonGroup();
@@ -89,12 +92,23 @@ final class GridChoice {
     content.add(leftAligned(byWidth, width, new JLabel("pixels")));
     content.add(leftAligned(byColumns, columns));
     content.add(Box.createVerticalStrut(Theme.GAP_S));
-    content.add(leftAligned(result));
+    // cut with … where it has no room, eg in Draw's panel, whole in its tool tip
+    result.setAlignmentX(Component.LEFT_ALIGNMENT);
+    result.setBorder(BorderFactory.createEmptyBorder(0, Theme.GAP_S, 0, 0));
+    content.add(result);
     show();
   }
 
   JComponent content() {
     return content;
+  }
+
+  /**
+   * For a narrow place, eg Draw's panel: without the lines that say each pattern's neighbours,
+   * which stay the patterns' tool tips.
+   */
+  void hideNeighbours() {
+    hints.forEach(hint -> hint.setVisible(false));
   }
 
   /** Runs whenever the grid chosen changes, eg so the wizard's Next follows whether it is valid. */
@@ -186,11 +200,13 @@ final class GridChoice {
               + " pixels wide";
       result.setText(shape.cells() < 2 ? about + ": too few. Make the cells smaller." : about);
     }
+    result.setToolTipText(result.getText());
     changed.run();
   }
 
   private static JPanel leftAligned(final JComponent... parts) {
-    final JPanel line = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
+    // on more lines where it has no room, eg in Draw's panel
+    final JPanel line = new JPanel(new WrapLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
     line.setOpaque(false);
     for (final JComponent part : parts) {
       line.add(part);

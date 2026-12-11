@@ -27,6 +27,14 @@ interface Editor {
   /** The tool's lists and settings. */
   JComponent page();
 
+  /**
+   * Whether its page stands under its title, "?" and first-visit line; not Draw's, whose step
+   * above the map says where one is.
+   */
+  default boolean hasTitle() {
+    return true;
+  }
+
   /** Whether the tool works on the map, so the map shows beside its panel. */
   default boolean usesMap() {
     return false;

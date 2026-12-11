@@ -221,7 +221,7 @@ final class RedrawDialogTest {
                 assertThat(t)
                     .as("the last sentence")
                     .endsWith(
-                        "Cancel keeps your lines: close a gap in Draw borders and make"
+                        "Cancel keeps your lines: close a gap with a border tool and make"
                             + " territories again."));
   }
 

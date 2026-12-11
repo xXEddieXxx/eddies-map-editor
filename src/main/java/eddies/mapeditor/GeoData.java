@@ -7,7 +7,6 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import java.awt.Dimension;
 import java.awt.Point;
-import java.awt.Rectangle;
 import java.awt.Shape;
 import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
@@ -23,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -37,11 +35,10 @@ import java.util.function.UnaryOperator;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Real borders for Draw's *Borders from geodata…*: countries read from a GeoJSON
+ * Real countries for Draw's *A base map…*: countries read from a GeoJSON
  * FeatureCollection of Polygons and MultiPolygons in longitude and latitude (Natural Earth's
  * built in, {@link #builtIn}), cut to an area of the world, projected and fitted into the map's
- * sheet; then what Draw paints of them: their land, their borders, each drawn once, and their
- * names.
+ * sheet; then what Draw paints of them: their land, and each as a territory of its own.
  */
 final class GeoData {
   /** Natural Earth's countries at 1:50m, stripped to name and shape; see the README beside it. */
@@ -55,8 +52,6 @@ final class GeoData {
   private static final int KEYS_FROM = 50;
   // Mercator reaches no pole: latitudes beyond are taken as this
   private static final double MERCATOR_MOST = 85;
-  // how far beside a border its sides are looked at for land, in pixels
-  private static final double SIDE = 2.5;
 
   private GeoData() {}
 
@@ -73,8 +68,8 @@ final class GeoData {
   /** What Draw paints of the countries ticked. */
   enum Part {
     LAND,
-    BORDERS,
-    NAMES
+    // each country's borders as lines and its name
+    TERRITORIES
   }
 
   /** Where the countries come from: a file's neighbours may not share their points. */
@@ -482,43 +477,56 @@ final class GeoData {
   }
 
   /**
-   * What Draw paints, in the sheet's pixels: every polygon as land; the rings' edges as border
-   * lines, each edge two countries share once, runs of edges joined into lines; a name per country
-   * at the middle of its biggest part. A ring under the least area Make territories keeps ({@link
-   * MapPicture#minArea}), eg a small island, is land only: no lines, no name of its own.
+   * What Draw paints, in the sheet's pixels: every polygon as land, and each country with a ring
+   * left on the sheet as a region; which of them keep an area of their own, Draw finds as Done
+   * does.
    */
-  record Drawing(
-      List<List<List<Point>>> land, List<List<Point>> lines, List<Labels.Item> names) {
+  record Drawing(List<List<List<Point>>> land, List<Region> countries) {
     Drawing {
       land = List.copyOf(land);
-      lines = List.copyOf(lines);
-      names = List.copyOf(names);
+      countries = List.copyOf(countries);
     }
 
-    /**
-     * The land as one shape: the union of the polygons, each outer ring turned one way and its
-     * holes the other, non-zero, so a hole stays sea but where two features overlap, eg
-     * imprecise borders or an island given twice, stays land.
-     */
+    /** The land as one shape ({@link #shapeOf}). */
     Shape landShape() {
-      final Path2D shape = new Path2D.Float(Path2D.WIND_NON_ZERO);
-      for (final List<List<Point>> polygon : land) {
-        for (int i = 0; i < polygon.size(); i++) {
-          final List<Point> ring = polygon.get(i);
-          final boolean turned = (area(ring) > 0) != (i == 0);
-          final List<Point> path = turned ? ring.reversed() : ring;
-          shape.moveTo(path.getFirst().x, path.getFirst().y);
-          path.forEach(p -> shape.lineTo(p.x, p.y));
-          shape.closePath();
-        }
-      }
-      return shape;
+      return shapeOf(land);
     }
   }
 
+  /** A country on the sheet: its name and its polygons, each its outer ring and then its holes. */
+  record Region(String name, List<List<List<Point>>> polygons) {
+    Region {
+      polygons = List.copyOf(polygons);
+    }
+
+    Shape shape() {
+      return shapeOf(polygons);
+    }
+  }
+
+  /**
+   * The polygons as one shape: each outer ring turned one way and its holes the other, non-zero,
+   * so a hole stays out but where two features overlap, eg imprecise borders or an island given
+   * twice, stays in.
+   */
+  private static Shape shapeOf(final List<List<List<Point>>> polygons) {
+    final Path2D shape = new Path2D.Float(Path2D.WIND_NON_ZERO);
+    for (final List<List<Point>> polygon : polygons) {
+      for (int i = 0; i < polygon.size(); i++) {
+        final List<Point> ring = polygon.get(i);
+        final boolean turned = (area(ring) > 0) != (i == 0);
+        final List<Point> path = turned ? ring.reversed() : ring;
+        shape.moveTo(path.getFirst().x, path.getFirst().y);
+        path.forEach(p -> shape.lineTo(p.x, p.y));
+        shape.closePath();
+      }
+    }
+    return shape;
+  }
+
   /** The countries, cut to the fit's area ({@link #in}), as Draw paints them on the sheet. */
-  static Drawing drawing(final List<Country> countries, final Fit fit, final int minArea) {
-    return drawing(countries, fit, minArea, UnaryOperator.identity());
+  static Drawing drawing(final List<Country> countries, final Fit fit) {
+    return drawing(countries, fit, UnaryOperator.identity());
   }
 
   /**
@@ -528,11 +536,7 @@ final class GeoData {
    */
   static Drawing snappedDrawing(
       final List<Country> countries, final Fit fit, final BufferedImage picture, final int reach) {
-    return drawing(
-        countries,
-        fit,
-        MapPicture.minArea(picture),
-        rings -> MapPicture.snappedEach(picture, rings, reach));
+    return drawing(countries, fit, rings -> MapPicture.snappedEach(picture, rings, reach));
   }
 
   /**
@@ -541,7 +545,6 @@ final class GeoData {
   private static Drawing drawing(
       final List<Country> countries,
       final Fit fit,
-      final int minArea,
       final UnaryOperator<List<List<Point>>> snap) {
     final List<List<Point>> projected = new ArrayList<>();
     for (final Country country : countries) {
@@ -551,13 +554,10 @@ final class GeoData {
     }
     final List<List<Point>> moved = snap.apply(projected);
     final List<List<List<Point>>> land = new ArrayList<>();
-    final List<List<Point>> lines = new ArrayList<>();
-    final List<Labels.Item> names = new ArrayList<>();
-    final Set<Edge> drawn = new HashSet<>();
+    final List<Region> regions = new ArrayList<>();
     int next = 0;
     for (final Country country : countries) {
-      double biggest = minArea;
-      Optional<List<List<Point>>> middleOf = Optional.empty();
+      final List<List<List<Point>>> mine = new ArrayList<>();
       for (final List<double[]> polygon : country.polygons()) {
         final List<List<Point>> rings = new ArrayList<>();
         for (int r = 0; r < polygon.size(); r++) {
@@ -570,28 +570,16 @@ final class GeoData {
             break;
           }
         }
-        if (rings.isEmpty()) {
-          continue;
+        if (!rings.isEmpty()) {
+          mine.add(rings);
         }
-        land.add(rings);
-        final double size = Math.abs(area(rings.getFirst()));
-        if (size < minArea) {
-          continue;
-        }
-        if (size >= biggest) {
-          biggest = size;
-          middleOf = Optional.of(rings);
-        }
-        rings.stream()
-            .filter(ring -> Math.abs(area(ring)) >= minArea)
-            .forEach(ring -> lines.addAll(newEdges(ring, drawn)));
       }
-      middleOf.ifPresent(
-          rings ->
-              names.add(
-                  Labels.Text.of(middle(rings), country.name(), Labels.Preset.TERRITORY_NAME)));
+      land.addAll(mine);
+      if (!mine.isEmpty()) {
+        regions.add(new Region(country.name(), mine));
+      }
     }
-    return new Drawing(land, lines, names);
+    return new Drawing(land, regions);
   }
 
   /** The ring's points on the sheet, to the pixel, a point the same as the one before left out. */
@@ -610,36 +598,6 @@ final class GeoData {
     return points;
   }
 
-  /** An edge either way round, so a neighbour's same edge is the same one. */
-  private record Edge(Point a, Point b) {
-    static Edge of(final Point a, final Point b) {
-      return a.x < b.x || (a.x == b.x && a.y < b.y) ? new Edge(a, b) : new Edge(b, a);
-    }
-  }
-
-  /** The ring's edges not drawn yet, as lines of edges in a row; they then count as drawn. */
-  private static List<List<Point>> newEdges(final List<Point> ring, final Set<Edge> drawn) {
-    final List<List<Point>> lines = new ArrayList<>();
-    List<Point> line = new ArrayList<>();
-    for (int i = 0; i < ring.size(); i++) {
-      final Point a = ring.get(i);
-      final Point b = ring.get((i + 1) % ring.size());
-      if (drawn.add(Edge.of(a, b))) {
-        if (line.isEmpty()) {
-          line.add(a);
-        }
-        line.add(b);
-      } else if (!line.isEmpty()) {
-        lines.add(List.copyOf(line));
-        line = new ArrayList<>();
-      }
-    }
-    if (!line.isEmpty()) {
-      lines.add(List.copyOf(line));
-    }
-    return lines;
-  }
-
   /** The ring's area, signed by its turn (shoelace). */
   private static double area(final List<Point> ring) {
     double twice = 0;
@@ -649,138 +607,5 @@ final class GeoData {
       twice += (double) a.x * b.y - (double) b.x * a.y;
     }
     return twice / 2;
-  }
-
-  /**
-   * A point well inside the polygon for its name: the middle of the widest stretch inside it
-   * along the row through its centroid, so a bent country's name is not put outside it.
-   */
-  static Point middle(final List<List<Point>> rings) {
-    final List<Point> outer = rings.getFirst();
-    double cy = 0;
-    double twice = 0;
-    for (int i = 0; i < outer.size(); i++) {
-      final Point a = outer.get(i);
-      final Point b = outer.get((i + 1) % outer.size());
-      final double cross = (double) a.x * b.y - (double) b.x * a.y;
-      twice += cross;
-      cy += (a.y + b.y) * cross;
-    }
-    final Rectangle box = new Rectangle(outer.getFirst());
-    outer.forEach(box::add);
-    final double y = twice == 0 ? box.getCenterY() : cy / (3 * twice);
-    // a row between pixels, so it never runs through a point exactly
-    final double row = Math.floor(y) + 0.5;
-    final List<Double> crossings = new ArrayList<>();
-    for (final List<Point> ring : rings) {
-      for (int i = 0; i < ring.size(); i++) {
-        final Point a = ring.get(i);
-        final Point b = ring.get((i + 1) % ring.size());
-        if ((a.y < row) != (b.y < row)) {
-          crossings.add(a.x + (row - a.y) * (b.x - a.x) / (b.y - a.y));
-        }
-      }
-    }
-    crossings.sort(null);
-    double widest = -1;
-    Point middle = new Point((int) box.getCenterX(), (int) box.getCenterY());
-    for (int i = 0; i + 1 < crossings.size(); i += 2) {
-      final double width = crossings.get(i + 1) - crossings.get(i);
-      if (width > widest) {
-        widest = width;
-        middle =
-            new Point(
-                (int) Math.round((crossings.get(i) + crossings.get(i + 1)) / 2), (int) row);
-      }
-    }
-    return middle;
-  }
-
-  /**
-   * The lines as {@link PointCells.Borders} on the land of the sheet: a pixel wide, set along
-   * each line, so Draw draws them as cells' borders, each pixel over its own side.
-   */
-  static PointCells.Borders borders(final List<List<Point>> lines, final BufferedImage landMask) {
-    return bordersOf(lines, landMask, Optional.empty());
-  }
-
-  /**
-   * As {@link #borders}, but only the edges with land on both sides: with the land painted
-   * first, its coasts are lines already, so only the borders between land are drawn.
-   */
-  static PointCells.Borders inlandBorders(
-      final List<List<Point>> lines, final BufferedImage landMask) {
-    return bordersOf(lines, landMask, Optional.of(SIDE));
-  }
-
-  private static PointCells.Borders bordersOf(
-      final List<List<Point>> lines, final BufferedImage landMask, final Optional<Double> side) {
-    final int width = landMask.getWidth();
-    final int height = landMask.getHeight();
-    final boolean[] land = PointCells.sides(landMask, width, height);
-    final boolean[] line = new boolean[width * height];
-    for (final List<Point> each : lines) {
-      for (int i = 0; i + 1 < each.size(); i++) {
-        final Point a = each.get(i);
-        final Point b = each.get(i + 1);
-        if (side.isEmpty() || landBeside(a, b, side.get(), land, width, height)) {
-          set(a, b, line, width, height);
-        }
-      }
-    }
-    return new PointCells.Borders(width, height, line, land);
-  }
-
-  /** Whether there is land on both sides of the edge's middle, so far away. */
-  private static boolean landBeside(
-      final Point a,
-      final Point b,
-      final double far,
-      final boolean[] land,
-      final int width,
-      final int height) {
-    final double length = a.distance(b);
-    final double nx = -(b.y - a.y) / length * far;
-    final double ny = (b.x - a.x) / length * far;
-    final double mx = (a.x + b.x) / 2.0;
-    final double my = (a.y + b.y) / 2.0;
-    return isLand(mx + nx, my + ny, land, width, height)
-        && isLand(mx - nx, my - ny, land, width, height);
-  }
-
-  private static boolean isLand(
-      final double x, final double y, final boolean[] land, final int width, final int height) {
-    final int px = (int) Math.floor(x);
-    final int py = (int) Math.floor(y);
-    return px >= 0 && py >= 0 && px < width && py < height && land[py * width + px];
-  }
-
-  /** The pixels of the line from a to b (Bresenham), those on the sheet. */
-  private static void set(
-      final Point a, final Point b, final boolean[] line, final int width, final int height) {
-    int x = a.x;
-    int y = a.y;
-    final int dx = Math.abs(b.x - a.x);
-    final int dy = -Math.abs(b.y - a.y);
-    final int sx = a.x < b.x ? 1 : -1;
-    final int sy = a.y < b.y ? 1 : -1;
-    int error = dx + dy;
-    while (true) {
-      if (x >= 0 && y >= 0 && x < width && y < height) {
-        line[y * width + x] = true;
-      }
-      if (x == b.x && y == b.y) {
-        return;
-      }
-      final int twice = 2 * error;
-      if (twice >= dy) {
-        error += dy;
-        x += sx;
-      }
-      if (twice <= dx) {
-        error += dx;
-        y += sy;
-      }
-    }
   }
 }

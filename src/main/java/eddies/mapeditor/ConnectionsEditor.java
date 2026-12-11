@@ -47,9 +47,9 @@ final class ConnectionsEditor implements Editor {
 
   private final MapProject project;
   private final MapView map;
-  private final Form inspector = new Form(250);
+  private final Form inspector = new Form(250).body();
   private final JComponent page;
-  // what a click did, shown in the banner for a while, then the instruction again
+  // what a click did, shown in the pill for a while, then the instruction again
   private final Timer backToInstruction = new Timer(NEWS_MS, e -> showInstructionAfterNews());
   private @Nullable String from;
   private String news = "";
@@ -88,9 +88,12 @@ final class ConnectionsEditor implements Editor {
     return page;
   }
 
+  // what the tool does while no territory is chosen, under its title above the map
+  private static final String DOES = "click a territory";
+
   @Override
   public void showing() {
-    map.useFor(MapMode.CONNECTIONS, new JPanel(), this::click);
+    map.useFor(MapMode.CONNECTIONS, this, DOES, new JPanel(), this::click);
     // opens on the overview of all connections; show(territory), eg from a problem, comes after
     choose(null);
   }
@@ -122,6 +125,7 @@ final class ConnectionsEditor implements Editor {
   private void choose(@Nullable final String territory) {
     from = territory;
     map.select(territory);
+    map.showHeading(this, title(), territory == null ? DOES : "connect and part");
     if (territory == null) {
       backToInstruction.stop();
       map.hideBanner();
@@ -133,16 +137,14 @@ final class ConnectionsEditor implements Editor {
 
   private void showInstruction() {
     backToInstruction.stop();
-    map.showEditBanner(
-        "Connecting "
-            + from
-            + ": click a territory to connect it or part it.",
+    map.showEditPill(
+        "Connecting " + from + ": click a territory to connect it or part it.",
         () -> choose(null));
   }
 
   private void showNews(final String text) {
     news = text;
-    map.showEditBanner(text, () -> choose(null));
+    map.showEditPill(text, () -> choose(null));
     backToInstruction.restart();
   }
 

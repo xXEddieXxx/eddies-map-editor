@@ -58,6 +58,9 @@ final class Form extends JPanel implements Scrollable {
   private @Nullable Form block;
   // a long form, eg a unit's options: its rows and sections closer together
   private boolean dense;
+  private boolean body;
+  // how far right the rows start, eg a step's controls under its title
+  private int indent;
 
   /**
    * @param textWidth how wide notes may get before they wrap, in pixels
@@ -83,6 +86,15 @@ final class Form extends JPanel implements Scrollable {
     return this;
   }
 
+  /**
+   * The form's body text a size up, as in Draw's panel ({@link Theme#setBodyFont}), each time it
+   * is filled: for the panels beside the map, which are read at a glance.
+   */
+  Form body() {
+    body = true;
+    return this;
+  }
+
   // a gap between rows, a third of it in a dense form
   private int gap(final int usual) {
     return dense ? usual / 3 : usual;
@@ -98,6 +110,13 @@ final class Form extends JPanel implements Scrollable {
     fields = 0;
     columns = null;
     block = null;
+    indent = 0;
+  }
+
+  /** The rows that follow start this far right, until the next call or {@link #clear}. */
+  Form indent(final int left) {
+    indent = left;
+    return this;
   }
 
   Form title(final String text) {
@@ -116,6 +135,7 @@ final class Form extends JPanel implements Scrollable {
 
   /** A grey line, eg what a field means; it wraps at textWidth or the column, the narrower. */
   Form note(final String text) {
+    final int left = indent;
     final JLabel note =
         new JLabel("<html>" + text + "</html>") {
           @Serial private static final long serialVersionUID = 1L;
@@ -127,7 +147,7 @@ final class Form extends JPanel implements Scrollable {
             final int room =
                 column == null || column.getWidth() <= 0
                     ? Integer.MAX_VALUE
-                    : column.getWidth() - column.getInsets().left - column.getInsets().right;
+                    : column.getWidth() - column.getInsets().left - column.getInsets().right - left;
             final int width = Math.min(natural.width, Math.min(UIScale.scale(textWidth), room));
             final View view = (View) getClientProperty(BasicHTML.propertyKey);
             if (view == null || width <= 0) {
@@ -141,13 +161,19 @@ final class Form extends JPanel implements Scrollable {
     return add(note, 2, Theme.GAP_S);
   }
 
+  /** A section under its heading in small capitals, as in Draw's panel. */
   Form section(final String text) {
-    return addSection(Theme.newSectionLabel(text));
+    return addSection(Theme.newCapsLabel(text));
+  }
+
+  /** A section whose heading, a {@link Theme#newSectionLabel}, changes while it shows. */
+  Form section(final JComponent heading) {
+    return addSection(heading);
   }
 
   /** The section's heading with a "?" that explains it. */
   Form section(final String text, final String help) {
-    return addSection(Help.with(Theme.newSectionLabel(text), help));
+    return addSection(Help.with(Theme.newCapsLabel(text), help));
   }
 
   // a line above the heading; after columns() each section is a block of its own
@@ -358,7 +384,7 @@ final class Form extends JPanel implements Scrollable {
     constraints.weightx = 1;
     constraints.fill = GridBagConstraints.HORIZONTAL;
     constraints.anchor = GridBagConstraints.NORTHWEST;
-    constraints.insets = new Insets(above, 0, below, 0);
+    constraints.insets = new Insets(above, indent, below, 0);
     super.add(component, constraints);
     return this;
   }
@@ -367,6 +393,9 @@ final class Form extends JPanel implements Scrollable {
   Form end() {
     columns = null;
     block = null;
+    if (body) {
+      Theme.setBodyFont(this);
+    }
     final GridBagConstraints constraints = new GridBagConstraints();
     constraints.gridy = row++;
     constraints.weighty = 1;

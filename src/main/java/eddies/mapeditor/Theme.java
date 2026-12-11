@@ -8,20 +8,35 @@ import com.formdev.flatlaf.util.UIScale;
 import eddies.mapeditor.MakerIcon.Glyph;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Dimension;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.Insets;
+import java.awt.LayoutManager;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.geom.RoundRectangle2D;
+import java.io.Serial;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.stream.Stream;
 import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
 import javax.swing.UIManager;
 import javax.swing.border.Border;
 import javax.swing.plaf.ColorUIResource;
+import javax.swing.plaf.UIResource;
 import lombok.experimental.UtilityClass;
 
 /**
@@ -40,10 +55,13 @@ class Theme {
   // the map's toolbar: its buttons' height and their icons' size
   static final int MAP_TOOL = 32;
   static final int MAP_TOOL_ICON = 18;
+  // Draw's tools, a step higher: bigger to hit
+  static final int DRAW_TOOL = 36;
   private static final String MAP_TOOL_KEY = "Editor.mapTool";
   private static final String MAP_TOOL_NAME_KEY = "Editor.mapToolName";
   private static final String MAP_TOOL_GLYPH_KEY = "Editor.mapToolGlyph";
   private static final String MAP_TOOL_KEEPS_GLYPH_KEY = "Editor.mapToolKeepsGlyph";
+  private static final String STEP_COLOR_KEY = "Editor.stepColor";
 
   // FlatLaf reads <theme class>.properties from here on top of its own, eg FlatDarkLaf.properties
   private static final String THEME_PACKAGE = "eddies.mapeditor.theme";
@@ -145,19 +163,95 @@ class Theme {
     return themeColor("Editor.toastBackground", new Color(0x1F2328));
   }
 
-  /** The map's toolbar: a step off the panels around it, so its controls read as one bar. */
-  static Color getMapToolbarColor() {
-    return themeColor("Editor.mapToolbar", new Color(0xDFE2E7));
-  }
-
-  /** The line under the map's toolbar. */
-  static Color getMapToolbarLineColor() {
-    return themeColor("Editor.mapToolbarLine", getSeparatorColor());
-  }
-
   /** A chosen view or mode's text and glyph in the map's toolbar, on Editor.mapToolSelected. */
   static Color getMapToolSelectedTextColor() {
     return themeColor("Editor.mapToolSelectedText", new Color(0x174EA6));
+  }
+
+  /** The chosen tool's text and glyph: the step's color for one made by {@link #newStepTool}. */
+  static Color mapToolSelectedTextColor(final Component tool) {
+    return tool instanceof JComponent c && c.getClientProperty(STEP_COLOR_KEY) instanceof Color step
+        ? step
+        : getMapToolSelectedTextColor();
+  }
+
+  /** Whether the look that is on is a dark one. */
+  static boolean isDark() {
+    return FlatLaf.isLafDark();
+  }
+
+  /** The ground the map's sheet lies on while it is drawn: a neutral grey, so its edge is clear. */
+  static Color getMapGroundColor() {
+    return isDark() ? new Color(0x17181A) : new Color(0xE9EBEF);
+  }
+
+  /** A soft shadow around and a little below the area, eg under a card that floats over the map. */
+  static void paintShadow(final Graphics2D g, final Rectangle around, final int arc) {
+    final Graphics2D g2 = (Graphics2D) g.create();
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    // rings that grow add up to a blur, darkest right under the area
+    g2.setColor(new Color(16, 24, 40, isDark() ? 8 : 3));
+    for (int grown = SHADOW; grown >= 1; grown--) {
+      g2.fillRoundRect(
+          around.x - grown,
+          around.y - grown + 4,
+          around.width + 2 * grown,
+          around.height + 2 * grown,
+          arc + 2 * grown,
+          arc + 2 * grown);
+    }
+    g2.dispose();
+  }
+
+  // how far a shadow reaches
+  static final int SHADOW = 10;
+
+  /** A card's body: its color with the thin line around it, rounded. */
+  static void paintCard(final Graphics2D g, final Rectangle body, final int arc) {
+    final Graphics2D g2 = (Graphics2D) g.create();
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    g2.setColor(getCardColor());
+    g2.fillRoundRect(body.x, body.y, body.width, body.height, arc, arc);
+    g2.setColor(getSeparatorColor());
+    g2.drawRoundRect(body.x, body.y, body.width - 1, body.height - 1, arc, arc);
+    g2.dispose();
+  }
+
+  /** The base with so much of the other mixed in, from 0 to 1, eg a toolbar tinted for a mode. */
+  static Color mix(final Color base, final Color other, final double share) {
+    return new Color(
+        (int) Math.round(base.getRed() + (other.getRed() - base.getRed()) * share),
+        (int) Math.round(base.getGreen() + (other.getGreen() - base.getGreen()) * share),
+        (int) Math.round(base.getBlue() + (other.getBlue() - base.getBlue()) * share));
+  }
+
+  /** How well two colors read on each other: WCAG's contrast ratio, from 1 to 21. */
+  static double contrast(final Color one, final Color other) {
+    final double lighter = Math.max(luminance(one), luminance(other));
+    final double darker = Math.min(luminance(one), luminance(other));
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  private static double luminance(final Color color) {
+    return 0.2126 * linear(color.getRed())
+        + 0.7152 * linear(color.getGreen())
+        + 0.0722 * linear(color.getBlue());
+  }
+
+  private static double linear(final int channel) {
+    final double share = channel / 255.0;
+    return share <= 0.03928 ? share / 12.92 : Math.pow((share + 0.055) / 1.055, 2.4);
+  }
+
+  /**
+   * The text color that reads on the ground at 4.5:1 or better, eg a badge's words: the editor's
+   * near black, else white, else black, which reads wherever white does not.
+   */
+  static Color textOn(final Color ground) {
+    return Stream.of(new Color(0x1F2328), Color.WHITE)
+        .filter(text -> contrast(text, ground) >= 4.5)
+        .findFirst()
+        .orElse(Color.BLACK);
   }
 
   static Color getToastTextColor() {
@@ -271,6 +365,24 @@ class Theme {
     button.putClientProperty(FlatClientProperties.STYLE, "minimumWidth: 72");
   }
 
+  // the header's buttons, File, Undo, Redo, Check, Save, Play and Done: one height
+  static final int HEADER_BUTTON = 30;
+
+  /**
+   * A button of the window's header: bordered, {@value #HEADER_BUTTON} px high whatever it
+   * holds, a word, a glyph or both, so the row reads as one, in drawing mode as outside it.
+   */
+  static void setHeaderButtonStyle(final AbstractButton button) {
+    button.putClientProperty(FlatClientProperties.MINIMUM_HEIGHT, HEADER_BUTTON);
+    final Dimension size = button.getPreferredSize();
+    if (button.isPreferredSizeSet()) {
+      // a glyph alone: a square of the row's height
+      button.setPreferredSize(
+          new Dimension(
+              Math.max(size.width, UIScale.scale(HEADER_BUTTON)), UIScale.scale(HEADER_BUTTON)));
+    }
+  }
+
   /** A small action in a row or list, eg Show or Rename: text in the accent color. */
   static void setTertiaryButtonStyle(final AbstractButton button) {
     setBorderlessButtonStyle(button);
@@ -372,12 +484,253 @@ class Theme {
 
   /**
    * Like {@link #setNamedMapToolStyle} for a tool that shows its glyph beside its name too, eg
-   * Draw borders, so it stands apart from the modes before it.
+   * Paint ▾, so it stands apart from Select before it.
    */
   static void setGlyphAndNameMapToolStyle(final AbstractButton button, final Glyph glyph) {
     button.putClientProperty(MAP_TOOL_KEEPS_GLYPH_KEY, Boolean.TRUE);
     button.setIcon(new MakerIcon(glyph, MAP_TOOL_ICON));
     setNamedMapToolStyle(button, glyph);
+  }
+
+  /**
+   * A tool of Draw's row, by glyph and name ({@link #setGlyphAndNameMapToolStyle}),
+   * {@value #DRAW_TOOL} px high. Chosen, it stays on the toolbar's own ground with a line around
+   * it and its name and glyph in the step's color ({@link #setStepColor}), and a soft shadow
+   * below: set off, without a filled block.
+   */
+  static JToggleButton newStepTool(final String name, final Glyph glyph) {
+    final JToggleButton tool = new StepTool(name);
+    tool.setIconTextGap(6);
+    // narrow, so ten of them keep their names beside the step's heading at 1280 px
+    tool.setMargin(new Insets(0, 5, 0, 5));
+    // read by fitMapTool, which the next line runs
+    tool.putClientProperty(STEP_COLOR_KEY, getAccentColor());
+    setGlyphAndNameMapToolStyle(tool, glyph);
+    setStepColor(tool, getAccentColor());
+    return tool;
+  }
+
+  /**
+   * What stands before a tool's controls above the map: a badge, the title and under it in grey
+   * what is done there now, eg "② Territories" over "draw borders", then a thin line.
+   */
+  static JComponent newToolHeading(final JLabel badge, final JLabel title, final JLabel does) {
+    title.putClientProperty(FlatClientProperties.STYLE, "font: +2 $semibold.font");
+    final JPanel words = new JPanel();
+    words.setLayout(new BoxLayout(words, BoxLayout.Y_AXIS));
+    words.setOpaque(false);
+    words.add(title);
+    words.add(does);
+    final JPanel line = new JPanel();
+    line.setBackground(getSeparatorColor());
+    final Dimension thin = new Dimension(1, UIScale.scale(28));
+    line.setPreferredSize(thin);
+    line.setMinimumSize(thin);
+    line.setMaximumSize(thin);
+    final JPanel heading = new JPanel();
+    heading.setLayout(new BoxLayout(heading, BoxLayout.X_AXIS));
+    heading.setOpaque(false);
+    heading.add(badge);
+    heading.add(Box.createHorizontalStrut(GAP_S));
+    heading.add(words);
+    heading.add(Box.createHorizontalStrut(GAP_S));
+    heading.add(line);
+    heading.add(Box.createHorizontalStrut(GAP_S));
+    return heading;
+  }
+
+  /** The color of the step a tool made by {@link #newStepTool} is a tool of, eg brick. */
+  static void setStepColor(final AbstractButton tool, final Color color) {
+    final String style =
+        "arc: 8; toolbar.selectedBackground: $TextField.background; toolbar.selectedForeground: "
+            + convertColorToHex(color);
+    if (!style.equals(tool.getClientProperty(FlatClientProperties.STYLE))) {
+      tool.putClientProperty(STEP_COLOR_KEY, color);
+      tool.putClientProperty(FlatClientProperties.STYLE, style);
+      tool.repaint();
+    }
+  }
+
+  private static boolean isStepTool(final Component tool) {
+    return tool instanceof JComponent c && c.getClientProperty(STEP_COLOR_KEY) != null;
+  }
+
+  /** A toggle that paints the chosen step tool's line and shadow over the look's own drawing. */
+  private static final class StepTool extends JToggleButton {
+    @Serial private static final long serialVersionUID = 1L;
+
+    StepTool(final String name) {
+      super(name);
+    }
+
+    @Override
+    protected void paintComponent(final Graphics g) {
+      super.paintComponent(g);
+      if (!isSelected() || !(getClientProperty(STEP_COLOR_KEY) instanceof Color step)) {
+        return;
+      }
+      final Graphics2D g2 = (Graphics2D) g.create();
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+      final int arc = UIScale.scale(8);
+      final float width = getWidth() - 1f;
+      final float height = getHeight() - 3f;
+      // the shadow: two faint lines under the body
+      g2.setColor(new Color(16, 24, 40, isDark() ? 60 : 26));
+      g2.draw(new RoundRectangle2D.Float(0.5f, 1.5f, width, height, arc, arc));
+      g2.setColor(new Color(16, 24, 40, isDark() ? 30 : 12));
+      g2.draw(new RoundRectangle2D.Float(0.5f, 2.5f, width, height, arc, arc));
+      g2.setColor(getCardColor());
+      g2.draw(new RoundRectangle2D.Float(0.5f, 0.5f, width, height, arc, arc));
+      g2.setColor(step);
+      g2.draw(new RoundRectangle2D.Float(0.5f, 0.5f, width, height, arc, arc));
+      g2.dispose();
+    }
+  }
+
+  /**
+   * A card in a panel: the card's color, a thin line around it, rounded; tiles, lists and what
+   * belongs together stand in one.
+   */
+  static JPanel newCard(final LayoutManager layout) {
+    final JPanel card =
+        new JPanel(layout) {
+          @Serial private static final long serialVersionUID = 1L;
+
+          @Override
+          protected void paintComponent(final Graphics g) {
+            paintCard((Graphics2D) g, new Rectangle(getSize()), UIScale.scale(CARD_ARC));
+          }
+        };
+    card.setOpaque(false);
+    card.setBorder(BorderFactory.createEmptyBorder(GAP_S, GAP_M, GAP_S, GAP_M));
+    return card;
+  }
+
+  private static final int CARD_ARC = 10;
+
+  /**
+   * A tile: a card that is one button, its title in bold and below it a grey line that says what
+   * it brings.
+   */
+  static JButton newTile(final String title, final String line) {
+    final JButton tile =
+        new JButton(
+            "<html><b>"
+                + SearchList.escape(title)
+                + "</b><br><font color='"
+                + convertColorToHex(getSecondaryTextColor())
+                + "'>"
+                + SearchList.escape(line)
+                + "</font></html>");
+    tile.putClientProperty(
+        FlatClientProperties.STYLE,
+        "arc: "
+            + CARD_ARC
+            + "; background: $TextField.background; borderColor: $Separator.foreground;"
+            + " margin: 8,12,8,12");
+    tile.setHorizontalAlignment(JButton.LEFT);
+    tile.getAccessibleContext().setAccessibleName(title);
+    tile.setToolTipText(line);
+    return tile;
+  }
+
+  /**
+   * A panel's body text a size up, Draw's: every label, button and field in it that has the
+   * look's own font. What is styled apart keeps its size: secondary lines, headings, titles.
+   */
+  static void setBodyFont(final Container panel) {
+    for (final Component each : panel.getComponents()) {
+      if (each instanceof JComponent part
+          && part.getFont() instanceof UIResource
+          && part.getClientProperty(FlatClientProperties.STYLE_CLASS) == null
+          && !String.valueOf(part.getClientProperty(FlatClientProperties.STYLE))
+              .contains("font")) {
+        part.setFont(part.getFont().deriveFont(part.getFont().getSize2D() + 1));
+      }
+      if (each instanceof Container inner) {
+        setBodyFont(inner);
+      }
+    }
+  }
+
+  /**
+   * A quiet chip that says a state beside a title, eg "Drawing": the accent's words on a little
+   * of the accent, rounded.
+   */
+  static JLabel newChip(final String text) {
+    final JLabel chip =
+        new JLabel(text) {
+          @Serial private static final long serialVersionUID = 1L;
+
+          @Override
+          protected void paintComponent(final Graphics g) {
+            final Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setColor(mix(getCardColor(), getAccentColor(), isDark() ? 0.3 : 0.12));
+            g2.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
+            g2.dispose();
+            super.paintComponent(g);
+          }
+        };
+    chip.putClientProperty(
+        FlatClientProperties.STYLE, "font: $semibold.font; foreground: $Editor.accentText");
+    chip.setBorder(BorderFactory.createEmptyBorder(3, 10, 3, 10));
+    return chip;
+  }
+
+  /**
+   * A section's heading in a panel: small capitals in grey, eg "QUICK WAYS TO DIVIDE"; to screen
+   * readers the words as given.
+   */
+  static JLabel newCapsLabel(final String text) {
+    // shown in capitals, kept as written: what reads its text, eg a "?" beside it, a screen
+    // reader or a search, gets the words as they are
+    final JLabel label =
+        new JLabel(text) {
+          @Serial private static final long serialVersionUID = 1L;
+          private boolean showing;
+
+          @Override
+          public String getText() {
+            final String written = super.getText();
+            return showing && written != null ? written.toUpperCase(Locale.ENGLISH) : written;
+          }
+
+          @Override
+          protected void paintComponent(final Graphics g) {
+            showing = true;
+            try {
+              super.paintComponent(g);
+            } finally {
+              showing = false;
+            }
+          }
+
+          @Override
+          public Dimension getPreferredSize() {
+            showing = true;
+            try {
+              return super.getPreferredSize();
+            } finally {
+              showing = false;
+            }
+          }
+
+          // as wide as its capitals for every layout, eg a box's, which asks for the most
+          @Override
+          public Dimension getMaximumSize() {
+            return isMaximumSizeSet() ? super.getMaximumSize() : getPreferredSize();
+          }
+
+          @Override
+          public Dimension getMinimumSize() {
+            return isMinimumSizeSet() ? super.getMinimumSize() : getPreferredSize();
+          }
+        };
+    label.putClientProperty(FlatClientProperties.STYLE, "font: -1 $semibold.font");
+    label.setForeground(getSecondaryTextColor());
+    return label;
   }
 
   /**
@@ -392,6 +745,17 @@ class Theme {
     final boolean byName = mapToolName(button).filter(button.getText()::equals).isPresent();
     button.setIcon(byName ? icon.orElse(null) : mapToolGlyph(button).orElseThrow());
     fitMapTool(button);
+    button.revalidate();
+  }
+
+  /** A tool made with {@link #setNamedMapToolStyle} by another name, eg the texture it paints. */
+  static void renameMapTool(final AbstractButton button, final String name) {
+    final boolean byName = mapToolName(button).filter(button.getText()::equals).isPresent();
+    button.putClientProperty(MAP_TOOL_NAME_KEY, name);
+    if (byName) {
+      button.setText(name);
+      fitMapTool(button);
+    }
     button.revalidate();
   }
 
@@ -414,11 +778,18 @@ class Theme {
     return Optional.ofNullable(button.getClientProperty(MAP_TOOL_GLYPH_KEY)).map(Icon.class::cast);
   }
 
-  /** Sizes a map toolbar's button to its text: {@value #MAP_TOOL} px high, at least square. */
+  /**
+   * Sizes a map toolbar's button to its text: {@value #MAP_TOOL} px high, one of Draw's
+   * {@value #DRAW_TOOL}, at least square.
+   */
   static void fitMapTool(final AbstractButton button) {
     button.setPreferredSize(null);
-    final int size = UIScale.scale(MAP_TOOL);
+    final int size = mapToolSize(button);
     button.setPreferredSize(new Dimension(Math.max(button.getPreferredSize().width, size), size));
+  }
+
+  private static int mapToolSize(final AbstractButton button) {
+    return UIScale.scale(isStepTool(button) ? DRAW_TOOL : MAP_TOOL);
   }
 
   /**
@@ -432,8 +803,7 @@ class Theme {
     final int textWidth =
         text.isEmpty() ? 0 : button.getFontMetrics(button.getFont()).stringWidth(text);
     final int gap = icon.isPresent() && !text.isEmpty() ? button.getIconTextGap() : 0;
-    return Math.max(
-        insets.left + insets.right + iconWidth + gap + textWidth, UIScale.scale(MAP_TOOL));
+    return Math.max(insets.left + insets.right + iconWidth + gap + textWidth, mapToolSize(button));
   }
 
   /**
@@ -470,7 +840,7 @@ class Theme {
   /** A raised, rounded area that groups what belongs together. */
   static void setCardStyle(final JComponent panel) {
     panel.putClientProperty(
-        FlatClientProperties.STYLE, "arc: 16; background: $TextField.background");
+        FlatClientProperties.STYLE, "arc: " + CARD_ARC + "; background: $TextField.background");
   }
 
   /** The line above a window's buttons. */

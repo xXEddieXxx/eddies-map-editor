@@ -46,13 +46,13 @@ numbers are not drawn into the picture, the game draws them itself.
 
     Home says what was found and lists **Steps to a playable map**, each with the tool that does
     it. The first step, making the territories from the picture, is done. Click a step: its tool
-    opens with the step as a goal in the row above the map, and the tool is set up for it.
+    opens with the step as a goal in the pill over the map, and the tool is set up for it.
 
     1. **Give every nation its land.** The step opens Territories with the Paint brush set to
        Red's colour. Click or drag across the west island's three territories: they turn red.
-       Then pick Blue in the row above the map, or in Paint → Owner, and paint the east island.
-       The sea zone stays without owner. Finish with **Done** in the row above the map, or go on
-       with the next step on Home.
+       Then pick Blue in the pill over the map, or in Paint → Owner, and paint the east island.
+       The sea zone stays without owner. The brush stays chosen: press **Select** above the map
+       or Esc to end painting, or go on with the next step on Home.
     2. **Mark each nation's capital.** The brush is now Paint → Capital. Click one territory of
        Red and one of Blue, say the biggest of each island. A capital flag appears where the
        game will draw it. A nation without a capital cannot collect its PUs, so the guide

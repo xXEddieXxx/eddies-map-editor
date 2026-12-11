@@ -27,25 +27,36 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
     1. Type the name and press **Next**.
     2. Press **Skip** on the picture step.
     3. Type the nations and press **Create map**.
-    4. Draw the borders later with Draw borders in [Territories](territories.md).
+    4. Draw the borders later with the Borders tools in [Territories](territories.md).
 
-??? task "Draw a map: a blank sheet, a grid or a picture"
+??? task "Draw a map: a blank sheet, a base map, a grid or a picture"
 
     1. On the start page, press **Draw a map…**. Type the name and press **Next**.
     2. Under **How do you want to start?** choose one:
         - **Blank sheet**: all sea. Type its **Width** and **Height** in pixels (200 to 40,000
           a side; how big in all depends on your computer's memory, see below).
-        - **Grid of territories**: land cut into cells on a sheet of that size. Choose squares
-          (4 neighbours, or 8 with diagonals), hexagons in straight rows or columns, or offset
-          squares like bricks, and how big the cells are: by their width or by how many columns
-          go across. The line below counts the territories that gives (2 to 10,000). Every cell
-          becomes a land territory named by row and column, A1, A2, B1, with its center and its
-          connections; the borders are drawn into the picture as black lines.
-        - **A picture**: a map picture you have, as in New map.
+        - **Base map**: real countries to change as you like. Click an area (World, Europe,
+          Asia, …); the preview shows the whole sheet with the area's countries fitted as Create
+          fits them,
+          and **Height** is set to fit the area at the **Width** typed, rounded to 50 pixels
+          (change either as you like; when the sheet's shape is far from the area's, the line
+          says where the sea fills the rest). The line below counts the countries: each comes
+          with its land, its borders as lines and its name (further pieces, eg islands, with a
+          number, *Italy 2*, each a territory of its own until you **Join** it to its country
+          in Draw; a country too small for a territory of its own goes to its neighbour); change them in Draw, and Done makes them territories. When the map opens, Draw starts at step 1, *Land and sea*, and
+          brings them in the background.
+        - **Grid**: land cut into cells on a sheet of that size. Choose squares, hexagons in
+          straight rows or columns, or offset squares like bricks, and how big the cells are: by
+          their width or by how many columns go across. The line below counts the territories
+          that gives (2 to 10,000). The cells' borders are drawn into the picture as lines, as
+          Draw's **Grid** draws them, and each cell gets its name by row and column, A1, A2,
+          B1 (a sliver the sheet's edge cuts off gets none); **Done** makes them territories.
+        - **Picture with lines**: a map picture you have, its territories closed in by lines, as
+          in New map.
     3. Press **Create map**. There is no nations step: once the territories are made, add who
        plays in [Nations](nations.md).
     4. The map opens in drawing mode in [Draw](draw.md): paint land and sea, part the land with
-       border lines (**Paint: Border**), then press **Done: make territories** in the bar under the header.
+       border lines in step 2, then press **Done: make territories** in the header.
        Once the territories are taken, every tool shows and Draw is gone; change the territories
        later in Territories.
 
@@ -87,12 +98,12 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
     - A preview shows the territories found, each with its outline. If the count is wrong, the
       picture's borders are not closed or not dark enough: fix the picture and choose it again.
     - A map without a picture is possible too: skip this step and draw the borders later with
-      Draw borders in Territories.
+      the Borders tools in Territories.
 
     **2 Start** (Draw a map)
 
-    - **Blank sheet**, **Grid of territories** or **A picture**; the line below says what each
-      gives.
+    - **Blank sheet**, **Base map**, **Grid** or **Picture with lines**; the line below says what
+      each gives.
     - **Width** and **Height** of the sheet, 200 to 40,000 pixels; a size out of range says so
       below the field and Next waits. Any sheet up to 7000 × 7000 is fine; a bigger one needs
       about 40 bytes of memory a pixel, eg 5.4 GB for 16000 × 8000, so it can be drawn on and

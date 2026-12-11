@@ -16,6 +16,11 @@ the map's toolbar, and the two above the territories list.
       than one. Maps are kept in TripleA's maps folder, where TripleA finds them.
     - **New map… (Ctrl+N)** starts the [New map wizard](new-map.md).
     - **Recent maps** lists the maps opened last.
+    - **Tutorial: your first map…** starts the [tutorial](tutorial.md)'s part 1 with a practice
+      map, or goes on with its drawing while its map is open.
+    - **Tutorial part 2: make it playable…** begins the tutorial's part 2 on the open map, or
+      goes on with it: nations, land, income, units. Off until the map has territories and is
+      saved.
     - **New game from this one…** copies the saved game under a new name beside it, for a
       shorter or different scenario of the same map, and opens the copy.
     - **Rename map…** renames the game, which is the name players choose the map and its game
@@ -80,7 +85,11 @@ the map's toolbar, and the two above the territories list.
     One button above the map, **View: Game ▾**: the same map in four colourings. The legend
     below the map explains the one shown.
 
-    - **Game** as it plays: the picture, the owners' colours and the units.
+    - **Game** as it plays: the picture, the owners' colours and the units. Zoomed out, where
+      the game's territory names would be too small to read, the editor draws them at a
+      readable size instead: the bigger territories' first, none over another, each only where
+      it fits its territory, and more as you zoom in. From about 85 % they are the game's own
+      again. The game and the name places are as they were.
     - **Owners** each territory in its owner's colour.
     - **Political** each territory in its owner's alliance colour.
     - **Values** each territory's PUs per turn, capital and victory city, at its center. Where
@@ -102,7 +111,7 @@ the map's toolbar, and the two above the territories list.
     - **Owner** a nation, or no owner: dragging across land gives it that owner.
     - **Capital** makes the clicked territory its owner's capital.
     - **PUs per turn** a value from the list, or **Other…** for any value; while painting, the
-      banner above the map has a field to change it.
+      pill over the map has a field to change it.
     - **Units** copies the starting units of the chosen territory onto the territories you drag
       across, turned to their owner (**Copy units of …**, after a territory is chosen), or takes
       units away (**Clear units**).

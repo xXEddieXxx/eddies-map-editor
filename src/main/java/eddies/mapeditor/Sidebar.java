@@ -36,7 +36,8 @@ import org.triplea.swing.SwingComponents;
 
 /**
  * The tools by name in their groups down the left, Advanced folded; below a window 1280 px wide
- * only their icons, unless the map maker pins it open.
+ * only their icons, unless the map maker pins it open. While a map is drawn it is a rail of icons
+ * at any width: Draw, and greyed below it a glyph per group of the tools that come after Done.
  */
 final class Sidebar extends JPanel {
   @Serial private static final long serialVersionUID = 1L;
@@ -44,6 +45,9 @@ final class Sidebar extends JPanel {
   static final int COLLAPSE_BELOW = 1280;
   private static final int WIDTH = 200;
   private static final int COLLAPSED_WIDTH = 48;
+  // drawing mode's rail: a step wider, its rows square and rounded
+  private static final int RAIL_WIDTH = 56;
+  private static final int RAIL_ROW = 36;
   // every tool shows without scrolling: a content area of 1280 x 760 with names, 1100 x 660 icons
   private static final int ROW_HEIGHT = 24;
   private static final int RAIL_ROW_HEIGHT = 24;
@@ -61,11 +65,15 @@ final class Sidebar extends JPanel {
   // what shows only with labels, and what only without them
   private final List<JComponent> labelsOnly = new ArrayList<>();
   private final List<JComponent> iconsOnly = new ArrayList<>();
+  // the rail's greyed groups after Done
+  private final List<AbstractButton> laterRows = new ArrayList<>();
   private final JButton advanced = new JButton();
   private final JButton guides = new JButton();
   private final JButton pin = new JButton();
   private final JPanel rowsPanel = new JPanel();
   private boolean collapsed;
+  // drawing mode's: icons only whatever the width, nothing to pin
+  private final boolean rail;
   private boolean advancedOpen;
   private int windowWidth = Integer.MAX_VALUE;
 
@@ -82,19 +90,51 @@ final class Sidebar extends JPanel {
         Preferences.userNodeForPackage(Sidebar.class).node("sidebar"));
   }
 
+  /**
+   * As the rail of drawing mode: below its tools, after a line, a glyph for each group that comes
+   * once drawing is done, greyed and not to choose, its tools in its tool tip.
+   */
+  Sidebar(
+      final List<Group> groups,
+      final Group advancedGroup,
+      final Consumer<Editor> onChoose,
+      final JPopupMenu guidesMenu,
+      final List<Group> afterDone) {
+    this(
+        groups,
+        advancedGroup,
+        onChoose,
+        guidesMenu,
+        Preferences.userNodeForPackage(Sidebar.class).node("sidebar"),
+        afterDone);
+  }
+
   Sidebar(
       final List<Group> groups,
       final Group advancedGroup,
       final Consumer<Editor> onChoose,
       final JPopupMenu guidesMenu,
       final Preferences preferences) {
+    this(groups, advancedGroup, onChoose, guidesMenu, preferences, List.of());
+  }
+
+  private Sidebar(
+      final List<Group> groups,
+      final Group advancedGroup,
+      final Consumer<Editor> onChoose,
+      final JPopupMenu guidesMenu,
+      final Preferences preferences,
+      final List<Group> afterDone) {
     super(new BorderLayout());
     this.preferences = preferences;
+    rail = !afterDone.isEmpty();
     advancedTools = advancedGroup.tools();
     advancedOpen = preferences.getBoolean(ADVANCED_KEY, false);
     setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, Theme.getSeparatorColor()));
     rowsPanel.setLayout(new BoxLayout(rowsPanel, BoxLayout.Y_AXIS));
-    rowsPanel.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_XS, 0, Theme.GAP_XS, 0));
+    rowsPanel.setBorder(
+        BorderFactory.createEmptyBorder(
+            rail ? Theme.GAP_M : Theme.GAP_XS, 0, Theme.GAP_XS, 0));
     final ButtonGroup chosen = new ButtonGroup();
     final List<Editor> inOrder = new ArrayList<>();
     groups.forEach(group -> inOrder.addAll(group.tools()));
@@ -113,6 +153,10 @@ final class Sidebar extends JPanel {
     advanced.setVisible(!advancedTools.isEmpty());
     rowsPanel.add(advanced);
     advancedTools.forEach(tool -> addRow(tool, inOrder.indexOf(tool), chosen, onChoose));
+    if (!afterDone.isEmpty()) {
+      addGroupStart("After Done");
+      afterDone.forEach(this::addLater);
+    }
     rowsPanel.add(Box.createVerticalGlue());
     final JScrollPane scroll = SwingComponents.newJScrollPane(rowsPanel);
     scroll.setBorder(null);
@@ -131,6 +175,7 @@ final class Sidebar extends JPanel {
     bottom.add(guides);
     styleRow(pin, "", Optional.empty());
     pin.addActionListener(e -> pinOpen(collapsed));
+    pin.setVisible(!rail);
     bottom.add(pin);
     add(bottom, BorderLayout.SOUTH);
     setAdvancedOpen(advancedOpen, false);
@@ -170,25 +215,38 @@ final class Sidebar extends JPanel {
   // the group's name, or between the icons a thin line
   private void addGroupStart(final String name) {
     addGap();
-    // a step above the tools' names and in their color, so the groups are seen at a glance
-    final JLabel header = new JLabel(name);
-    header.putClientProperty(FlatClientProperties.STYLE, "font: +1 $semibold.font");
+    // in small capitals, as the sections of a panel, but in the text's color: the groups are
+    // what one looks for first, also in the dark look
+    final JLabel header = Theme.newCapsLabel(name);
+    header.setForeground(javax.swing.UIManager.getColor("Label.foreground"));
     header.setBorder(BorderFactory.createEmptyBorder(0, Theme.GAP_L, 0, 0));
-    header.setAlignmentX(Component.LEFT_ALIGNMENT);
+    header.setAlignmentX(alignment());
     rowsPanel.add(header);
     labelsOnly.add(header);
+  }
+
+  // a group of what comes after drawing: its first tool's glyph, greyed, its tools in the tool tip
+  private void addLater(final Group group) {
+    final JButton later = new JButton();
+    styleRow(later, group.name(), Optional.of(group.tools().getFirst().glyph()));
+    later.setEnabled(false);
+    later.setToolTipText(
+        "After Done: "
+            + String.join(", ", group.tools().stream().map(Editor::title).toList()));
+    rowsPanel.add(later);
+    laterRows.add(later);
   }
 
   // 8 px with names, a line centred in 5 px between the icons
   private void addGap() {
     final JComponent gap = (JComponent) Box.createVerticalStrut(Theme.GAP_S);
-    gap.setAlignmentX(Component.LEFT_ALIGNMENT);
+    gap.setAlignmentX(alignment());
     rowsPanel.add(gap);
     labelsOnly.add(gap);
     final JSeparator line = new JSeparator();
     line.setPreferredSize(new Dimension(1, 5));
     line.setMaximumSize(new Dimension(Integer.MAX_VALUE, 5));
-    line.setAlignmentX(Component.LEFT_ALIGNMENT);
+    line.setAlignmentX(alignment());
     rowsPanel.add(line);
     iconsOnly.add(line);
   }
@@ -218,18 +276,28 @@ final class Sidebar extends JPanel {
         FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
     row.putClientProperty(
         FlatClientProperties.STYLE,
-        "arc: 0; toolbar.hoverBackground: $Editor.hover"
+        "arc: "
+            + (rail ? 8 : 0)
+            + "; toolbar.hoverBackground: $Editor.hover"
             + (row instanceof JToggleButton
                 ? "; toolbar.selectedBackground: $List.selectionBackground"
                 : ""));
     row.getAccessibleContext().setAccessibleName(title);
     row.setIconTextGap(Theme.GAP_S);
     row.setBorder(rowBorder(false));
-    row.setAlignmentX(Component.LEFT_ALIGNMENT);
+    row.setAlignmentX(alignment());
     row.setFocusPainted(false);
   }
 
-  private static Border rowBorder(final boolean selected) {
+  // the rail's rows stand in its middle
+  private float alignment() {
+    return rail ? Component.CENTER_ALIGNMENT : Component.LEFT_ALIGNMENT;
+  }
+
+  private Border rowBorder(final boolean selected) {
+    if (rail) {
+      return BorderFactory.createEmptyBorder();
+    }
     return BorderFactory.createCompoundBorder(
         BorderFactory.createMatteBorder(
             0,
@@ -257,16 +325,21 @@ final class Sidebar extends JPanel {
 
   private void applyCollapsed() {
     final String pinned = preferences.get(OPEN_KEY, "");
-    collapsed = pinned.isEmpty() ? windowWidth < COLLAPSE_BELOW : !Boolean.parseBoolean(pinned);
+    collapsed =
+        rail
+            || (pinned.isEmpty()
+                ? windowWidth < COLLAPSE_BELOW
+                : !Boolean.parseBoolean(pinned));
     labelsOnly.forEach(c -> c.setVisible(!collapsed));
     iconsOnly.forEach(c -> c.setVisible(collapsed));
     final List<AbstractButton> all = new ArrayList<>(rows.values());
+    all.addAll(laterRows);
     all.addAll(List.of(advanced, guides, pin));
     for (final AbstractButton row : all) {
       final String title = (String) row.getClientProperty("Sidebar.title");
       row.setText(collapsed ? "" : title);
       row.setHorizontalAlignment(collapsed ? SwingConstants.CENTER : SwingConstants.LEADING);
-      if (!rows.containsValue(row)) {
+      if (!rows.containsValue(row) && !laterRows.contains(row)) {
         row.setToolTipText(collapsed ? title : null);
       }
     }
@@ -276,13 +349,13 @@ final class Sidebar extends JPanel {
     pin.setText(collapsed ? "»" : "«");
     pin.setToolTipText(collapsed ? "Show the names" : "Icons only");
     pin.getAccessibleContext().setAccessibleName(pin.getToolTipText());
-    final int width = collapsed ? COLLAPSED_WIDTH : WIDTH;
-    final int height = collapsed ? RAIL_ROW_HEIGHT : ROW_HEIGHT;
+    final int width = rail ? RAIL_WIDTH : collapsed ? COLLAPSED_WIDTH : WIDTH;
+    final int height = rail ? RAIL_ROW : collapsed ? RAIL_ROW_HEIGHT : ROW_HEIGHT;
     for (final AbstractButton row : all) {
-      final Dimension size = new Dimension(width, height);
+      final Dimension size = new Dimension(rail ? RAIL_ROW : width, height);
       row.setPreferredSize(size);
       row.setMinimumSize(size);
-      row.setMaximumSize(new Dimension(Integer.MAX_VALUE, height));
+      row.setMaximumSize(new Dimension(rail ? RAIL_ROW : Integer.MAX_VALUE, height));
     }
     setPreferredSize(new Dimension(width + 1, 0));
     revalidate();

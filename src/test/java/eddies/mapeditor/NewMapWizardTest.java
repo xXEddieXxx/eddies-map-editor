@@ -239,6 +239,88 @@ final class NewMapWizardTest {
     assertThat(MapXml.nations(made.game())).as("no nations yet").isEmpty();
   }
 
+  @DisplayName("Base map: the sheet fits the area's shape, and Create brings all its countries")
+  @Test
+  void baseMap() throws Exception {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.countries.join();
+    wizard.sheetWidth.setText("800");
+
+    // when
+    wizard.baseMap.doClick();
+    final String europeHeight = wizard.sheetHeight.getText();
+    wizard.useArea(GeoData.Preset.WORLD);
+    final String worldHeight = wizard.sheetHeight.getText();
+    wizard.useArea(GeoData.Preset.EUROPE);
+    final MapProject.NewMap made = wizard.making().call();
+
+    // then
+    assertThat(Integer.parseInt(europeHeight))
+        .as("Europe in Mercator nearly square")
+        .isBetween(700, 900);
+    assertThat(Integer.parseInt(worldHeight)).as("the world wide and low").isBetween(400, 600);
+    assertThat(wizard.next.isEnabled()).as("Create may run").isTrue();
+    assertThat(wizard.baseMapLine.getText())
+        .as("says what comes")
+        .contains("countries with their land, borders and names")
+        .contains("Done makes them territories");
+    assertThat(made.project().getFiles().picture().map(p -> p.getWidth() + "x" + p.getHeight()))
+        .as("a sheet of the size proposed")
+        .contains("800x" + europeHeight);
+    assertThat(made.baseMap().orElseThrow().countries())
+        .extracting(GeoData.Country::name)
+        .as("all of Europe's countries, for Draw")
+        .contains("France", "Germany")
+        .doesNotContain("Brazil");
+    assertThat(made.baseMap().orElseThrow().parts())
+        .as("land and the countries as territories")
+        .containsExactlyInAnyOrder(GeoData.Part.LAND, GeoData.Part.TERRITORIES);
+  }
+
+  @DisplayName("Base map: countries that did not read say so and keep Create off")
+  @Test
+  void baseMapCountriesNotRead() throws Exception {
+    // given a read of the countries that failed
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.countries =
+        java.util.concurrent.CompletableFuture.failedFuture(new OutOfMemoryError("Java heap space"));
+
+    // when
+    javax.swing.SwingUtilities.invokeAndWait(wizard.baseMap::doClick);
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+    // then
+    assertThat(wizard.baseMapLine.getText())
+        .as("said why, not reading forever")
+        .contains("The built-in countries did not read: Java heap space");
+    assertThat(wizard.next.isEnabled()).as("no Create without countries").isFalse();
+  }
+
+  @DisplayName("Base map: countries read late change nothing once another start is chosen")
+  @Test
+  void lateCountriesLeaveOtherStart() throws Exception {
+    // given Base map chosen while the countries are still read, then Blank sheet
+    final NewMapWizard wizard = givenDrawWizard();
+    final java.util.concurrent.CompletableFuture<List<GeoData.Country>> reading =
+        new java.util.concurrent.CompletableFuture<>();
+    wizard.countries = reading;
+    javax.swing.SwingUtilities.invokeAndWait(
+        () -> {
+          wizard.baseMap.doClick();
+          wizard.blank.doClick();
+          wizard.sheetHeight.setText("1000");
+        });
+
+    // when
+    reading.complete(GeoData.builtIn());
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+    // then
+    assertThat(wizard.sheetHeight.getText()).as("the blank sheet's size kept").isEqualTo("1000");
+  }
+
   @DisplayName("A sheet's size is checked as typed: out of range says why and stops Next")
   @Test
   void checksSheetSize() {
@@ -296,7 +378,7 @@ final class NewMapWizardTest {
     assertThat(wizard.next.isEnabled()).as("as before memory was asked").isTrue();
     assertThat(wizard.sheetNote.getText())
         .as("warned that Done may lack the memory")
-        .contains("Done may fail", "Java has 0.0 GB free");
+        .contains("Done may run short of memory", "Java has 0.0 GB free");
   }
 
   @DisplayName("A picture too big for the memory is refused by its size, before it is decoded")
@@ -334,9 +416,11 @@ final class NewMapWizardTest {
     return png;
   }
 
-  @DisplayName("Draw a map's grid makes the grid's territories, named A1, with their neighbours")
+  @DisplayName(
+      "Draw a map's grid draws the cells' lines and names A1, A2… for Done, no territories yet;"
+          + " squares with 8 neighbours are not offered")
   @Test
-  void gridOfTerritories() throws Exception {
+  void gridOfLinesAndNames() throws Exception {
     // given
     final NewMapWizard wizard = givenDrawWizard();
     wizard.sheetWidth.setText("400");
@@ -348,19 +432,23 @@ final class NewMapWizardTest {
     final MapProject made = wizard.making().call().project();
 
     // then
-    assertThat(MapXml.territories(made.game()))
-        .as("4 columns of 2 rows")
+    final java.awt.image.BufferedImage picture = made.getFiles().picture().orElseThrow();
+    assertThat(made.getFiles().nameHints())
+        .as("4 columns of 2 rows, on land")
+        .allMatch(h -> h.surface() == MapPicture.Surface.LAND, "land")
+        .extracting(MapFiles.NameHint::name)
         .containsExactly("A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4");
-    assertThat(MapXml.territories(made.game()))
-        .as("all land")
-        .noneMatch(territory -> MapXml.isWater(made.game(), territory));
-    assertThat(MapXml.connections(made.game())).as("4 neighbours inside").hasSize(10);
-    assertThat(new Color(made.getFiles().picture().orElseThrow().getRGB(100, 50)))
+    assertThat(MapXml.territories(made.game())).as("no territories before Done").isEmpty();
+    assertThat(
+            java.util.stream.IntStream.rangeClosed(98, 101)
+                .anyMatch(x -> picture.getRGB(x, 50) != MapCanvas.LAND.getRGB()))
         .as("the borders drawn into the picture")
-        .isEqualTo(Color.BLACK);
-    assertThat(MapChecks.all(made.game(), made.getFiles()))
-        .as("a grid without nations yet is no problem: nations are the guide's step")
-        .isEmpty();
+        .isTrue();
+    assertThat(picture.getRGB(50, 50)).as("land inside").isEqualTo(MapCanvas.LAND.getRGB());
+    assertThat(made.hasUnsavedChanges()).as("saved").isFalse();
+    assertThat(wizard.gridChoice.patterns.keySet())
+        .as("no squares with 8 neighbours: lines give a square 4")
+        .doesNotContain(TerritoryGrid.Pattern.SQUARES_DIAGONAL);
   }
 
   @DisplayName("On a blank sheet a closed line makes two territories, both ticked to take")

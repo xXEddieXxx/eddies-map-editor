@@ -418,13 +418,18 @@ final class Labels {
 
   /** The fonts a label is written in, made of Java's fonts that every system has. */
   enum Preset {
-    TERRITORY_NAME("Territory name", Font.SERIF, Font.BOLD, 18, new Color(0x2B2B2B), 0),
-    SEA_NAME("Sea name", Font.SERIF, Font.ITALIC, 18, new Color(0x2F5F8A), 0),
+    // keys as the first files wrote them, when labels still named territories
+    LARGE_LABEL(
+        "Large label", "Territory name", Font.SERIF, Font.BOLD, 18, new Color(0x2B2B2B), 0),
+    SEA_LABEL("Sea label", "Sea name", Font.SERIF, Font.ITALIC, 18, new Color(0x2F5F8A), 0),
     // spaced capitals, as maps title their regions
-    REGION_TITLE("Region title", Font.SERIF, Font.BOLD, 36, new Color(0x3A2E22), 0.25f),
-    SMALL_NOTE("Small note", Font.SANS_SERIF, Font.PLAIN, 12, new Color(0x333333), 0);
+    REGION_TITLE(
+        "Region title", "Region title", Font.SERIF, Font.BOLD, 36, new Color(0x3A2E22), 0.25f),
+    SMALL_NOTE("Small note", "Small note", Font.SANS_SERIF, Font.PLAIN, 12, new Color(0x333333), 0);
 
     final String title;
+    // its name in labels.txt
+    private final String key;
     private final String family;
     private final int style;
     final int size;
@@ -433,12 +438,14 @@ final class Labels {
 
     Preset(
         final String title,
+        final String key,
         final String family,
         final int style,
         final int size,
         final Color color,
         final float tracking) {
       this.title = title;
+      this.key = key;
       this.family = family;
       this.style = style;
       this.size = size;
@@ -638,7 +645,7 @@ final class Labels {
       if (line.startsWith("text;")) {
         final String[] parts = line.split(";", 7);
         final Optional<Preset> preset =
-            List.of(Preset.values()).stream().filter(p -> p.title.equals(parts[3])).findFirst();
+            List.of(Preset.values()).stream().filter(p -> p.key.equals(parts[3])).findFirst();
         final int size = Integer.parseInt(parts[4]);
         if (parts.length < 7
             || preset.isEmpty()
@@ -719,7 +726,7 @@ final class Labels {
                         "text",
                         String.valueOf(t.at().x),
                         String.valueOf(t.at().y),
-                        t.preset().title,
+                        t.preset().key,
                         String.valueOf(t.size()),
                         String.format("%06x", t.color().getRGB() & 0xFFFFFF),
                         escaped(t.text()));

@@ -179,7 +179,84 @@ final class MapMakerWindowTest {
   }
 
   @DisplayName(
-      "The File menu: open, new, recent, new game, rename, find, export, publish, folder, close, new versions, about, version")
+      "The header's buttons, File, Undo, Redo, Check, Save and Play, are of one height and all"
+          + " bordered; the map tools' panels have Draw's body text, a size up")
+  @Test
+  void headerButtonsAreOfOneHeight() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // given
+    final MapProject project = givenMinimapWithoutItalianLand();
+    final List<Integer> heights = new ArrayList<>();
+    final List<Object> borderless = new ArrayList<>();
+    final List<Boolean> body = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // in the editor's look, which gives the buttons their height
+          final javax.swing.LookAndFeel before = javax.swing.UIManager.getLookAndFeel();
+          Theme.install();
+          try {
+            javax.swing.UIManager.setLookAndFeel(new com.formdev.flatlaf.FlatLightLaf());
+          } catch (final javax.swing.UnsupportedLookAndFeelException e) {
+            throw new IllegalStateException(e);
+          }
+          final MapMakerWindow window = new MapMakerWindow();
+          try {
+            window.showProject(project);
+            // a change, so Save shows too
+            project.edit(game -> MapXml.withNation(game, "Greens"));
+            for (final String name :
+                List.of("File ▾", "Undo (Ctrl+Z)", "Redo (Ctrl+Y)", "Check", "Save", "Play")) {
+              final AbstractButton button =
+                  buttons(window.getContentPane())
+                      .filter(
+                          b ->
+                              name.equals(b.getText())
+                                  || name.equals(b.getAccessibleContext().getAccessibleName()))
+                      .findFirst()
+                      .orElseThrow(() -> new AssertionError("no " + name));
+              heights.add(button.getPreferredSize().height);
+              borderless.add(
+                  button.getClientProperty(
+                      com.formdev.flatlaf.FlatClientProperties.BUTTON_TYPE));
+            }
+            // a field's label in Territories' panel against one of a plain form
+            final Form plain = new Form(200);
+            plain.field("Name", new javax.swing.JTextField()).end();
+            final Form beside = new Form(200).body();
+            beside.field("Name", new javax.swing.JTextField()).end();
+            final java.util.function.Function<Form, Float> size =
+                form ->
+                    Stream.of(form.getComponents())
+                        .filter(javax.swing.JLabel.class::isInstance)
+                        .findFirst()
+                        .orElseThrow()
+                        .getFont()
+                        .getSize2D();
+            body.add(size.apply(beside) == size.apply(plain) + 1);
+          } finally {
+            window.dispose();
+            Theme.uninstall();
+            try {
+              javax.swing.UIManager.setLookAndFeel(before);
+            } catch (final javax.swing.UnsupportedLookAndFeelException e) {
+              throw new IllegalStateException(e);
+            }
+          }
+        });
+
+    // then
+    assertThat(new java.util.HashSet<>(heights)).as("one height: " + heights).hasSize(1);
+    assertThat(heights.getFirst())
+        .as("the header's")
+        .isEqualTo(com.formdev.flatlaf.util.UIScale.scale(Theme.HEADER_BUTTON));
+    assertThat(borderless).as("none a borderless toolbar button").containsOnlyNulls();
+    assertThat(body).as("a form beside the map: its labels a point bigger").containsExactly(true);
+  }
+
+  @DisplayName(
+      "The File menu: open, new, recent, tutorial, new game, rename, find, export, publish, folder, close, new versions, about, version")
   @Test
   void fileMenuHoldsTheMapsActions() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
@@ -229,6 +306,8 @@ final class MapMakerWindowTest {
             "Open a map… " + KeyEvent.VK_O,
             "New map… " + KeyEvent.VK_N,
             "Recent maps",
+            "Tutorial: your first map…",
+            "Tutorial part 2: make it playable…",
             "New game from this one…",
             "Rename map…",
             "Find in the map… " + KeyEvent.VK_K,

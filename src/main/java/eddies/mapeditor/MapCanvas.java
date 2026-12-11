@@ -5,6 +5,7 @@ import games.strategy.triplea.Constants;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Composite;
 import java.awt.Cursor;
 import java.awt.Dimension;
@@ -14,6 +15,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.Image;
+import java.awt.Insets;
 import java.awt.KeyEventDispatcher;
 import java.awt.KeyboardFocusManager;
 import java.awt.Point;
@@ -43,6 +45,7 @@ import java.io.Serial;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -60,6 +63,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.imageio.ImageIO;
@@ -178,6 +182,7 @@ final class MapCanvas extends JComponent {
   // the picture made smaller once, for a zoom at which the screen holds more tiles than are kept
   private transient @Nullable BufferedImage overview;
   private transient List<Object> overviewOf = List.of();
+  private Optional<Dimension> overviewSize = Optional.empty();
   // told while the map's picture is read from its tiles for the small zooms, eg for a bar
   private transient Loading loading = new Loading() {};
 
@@ -258,6 +263,21 @@ final class MapCanvas extends JComponent {
   private transient Optional<Function<Point, List<Point>>> stamp = Optional.empty();
   // the eraser's width in the map's pixels while its band is dragged, else 0
   private int eraserWidth;
+  private transient Supplier<Insets> fitInsets = () -> new Insets(0, 0, 0, 0);
+  // below this size on screen the game's name font is not read: names then show at READABLE_NAME
+  private static final float LEAST_NAME = 10;
+  private static final Font READABLE_NAME = MapFiles.NAME_FONT.deriveFont(11f);
+  private static final int NAME_GAP = 3;
+  // the readable names, made once per zoom and change
+  private double readableAt;
+  private @Nullable Game readableGame;
+  private @Nullable MapFiles readableFiles;
+  private List<PlacedName> readable = List.of();
+  // a brush's color: its round tip shows under the mouse and its band in the color
+  private Optional<Color> brush = Optional.empty();
+  // how far around the mouse a drag pushes borders, shown as a circle there; 0 while none does
+  private int pushReach;
+  private transient PushPreview pushPreview = (g, path) -> {};
   // the eraser's click: the whole border between two territories, shown while the mouse is on it
   private transient Optional<Consumer<MapFiles.SharedBorder>> onBorder = Optional.empty();
   private int borderLineWidth;
@@ -301,6 +321,8 @@ final class MapCanvas extends JComponent {
   // what a left drag paints, while a brush is chosen, and the territories its stroke passed
   private transient Optional<Consumer<List<String>>> onStroke = Optional.empty();
   private transient Set<String> stroke = new LinkedHashSet<>();
+  // Esc dropped the stroke being dragged: the rest of that drag paints nothing
+  private boolean strokeDropped;
 
   // the places shown on every territory to drag, and those worked out for them once per change
   private ShownPlaces everywhere = ShownPlaces.NONE;
@@ -393,6 +415,8 @@ final class MapCanvas extends JComponent {
       Point center) {}
 
   MapCanvas(final MapProject project) {
+    // its squares cover all of it: a repaint of the map starts here, not at what lies under it
+    setOpaque(true);
     this.project = project;
     lineCheckTimer.setRepeats(false);
     // a new picture may change the map's size
@@ -455,13 +479,18 @@ final class MapCanvas extends JComponent {
 
               @Override
               public boolean isEnabled() {
-                return drawingNow() || onEscape.isPresent();
+                return drawingNow() || !stroke.isEmpty() || onEscape.isPresent();
               }
 
               @Override
               public void actionPerformed(final ActionEvent e) {
+                // a gesture begun is dropped first; only then Esc leaves the mode
                 if (drawingNow()) {
                   dropLine();
+                } else if (!stroke.isEmpty()) {
+                  stroke = new LinkedHashSet<>();
+                  strokeDropped = true;
+                  repaint();
                 } else {
                   onEscape.ifPresent(Runnable::run);
                 }
@@ -703,6 +732,9 @@ final class MapCanvas extends JComponent {
     /** A right click on the map, eg to remove the item there; none by default. */
     default void rightClicked(final Point onMap) {}
 
+    /** The mouse over the map, without a button; nothing by default. */
+    default void hovered(final Point onMap) {}
+
     /** The wheel turned by so many notches over the map's point; false: the map scrolls. */
     default boolean wheeled(final Point onMap, final double notches) {
       return false;
@@ -745,6 +777,10 @@ final class MapCanvas extends JComponent {
   void editOverlay() {
     stopEditingPlaces();
     editsOverlay = true;
+  }
+
+  Optional<Overlay> overlay() {
+    return overlay;
   }
 
   void hideOverlay() {
@@ -856,6 +892,23 @@ final class MapCanvas extends JComponent {
     stamp = Optional.of(shapeAt);
   }
 
+  /** Draws what a drag along the path so far pushes, in the map's pixels. */
+  @FunctionalInterface
+  interface PushPreview {
+    void paint(Graphics2D onMap, List<Point> path);
+  }
+
+  /**
+   * Like {@link #drawLine(Consumer)}, a circle of the reach under the mouse and the preview instead
+   * of the line while dragged.
+   */
+  void push(
+      final Consumer<List<Point>> onPush, final int reach, final PushPreview preview) {
+    drawLine(onPush);
+    pushReach = reach;
+    pushPreview = preview;
+  }
+
   /**
    * Like {@link #drawLine(Consumer)}, the drag shown as a band so many of the map's pixels wide:
    * what an eraser takes away.
@@ -863,6 +916,97 @@ final class MapCanvas extends JComponent {
   void eraseLine(final Consumer<List<Point>> onLine, final int width) {
     drawLine(onLine);
     eraserWidth = width;
+    eraserSide = Optional::empty;
+  }
+
+  /**
+   * The eraser armed takes only the lines of one side of Draw's land, eg the step's: its band
+   * then shows only those under it, what will go, not the band itself.
+   */
+  void eraseOnly(final Supplier<Optional<MapPicture.Surface>> side) {
+    eraserSide = side;
+  }
+
+  // the side whose lines the eraser takes; empty: all lines, and the whole band shows
+  private transient Supplier<Optional<MapPicture.Surface>> eraserSide = Optional::empty;
+
+  // what the band dragged so far would take, by the pixel's place in the picture; kept as the
+  // drag grows, so each move looks only under what it added
+  private final java.util.BitSet marks = new java.util.BitSet();
+  private transient @Nullable List<Point> markedLine;
+  private transient @Nullable MapFiles markedFiles;
+  private transient @Nullable MapPicture.Erasable markedBy;
+  private int markedUpTo;
+
+  /**
+   * What the eraser's band would take, in the mark's color: the line pixels under it that the
+   * eraser takes ({@link MapPicture#linesOf}, the eraser's own rule, under its own mask), found
+   * move by move.
+   */
+  private void paintErasable(final Graphics2D g, final MapPicture.Surface side) {
+    final MapFiles files = project.getFiles();
+    if (files.picture().isEmpty() || files.land().isEmpty() || line.isEmpty()) {
+      return;
+    }
+    final BufferedImage picture = files.picture().get();
+    if (markedLine != line || markedFiles != files || markedBy == null) {
+      // another drag, or the picture changed
+      markedLine = line;
+      markedFiles = files;
+      markedBy = MapPicture.linesOf(picture, new Point(), files.land().get(), side);
+      markedUpTo = 0;
+      marks.clear();
+    }
+    final int wide = picture.getWidth();
+    final Rectangle sheet = new Rectangle(wide, picture.getHeight());
+    for (int i = Math.max(1, markedUpTo); i < line.size(); i++) {
+      final Path2D part = new Path2D.Double();
+      part.moveTo(line.get(i - 1).x, line.get(i - 1).y);
+      part.lineTo(line.get(i).x, line.get(i).y);
+      final Rectangle box = part.getBounds();
+      box.grow(eraserWidth / 2 + 1, eraserWidth / 2 + 1);
+      final Rectangle within = box.intersection(sheet);
+      if (within.isEmpty()) {
+        continue;
+      }
+      final boolean[] under = MapPicture.strokeMask(part, eraserWidth, within);
+      for (int p = 0; p < under.length; p++) {
+        final int x = within.x + p % within.width;
+        final int y = within.y + p / within.width;
+        if (under[p]
+            && !marks.get(y * wide + x)
+            && markedBy.at(x, y)
+            && MapPicture.isBorderAt(picture, new Point(x, y))) {
+          marks.set(y * wide + x);
+        }
+      }
+    }
+    markedUpTo = line.size();
+    final Rectangle clip = g.getClipBounds();
+    final int dot = (int) Math.max(1, Math.ceil(zoom));
+    g.setColor(MARKED);
+    for (int i = marks.nextSetBit(0); i >= 0; i = marks.nextSetBit(i + 1)) {
+      final int x = (int) Math.round(i % wide * zoom);
+      final int y = (int) Math.round(i / wide * zoom);
+      if (clip == null || clip.intersects(x, y, dot, dot)) {
+        g.fillRect(x, y, dot, dot);
+      }
+    }
+  }
+
+  /** The pixels the eraser's band dragged so far marks as going, eg for a test. */
+  List<Point> marked() {
+    final int wide = project.getFiles().size().width;
+    return marks.stream().mapToObj(i -> new Point(i % wide, i / wide)).toList();
+  }
+
+  /**
+   * Like {@link #eraseLine(Consumer, int)} for a brush that paints the color, eg Draw's land: its
+   * round tip shows under the mouse in the color, see-through, and so does the band dragged.
+   */
+  void brushLine(final Consumer<List<Point>> onLine, final int width, final Color color) {
+    eraseLine(onLine, width);
+    brush = Optional.of(color);
   }
 
   /**
@@ -1029,6 +1173,8 @@ final class MapCanvas extends JComponent {
     picking = Optional.empty();
     stamp = Optional.empty();
     eraserWidth = 0;
+    brush = Optional.empty();
+    pushReach = 0;
     onBorder = Optional.empty();
     hoveredBorder = Optional.empty();
     hoveredPair = Optional.empty();
@@ -1127,6 +1273,10 @@ final class MapCanvas extends JComponent {
     }
   }
 
+  boolean hidesRelief() {
+    return hidingRelief;
+  }
+
   void showRelief() {
     if (hidingRelief) {
       hidingRelief = false;
@@ -1152,14 +1302,29 @@ final class MapCanvas extends JComponent {
   /** Scrolls the territory into the middle of the view. */
   void scrollTo(final String territory) {
     final Point center = center(territory);
-    if (getParent() instanceof JViewport viewport) {
-      final Dimension view = viewport.getExtentSize();
-      final Point corner =
-          new Point(
-              Math.max(0, (int) (center.x * zoom) - view.width / 2),
-              Math.max(0, (int) (center.y * zoom) - view.height / 2));
-      viewport.setViewPosition(corner);
-    }
+    viewport()
+        .ifPresent(
+            viewport -> {
+              final Dimension view = viewport.getExtentSize();
+              final Point origin = originIn(viewport);
+              viewport.setViewPosition(
+                  new Point(
+                      Math.max(0, origin.x + (int) (center.x * zoom) - view.width / 2),
+                      Math.max(0, origin.y + (int) (center.y * zoom) - view.height / 2)));
+            });
+  }
+
+  /** The viewport that scrolls the map: its parent, or the one around the ground it lies on. */
+  private Optional<JViewport> viewport() {
+    return Optional.ofNullable(
+        (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, this));
+  }
+
+  // where the map starts in the viewport's view: at its corner, or where its ground centers it
+  private Point originIn(final JViewport viewport) {
+    return viewport.getView() == this
+        ? new Point()
+        : SwingUtilities.convertPoint(this, 0, 0, viewport.getView());
   }
 
   @Override
@@ -1260,6 +1425,7 @@ final class MapCanvas extends JComponent {
     shown.forEach(territory -> paintBadges(g, territory));
     if (mode == MapMode.GAME) {
       shown.forEach(territory -> paintGameMarkers(g, territory));
+      paintReadableNames(g, visible);
     }
     if (showingEffects) {
       final Font letters = getFont().deriveFont(Font.BOLD, 11f);
@@ -1329,6 +1495,15 @@ final class MapCanvas extends JComponent {
     if (shown.size() < 2) {
       return;
     }
+    if (pushReach > 0) {
+      final Graphics2D onMap = (Graphics2D) g.create();
+      onMap.scale(zoom, zoom);
+      // see-through, so the lines it moves still show under it
+      onMap.setColor(seeThrough(MARKED));
+      pushPreview.paint(onMap, List.copyOf(line));
+      onMap.dispose();
+      return;
+    }
     final Path2D path = new Path2D.Double();
     final List<Point> drawnLine = outlined(line);
     path.moveTo(drawnLine.get(0).x * zoom, drawnLine.get(0).y * zoom);
@@ -1340,13 +1515,18 @@ final class MapCanvas extends JComponent {
     final Color halo = new Color(0, 0, 0, 0xC0);
     // a dark halo under a white line shows on land, sea and the selected (accent) border alike
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    if (eraserWidth > 0 && brush.isEmpty() && eraserSide.get().isPresent()) {
+      // only what will go: the band itself would promise more, eg the coast under it
+      paintErasable(g, eraserSide.get().get());
+      return;
+    }
     if (eraserWidth > 0) {
       // the band the eraser clears, see-through so the lines under it still show
       final float band = (float) Math.max(2, eraserWidth * zoom);
       g.setColor(halo);
       g.setStroke(new BasicStroke(band + 2, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
       g.draw(path);
-      g.setColor(new Color(0xFF, 0xFF, 0xFF, 0xB0));
+      g.setColor(brush.map(MapCanvas::seeThrough).orElse(new Color(0xFF, 0xFF, 0xFF, 0xB0)));
       g.setStroke(new BasicStroke(band, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
       g.draw(path);
       return;
@@ -1400,13 +1580,59 @@ final class MapCanvas extends JComponent {
     g.draw(path);
   }
 
-  /** The shape a click would stamp, under the mouse. */
+  /** The shape a click would stamp, under the mouse; a brush's tip filled in its color. */
   private void paintStamp(final Graphics2D g) {
-    stampUnderMouse().ifPresent(shape -> paintDashed(g, onScreen(shape), Color.DARK_GRAY));
+    stampUnderMouse()
+        .map(this::onScreen)
+        .ifPresent(
+            shape ->
+                brush.ifPresentOrElse(
+                    color -> {
+                      g.setRenderingHint(
+                          RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                      g.setColor(seeThrough(color));
+                      g.fill(shape);
+                      paintRing(g, shape);
+                    },
+                    () -> {
+                      if (pushReach > 0) {
+                        // how far a push reaches: a fine ring, calm over the borders it moves
+                        g.setRenderingHint(
+                            RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                        paintRing(g, shape);
+                      } else {
+                        paintDashed(g, shape, Color.DARK_GRAY);
+                      }
+                    }));
+  }
+
+  // dark under light, so the edge shows on land and sea alike
+  private static void paintRing(final Graphics2D g, final Shape shape) {
+    g.setColor(new Color(0, 0, 0, 0x90));
+    g.setStroke(new BasicStroke(3));
+    g.draw(shape);
+    g.setColor(Color.WHITE);
+    g.setStroke(new BasicStroke(1));
+    g.draw(shape);
+  }
+
+  private static Color seeThrough(final Color color) {
+    return new Color(color.getRed(), color.getGreen(), color.getBlue(), 0xA0);
   }
 
   private Optional<List<Point>> stampUnderMouse() {
-    return stamp.flatMap(shapeAt -> pointer.map(shapeAt));
+    final int reach = brush.isPresent() ? (eraserWidth + 1) / 2 : pushReach;
+    return reach > 0
+        ? pointer.map(
+            p -> ellipse(new Point(p.x - reach, p.y - reach), new Point(p.x + reach, p.y + reach)))
+        : stamp.flatMap(shapeAt -> pointer.map(shapeAt));
+  }
+
+  /**
+   * Whether a shape shows under the mouse: one to stamp, how far a push reaches, or a brush's tip.
+   */
+  private boolean showsUnderMouse() {
+    return stamp.isPresent() || pushReach > 0 || brush.isPresent();
   }
 
   private Point onMap(final Point onScreen) {
@@ -1415,14 +1641,14 @@ final class MapCanvas extends JComponent {
 
   /** The stamp's preview where the mouse is now, as a zoom moved the map under it. */
   private void followMouse() {
-    if (stamp.isPresent() && !GraphicsEnvironment.isHeadless()) {
+    if (showsUnderMouse() && !GraphicsEnvironment.isHeadless()) {
       Optional.ofNullable(getMousePosition()).ifPresent(this::followMouse);
     }
   }
 
   /** The stamp's preview at the mouse, eg after a zoom moved the map under it. */
   private void followMouse(final Point onScreen) {
-    if (stamp.isPresent()) {
+    if (showsUnderMouse()) {
       final Rectangle changed = stampOnScreen();
       pointer = Optional.of(onMap(onScreen));
       changed.add(stampOnScreen());
@@ -1713,12 +1939,8 @@ final class MapCanvas extends JComponent {
             .ifPresent(at -> paintGameMarker(g, zone, territory, at, 1f));
       }
     }
-    // a sea zone's name needs both boxes, and no name shows that the map says not to draw
-    final boolean names =
-        files.shows(MapData.PROPERTY_MAP_SHOWTERRITORYNAMES, true)
-            && (!look.water() || files.shows(MapData.PROPERTY_MAP_SHOWSEAZONENAMES, false))
-            && !files.listed(MapFiles.HIDDEN_NAMES).contains(territory);
-    if (names) {
+    // zoomed out the names are drawn at a size to read, all at once ({@link #readableNames})
+    if (namesAsInGame() && showsName(territory, look.water())) {
       files
           .gameMarkerPlace(game, Marker.NAME, territory)
           .ifPresent(at -> paintGameMarker(g, Marker.NAME, territory, at, 1f));
@@ -1744,6 +1966,89 @@ final class MapCanvas extends JComponent {
       files
           .gameMarkerPlace(game, Marker.COMMENT, territory)
           .ifPresent(at -> paintGameMarker(g, Marker.COMMENT, territory, at, 1f));
+    }
+  }
+
+  // a sea zone's name needs both boxes, and no name shows that the map says not to draw
+  private boolean showsName(final String territory, final boolean water) {
+    final MapFiles files = project.getFiles();
+    return files.shows(MapData.PROPERTY_MAP_SHOWTERRITORYNAMES, true)
+        && (!water || files.shows(MapData.PROPERTY_MAP_SHOWSEAZONENAMES, false))
+        && !files.listed(MapFiles.HIDDEN_NAMES).contains(territory);
+  }
+
+  // whether the game's own name font is big enough on screen at this zoom to read
+  private boolean namesAsInGame() {
+    return MapFiles.NAME_FONT.getSize2D() * zoom >= LEAST_NAME;
+  }
+
+  /**
+   * The territories' names at a size to read while the map is zoomed out, where the game's font
+   * would be too small on screen: each around the middle of where the game draws it, the biggest
+   * territories first, none over another nor much bigger than its territory ({@link
+   * PlacedName#place}), so more show as the zoom grows. In screen pixels; worked out once per
+   * zoom and change. What the game shows and the name places stay as they are.
+   */
+  List<PlacedName> readableNames() {
+    final Game game = project.game();
+    final MapFiles files = project.getFiles();
+    if (namesAsInGame()) {
+      return List.of();
+    }
+    if (readableAt != zoom || readableGame != game || readableFiles != files) {
+      readableAt = zoom;
+      readableGame = game;
+      readableFiles = files;
+      final Map<String, Rectangle> bounds = new HashMap<>();
+      files
+          .polygons()
+          .forEach(
+              (territory, outlines) ->
+                  outlines.stream()
+                      .map(Polygon::getBounds)
+                      .reduce(Rectangle::union)
+                      .ifPresent(box -> bounds.put(territory, box)));
+      final List<PlacedName.Wanted> wanted = new ArrayList<>();
+      // once for all: asked per territory, the sea zones are a walk through the whole game each
+      final Set<String> seaZones = MapXml.seaZones(game);
+      MapXml.territories(game).stream()
+          .filter(bounds::containsKey)
+          .filter(territory -> showsName(territory, seaZones.contains(territory)))
+          .sorted(
+              Comparator.comparingLong(
+                  territory -> -(long) bounds.get(territory).width * bounds.get(territory).height))
+          .forEach(
+              territory ->
+                  files
+                      .gameMarkerPlace(game, Marker.NAME, territory)
+                      .map(at -> files.markerMiddle(game, Marker.NAME, territory, at))
+                      .ifPresent(
+                          middle -> {
+                            final Rectangle box = bounds.get(territory);
+                            wanted.add(
+                                new PlacedName.Wanted(
+                                    territory,
+                                    middle.x * zoom,
+                                    middle.y * zoom,
+                                    Optional.of(
+                                        new Rectangle2D.Double(
+                                            box.x * zoom,
+                                            box.y * zoom,
+                                            box.width * zoom,
+                                            box.height * zoom))));
+                          }));
+      readable = PlacedName.place(wanted, getFontMetrics(READABLE_NAME), NAME_GAP, 0);
+    }
+    return readable;
+  }
+
+  private void paintReadableNames(final Graphics2D g, final Rectangle visible) {
+    g.setFont(READABLE_NAME);
+    g.setColor(Color.BLACK);
+    for (final PlacedName each : readableNames()) {
+      if (each.box().intersects(visible)) {
+        g.drawString(each.name(), each.x(), each.y());
+      }
     }
   }
 
@@ -2430,11 +2735,15 @@ final class MapCanvas extends JComponent {
             // lines drawn into a big picture itself leave it the same picture
             project.pictureEdits());
     if (!source.equals(overviewOf)) {
-      // for the same picture the old one stays until the new one is made: no flash to colors
-      if (overviewOf.isEmpty() || !source.subList(0, 2).equals(overviewOf.subList(0, 2))) {
+      // for the same picture, also with a line more, the old one stays until the new one is made:
+      // no flash to colors at each stroke
+      if (overviewOf.isEmpty()
+          || !source.get(1).equals(overviewOf.get(1))
+          || !sizeOf(files.picture()).equals(overviewSize)) {
         overview = null;
       }
       overviewOf = source;
+      overviewSize = sizeOf(files.picture());
       // a picture held is drawn at once; one in tiles is read tile by tile, which takes a while
       final boolean fromTiles =
           files.picture().isEmpty() || (relief && files.relief().isEmpty());
@@ -2475,6 +2784,10 @@ final class MapCanvas extends JComponent {
       }.execute();
     }
     return Optional.ofNullable(overview);
+  }
+
+  private static Optional<Dimension> sizeOf(final Optional<BufferedImage> picture) {
+    return picture.map(p -> new Dimension(p.getWidth(), p.getHeight()));
   }
 
   /** The picture or the tiles drawn smaller, at most {@link #OVERVIEW_WIDTH} wide. */
@@ -3076,17 +3389,35 @@ final class MapCanvas extends JComponent {
     hovered = Optional.empty();
     final double before = zoom;
     final double newZoom = Math.clamp(zoom * factor, 0.1, 3.0);
-    if (getParent() instanceof JViewport viewport) {
-      final Point view = viewport.getViewPosition();
+    final Optional<JViewport> scrolled = viewport();
+    if (scrolled.isPresent()) {
+      final JViewport viewport = scrolled.get();
+      // the point stays where it is in the view
+      final Point shown = SwingUtilities.convertPoint(this, at, viewport);
       final double mapX = at.x / zoom;
       final double mapY = at.y / zoom;
       zoom = newZoom;
       // sized now, not at the deferred layout, so the viewport takes the new position unclamped
-      setSize(getPreferredSize());
+      final Component view = viewport.getView();
+      final Dimension extent = viewport.getExtentSize();
+      if (view == this) {
+        setSize(getPreferredSize());
+      } else {
+        final Dimension size = view.getPreferredSize();
+        view.setSize(Math.max(size.width, extent.width), Math.max(size.height, extent.height));
+        view.doLayout();
+      }
+      final Point origin = originIn(viewport);
       viewport.setViewPosition(
           new Point(
-              Math.max(0, (int) (mapX * zoom) - (at.x - view.x)),
-              Math.max(0, (int) (mapY * zoom) - (at.y - view.y))));
+              Math.clamp(
+                  origin.x + (int) (mapX * zoom) - shown.x,
+                  0,
+                  Math.max(0, view.getWidth() - extent.width)),
+              Math.clamp(
+                  origin.y + (int) (mapY * zoom) - shown.y,
+                  0,
+                  Math.max(0, view.getHeight() - extent.height))));
     } else {
       zoom = newZoom;
       revalidate();
@@ -3106,22 +3437,45 @@ final class MapCanvas extends JComponent {
    * is: an opened map is fitted at most at 100 %, as a small picture blown up is blurred.
    */
   void zoomToFit(final double most) {
-    if (getParent() instanceof JViewport viewport) {
-      final Dimension view = viewport.getExtentSize();
+    final Optional<JViewport> viewport = viewport();
+    if (viewport.isPresent()) {
+      final Dimension view = viewport.get().getExtentSize();
       final Dimension map = project.getFiles().size();
-      if (map.width > 0 && map.height > 0 && view.width > 0) {
+      // the room a fitted map leaves free, eg for what floats over its top
+      final Insets free = fitInsets.get();
+      final int width = view.width - free.left - free.right;
+      final int height = view.height - free.top - free.bottom;
+      if (map.width > 0 && map.height > 0 && width > 0 && height > 0) {
         final double before = zoom;
         zoom =
             Math.clamp(
-                Math.min(view.width / (double) map.width, view.height / (double) map.height),
-                0.1,
-                most);
+                Math.min(width / (double) map.width, height / (double) map.height), 0.1, most);
         revalidate();
         repaint();
         firePropertyChange("zoom", before, zoom);
         followMouse();
       }
     }
+  }
+
+  /** The map moved along with a drag by so many screen pixels, as far as its view scrolls. */
+  void panBy(final int dx, final int dy) {
+    viewport()
+        .ifPresent(
+            viewport -> {
+              final Point view = viewport.getViewPosition();
+              final Dimension extent = viewport.getExtentSize();
+              final Dimension all = viewport.getView().getSize();
+              viewport.setViewPosition(
+                  new Point(
+                      Math.clamp(view.x - dx, 0, Math.max(0, all.width - extent.width)),
+                      Math.clamp(view.y - dy, 0, Math.max(0, all.height - extent.height))));
+            });
+  }
+
+  /** The margins Fit leaves around the map in its view, asked at each fit; none at first. */
+  void setFitInsets(final Supplier<Insets> insets) {
+    fitInsets = insets;
   }
 
   private final class Mouse extends MouseAdapter {
@@ -3142,6 +3496,7 @@ final class MapCanvas extends JComponent {
       dragged = SwingUtilities.isLeftMouseButton(e) ? placeAt(e.getPoint()).orElse(null) : null;
       draggedBy = new Point();
       stroke = new LinkedHashSet<>();
+      strokeDropped = false;
       strokeAt =
           onStroke.isPresent() && SwingUtilities.isLeftMouseButton(e) ? e.getPoint() : null;
       strokeFrom = e.getPoint();
@@ -3333,7 +3688,7 @@ final class MapCanvas extends JComponent {
     public void mouseExited(final MouseEvent e) {
       hovered = Optional.empty();
       mouseOver = false;
-      if (stamp.isPresent()) {
+      if (showsUnderMouse()) {
         repaint(stampOnScreen());
         pointer = Optional.empty();
       }
@@ -3350,6 +3705,7 @@ final class MapCanvas extends JComponent {
       hovered = Optional.of(e.getPoint());
       mouseOver = true;
       nudged = null;
+      overlay.ifPresent(o -> o.hovered(onMap(e.getPoint())));
       if (editsOverlay && overlay.isPresent()) {
         setCursor(
             overlay.get().itemAt(onMap(e.getPoint())).isPresent()
@@ -3388,7 +3744,9 @@ final class MapCanvas extends JComponent {
       mouseOver = true;
       followMouse(e.getPoint());
       if (strokeAt != null) {
-        strokeAlong(strokeAt, e.getPoint());
+        if (!strokeDropped) {
+          strokeAlong(strokeAt, e.getPoint());
+        }
         strokeAt = e.getPoint();
         strokeMoved |= strokeFrom.distance(e.getPoint()) > CLICK_SLOP;
       } else if (!line.isEmpty()
@@ -3423,17 +3781,10 @@ final class MapCanvas extends JComponent {
         final Point now = e.getLocationOnScreen();
         draggedBy = new Point(now.x - dragFrom.x, now.y - dragFrom.y);
         repaint();
-      } else if (dragFrom != null && getParent() instanceof JViewport viewport) {
+      } else if (dragFrom != null && viewport().isPresent()) {
         setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
         final Point now = e.getLocationOnScreen();
-        final Point view = viewport.getViewPosition();
-        final Dimension extent = viewport.getExtentSize();
-        viewport.setViewPosition(
-            new Point(
-                Math.clamp(
-                    view.x - (now.x - dragFrom.x), 0, Math.max(0, getWidth() - extent.width)),
-                Math.clamp(
-                    view.y - (now.y - dragFrom.y), 0, Math.max(0, getHeight() - extent.height))));
+        panBy(now.x - dragFrom.x, now.y - dragFrom.y);
         dragFrom = now;
       }
     }
@@ -3447,8 +3798,7 @@ final class MapCanvas extends JComponent {
           && overlay.isPresent()
           && overlay.get().wheeled(onMap(e.getPoint()), e.getPreciseWheelRotation())) {
         repaint();
-      } else if (getParent() instanceof JViewport viewport
-          && viewport.getParent() instanceof JScrollPane scroll) {
+      } else if (viewport().map(JViewport::getParent).orElse(null) instanceof JScrollPane scroll) {
         scroll.dispatchEvent(SwingUtilities.convertMouseEvent(MapCanvas.this, e, scroll));
       }
     }

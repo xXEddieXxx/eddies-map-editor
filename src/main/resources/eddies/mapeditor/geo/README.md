@@ -1,6 +1,6 @@
 # countries.geojson.gz
 
-The country borders Draw's *Borders from geodata…* offers built in (`GeoData.builtIn`).
+The country borders Draw's *A base map…* offers built in (`GeoData.builtIn`).
 
 - **Source**: Natural Earth, Admin 0 – Countries, 1:50m, version 5.1.2:
   `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_countries.geojson`

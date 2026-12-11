@@ -3,6 +3,70 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
+## 0.3.0
+
+Drawing a map from nothing, a tutorial in two parts and one look for the whole editor. A test
+version: not final yet, feedback is welcome.
+
+### Added
+
+- **Draw a map** (#84 to #88, #90 to #97). The start page's *Draw a map…* opens a blank sheet, a
+  grid, a base map of real countries or a picture in drawing mode: five steps in a panel, *Land
+  and sea*, *Territories*, *Sea zones*, *Look* and *Done*. You paint land and sea, draw borders
+  as lines, name the areas, and **Done: make territories** makes the territories and sea zones.
+  The drawing has one model: land and sea, lines, and names.
+- **A base map and another TripleA map** as a start (#87, #88). *A base map…* draws real
+  countries (Natural Earth, public domain) with borders and names for an area you choose;
+  *Another TripleA map…* copies chosen territories of a map you have, with their picture.
+- **Join** in steps 2 and 3. An island or area becomes part of another territory: click it, then
+  the territory. Done makes one territory with several parts.
+- **Move borders** in steps 2 and 3. A drag pushes the borders under a circle; a push that would
+  lose a territory or a name is taken back, and says why.
+- **Previews before anything is drawn.** *Fill land*, *Fill sea* and *Grid* show the cells they
+  would make, with their number, over the map; **Apply** in the pill draws them as one step.
+- **A reference picture** to trace, with *Take from reference*: a click takes an area's land or
+  borders from it.
+- **Labels, stamps, pictures, rivers and terrain** in step 4, which the game shows in the relief,
+  and a **Relief** card with *Show relief on the map*, *Waves along the coasts* and *Strength*.
+- **The tutorial in two parts.** *Your first map…* on the start page and in the File menu. Part
+  1, *Draw your map*: a rundown of the screen, then land, borders and names, a country divided,
+  an island joined, sea zones, a look, Done. Part 2, *Make it playable*, at once, later, or on
+  any map of yours with territories: Paint, nations, land, capitals, income, units, factories,
+  neighbours, then Check and Play. A card says what to do and where, the next control is
+  ringed, *Do it for me* does a lesson; a lesson that builds on something missing says what and
+  where to fix it.
+- **Reshape and Borders in Territories.** *Borders* turns the row above the map into Draw's
+  seven border tools, with *Make territories* for the lines drawn; *Reshape* paints a territory
+  over its neighbours, **Apply** moves the borders.
+- **Tiles for big pictures** (#89, first part). A picture over 50 million pixels is drawn into
+  in place, undo keeping only the tiles a change touched.
+
+### Changed
+
+- **One look for the map in every tool.** Territories, Connections, Canals and Nations have the
+  frame Draw has: a row above the map that says which tool it is and what it does now, with its
+  controls by icon and name; a pill over the map for what a mode says; the zoom at the bottom
+  right; the sheet in the middle of a grey ground. The map no longer moves when a mode starts.
+- **One word for one thing.** A brush of *Paint ▾* stays chosen until you press Select or Esc; a
+  mode that must be left has a small × (Stop); a preview has Apply and Cancel. No more Done
+  buttons above the map.
+- **Paint ▾** has a paint roller and says what it paints, eg *Paint: Owner ▾*.
+- **New icons** for the map's tools, from the Lucide set (ISC licence).
+- **Done's dialog** on a new map counts what it makes in one line and lists land and sea zones
+  apart; a new prefix renames the numbered sea zones at once.
+- **The header's buttons** are of one height and all bordered; the sidebar's groups stand in
+  small capitals, as the sections of a panel; the panels beside the map have larger body text.
+
+### Fixed
+
+- **The eraser in Draw keeps to its side.** In step 3 it takes only lines between two sea zones,
+  in step 2 only lines between two territories; the coast stays, so sea never joins land. Lines
+  drawn there keep to the step's side too.
+- **A relief made while drawing shows.** Step 4's Relief card has *Show relief on the map*, set
+  by a relief just made; before, the relief showed only in step 5.
+- **A grid for a side the sheet lacks says so** instead of showing an empty map.
+- **Esc with a brush of Paint** goes back to Select again.
+
 ## 0.2.11
 
 From a map maker's feedback on 11 Rings of Power; each change under its GitHub issue.

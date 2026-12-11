@@ -35,7 +35,7 @@ final class LabelsTest {
             new Labels.Text(
                 new Point(40, 30),
                 "Semi;colon = equals\nsecond line \\ back – Österreich 東京",
-                Labels.Preset.SEA_NAME,
+                Labels.Preset.SEA_LABEL,
                 21,
                 new Color(0x12AB34)),
             Labels.Text.of(new Point(-5, 900), "", Labels.Preset.REGION_TITLE),
@@ -170,7 +170,7 @@ final class LabelsTest {
     // given
     final List<Labels.Item> items =
         List.of(
-            Labels.Text.of(new Point(40, 30), "Rome", Labels.Preset.TERRITORY_NAME),
+            Labels.Text.of(new Point(40, 30), "Rome", Labels.Preset.LARGE_LABEL),
             new Labels.Picture(new Point(100, 80), "castle.png", 1),
             Labels.Stamp.of(new Point(10, 20), Labels.Stamp.Kind.PORT));
     final Labels.Stamp tiny =
@@ -187,9 +187,9 @@ final class LabelsTest {
             new Labels.Text(
                 new Point(80, 60),
                 "Rome",
-                Labels.Preset.TERRITORY_NAME,
-                Labels.Preset.TERRITORY_NAME.size * 2,
-                Labels.Preset.TERRITORY_NAME.color));
+                Labels.Preset.LARGE_LABEL,
+                Labels.Preset.LARGE_LABEL.size * 2,
+                Labels.Preset.LARGE_LABEL.color));
     assertThat(scaled.get(1))
         .as("the picture too")
         .isEqualTo(new Labels.Picture(new Point(200, 160), "castle.png", 2));
@@ -249,7 +249,7 @@ final class LabelsTest {
     ImageIO.write(red, "png", pictures.resolve("red.png").toFile());
     final List<Labels.Item> items =
         List.of(
-            Labels.Text.of(new Point(60, 50), "Rome", Labels.Preset.TERRITORY_NAME),
+            Labels.Text.of(new Point(60, 50), "Rome", Labels.Preset.LARGE_LABEL),
             new Labels.Picture(new Point(150, 110), "red.png", 2));
     final Labels.Layer layer = Labels.Layer.of(items, Optional.of(folder));
 
