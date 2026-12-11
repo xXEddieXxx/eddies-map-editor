@@ -152,6 +152,11 @@ final class DrawingModeTest {
   @Test
   void toolsKeepTheirNamesAt1280() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // a window cannot be bigger than the screen, eg GitHub's Windows runner's 1024 × 768
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        java.awt.Toolkit.getDefaultToolkit().getScreenSize().width >= 1280
+            && java.awt.Toolkit.getDefaultToolkit().getScreenSize().height >= 800,
+        "the screen holds a window of 1280 × 800");
     // given: the editor's look, whose font the names are measured in
     final MapProject project = givenDrawnSheet("Narrow");
     final List<List<String>> names = new ArrayList<>();

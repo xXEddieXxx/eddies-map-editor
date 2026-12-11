@@ -1278,6 +1278,11 @@ final class TutorialTest {
   @Test
   void cardLeavesTheSheetAndTheZoomFree() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // a window cannot be bigger than the screen, eg GitHub's Windows runner's 1024 × 768
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        java.awt.Toolkit.getDefaultToolkit().getScreenSize().width >= 1440
+            && java.awt.Toolkit.getDefaultToolkit().getScreenSize().height >= 900,
+        "the screen holds a window of 1440 × 900");
     // given: Paint the land's card at its place
     final MapProject.NewMap made = givenWizard("Beside").making().call();
     final MapMakerWindow window = givenTutorialWindow(made);
@@ -1522,6 +1527,11 @@ final class TutorialTest {
   @Test
   void everyOpenStateHasItsRing() throws Exception {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // a window cannot be bigger than the screen, eg GitHub's Windows runner's 1024 × 768
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        java.awt.Toolkit.getDefaultToolkit().getScreenSize().width >= 1440
+            && java.awt.Toolkit.getDefaultToolkit().getScreenSize().height >= 900,
+        "the screen holds a window of 1440 × 900");
     // given
     final MapProject.NewMap made = givenWizard("Rings").making().call();
     final MapMakerWindow window = givenTutorialWindow(made);
