@@ -301,6 +301,8 @@ final class MapViewTest {
             "Places ▾",
             "Borders",
             "Reshape",
+            "Join",
+            "Names",
             "View: Game ▾",
             "▾");
     assertThat(inLegend)
@@ -330,8 +332,9 @@ final class MapViewTest {
     // then: each glyph counts once
     final List<Icon> glyphs = icons.stream().distinct().toList();
     assertThat(glyphs)
-        .as("Select, Paint's roller, the pin, Borders' pencil, Reshape, the Game view, the picture")
-        .hasSize(7);
+        .as("Select, Paint's roller, the pin, Borders' pencil, Reshape, Join's link, Names' tag,"
+            + " the Game view, the picture")
+        .hasSize(9);
     assertThat(glyphs.stream().map(MapViewTest::painted))
         .as("and no two are drawn alike, eg the Game view is not the picture")
         .doesNotHaveDuplicates();
@@ -707,11 +710,13 @@ final class MapViewTest {
     return SwingUtilities.convertPoint(canvas.getParent().getParent(), 0, 0, map).y;
   }
 
-  @DisplayName("At 1280 px every tool fits beside the views' button by its name, none is cut")
+  @DisplayName("At 1440 px every tool fits beside the views' button by its name; at 1280 px the"
+      + " tools show their glyphs; none is cut")
   @Test
   void narrowToolbarCutsNothing() throws Exception {
     // given
     final List<String> toolbar = new ArrayList<>();
+    final List<String> narrow = new ArrayList<>();
     final List<String> withBrush = new ArrayList<>();
     final List<String> borders = new ArrayList<>();
     final List<Boolean> fits = new ArrayList<>();
@@ -721,10 +726,14 @@ final class MapViewTest {
         () ->
             inEditorsTheme(
                 () -> {
-                  // the map's width at 1280 x 800 beside Territories' inspector
-                  final MapView map = givenToolbar(734);
+                  // the map's width at 1440 x 900 beside Territories' inspector
+                  final MapView map = givenToolbar(888);
                   toolbar.addAll(toolbarTexts(map));
                   fits.add(cutNothing(map));
+                  // and at 1280 x 800, where seven tools have no room for their names
+                  final MapView small = givenToolbar(734);
+                  narrow.addAll(toolbarTexts(small));
+                  fits.add(cutNothing(small));
                   // and with a brush chosen, when Paint says what it paints
                   final MapProject project = MapProject.newEmpty();
                   final BufferedImage picture = MapPictureTest.givenPicture();
@@ -734,7 +743,7 @@ final class MapViewTest {
                   final TerritoriesEditor editor = new TerritoriesEditor(project, painting);
                   editor.showing();
                   editor.paintOwner("Red");
-                  painting.setSize(734, 600);
+                  painting.setSize(888, 600);
                   layOutAnew(painting);
                   withBrush.addAll(toolbarTexts(painting));
                   fits.add(cutNothing(painting));
@@ -748,19 +757,38 @@ final class MapViewTest {
     // then
     assertThat(fits)
         .as("every control whole, none over another")
-        .containsExactly(true, true, true);
+        .containsExactly(true, true, true, true);
     // which names still fit at this width depends on the font: wider ones, eg on Linux, drop more
     assumeTrue(
         System.getProperty("os.name").startsWith("Windows"),
         "the width is the one of Windows' fonts");
     assertThat(toolbar)
-        .as("the tool's five controls by their names, the views' button named too")
+        .as("the tool's seven controls by their names, the views' button named too")
         .containsExactly(
-            "Select", "Paint ▾", "Places ▾", "Borders", "Reshape", "View: Game ▾", "▾");
+            "Select",
+            "Paint ▾",
+            "Places ▾",
+            "Borders",
+            "Reshape",
+            "Join",
+            "Names",
+            "View: Game ▾",
+            "▾");
+    assertThat(narrow)
+        .as("at 1280 px by their glyphs, a menu's arrow kept, the views' button still named")
+        .containsExactly("", "▾", "▾", "", "", "", "", "View: Game ▾", "▾");
     assertThat(withBrush)
         .as("with an owner brush on, Paint says so and the names still fit")
         .containsExactly(
-            "Select", "Paint: Owner ▾", "Places ▾", "Borders", "Reshape", "View: Game ▾", "▾");
+            "Select",
+            "Paint: Owner ▾",
+            "Places ▾",
+            "Borders",
+            "Reshape",
+            "Join",
+            "Names",
+            "View: Game ▾",
+            "▾");
     assertThat(borders)
         .as("Borders' seven tools by name, as in Draw; the views and picture menu make room")
         .containsExactly("Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser");
@@ -1036,8 +1064,8 @@ final class MapViewTest {
 
     // then
     assertThat(heights.getFirst()).as("the row").isBetween(54, 58);
-    assertThat(heights.subList(1, 6)).as("the tool's five controls").containsOnly(36);
-    assertThat(heights.subList(6, heights.size()))
+    assertThat(heights.subList(1, 8)).as("the tool's seven controls").containsOnly(36);
+    assertThat(heights.subList(8, heights.size()))
         .as("the views' button and the picture menu")
         .isNotEmpty()
         .containsOnly(32);

@@ -159,6 +159,8 @@ final class TerritoriesEditor implements Editor {
     MOVE_PLACES,
     SPLIT,
     MERGE,
+    JOIN,
+    NAMES,
     DRAW,
     RESHAPE
   }
@@ -188,6 +190,12 @@ final class TerritoriesEditor implements Editor {
   // Reshape: the chosen territory painted over its neighbours, applied as one step
   private final JToggleButton reshape = Theme.newStepTool("Reshape", Glyph.TERRITORIES);
   private final Map<Tool, JToggleButton> reshapeButtons = new EnumMap<>(Tool.class);
+  // Join, as in Draw: a click on an island or territory, then on the territory it belongs to
+  private final JToggleButton join = Theme.newStepTool("Join", Glyph.JOIN);
+  // Join's first click, until the second one or Esc
+  private Optional<String> joining = Optional.empty();
+  // Names, as in Draw: a click on a territory opens a small field there with its name
+  private final JToggleButton names = Theme.newStepTool("Names", Glyph.NAMES);
   private final JLabel reshapeSizeLabel = Theme.newSecondaryLabel("Size");
   private final JSpinner reshapeSize = new JSpinner(new SpinnerNumberModel(40, 4, 1000, 2));
   private final JButton applyReshape = new JButton("Apply");
@@ -330,6 +338,11 @@ final class TerritoriesEditor implements Editor {
               copySource.filter(s -> !MapXml.territories(project.game()).contains(s)).isPresent();
           final boolean keeperGone =
               mode == Mode.MERGE && !MapXml.territories(project.game()).contains(selected);
+          // Join's first click on a territory that is no more, eg after an undo or a rename
+          if (joining.filter(t -> !MapXml.territories(project.game()).contains(t)).isPresent()) {
+            joining = Optional.empty();
+            refreshMap();
+          }
           // a cut of the outlines before the change, eg an undo, would split what is no more
           if (sourceGone || keeperGone || pendingCut.isPresent()) {
             resetMode();
@@ -567,6 +580,16 @@ final class TerritoriesEditor implements Editor {
     reshape.addActionListener(e -> startReshape());
     group.add(reshape);
     toolRow.add(reshape);
+    join.setToolTipText(
+        "Join: click an island or territory, then the territory it belongs to. They become one"
+            + " territory");
+    join.addActionListener(e -> startMode(Mode.JOIN));
+    group.add(join);
+    toolRow.add(join);
+    names.setToolTipText("Names: click a territory and type its name there. Enter takes it");
+    names.addActionListener(e -> startMode(Mode.NAMES));
+    group.add(names);
+    toolRow.add(names);
     for (final Tool tool : BorderTools.TOOLS) {
       final JToggleButton button = BorderTools.button(tool);
       button.addActionListener(e -> drawWith(tool));
@@ -630,7 +653,7 @@ final class TerritoriesEditor implements Editor {
   private void showReshapeTools() {
     final boolean drawing = mode == Mode.DRAW;
     final boolean reshaping = mode == Mode.RESHAPE;
-    List.of(select, paint, places, bordersTool, reshape)
+    List.of(select, paint, places, bordersTool, reshape, join, names)
         .forEach(button -> button.setVisible(!drawing && !reshaping));
     bordersTool.setSelected(false);
     borderButtons.values().forEach(button -> button.setVisible(drawing));
@@ -675,6 +698,8 @@ final class TerritoriesEditor implements Editor {
             case MOVE_PLACES -> "move places";
             case SPLIT -> "split a territory";
             case MERGE -> "merge territories";
+            case JOIN -> "join territories";
+            case NAMES -> "name territories";
             default -> "select";
           });
     }
@@ -1268,6 +1293,27 @@ final class TerritoriesEditor implements Editor {
       }
       return;
     }
+    // the commit may have renamed the territory clicked, eg by a name typed in the panel
+    final String clicked =
+        MapXml.territories(project.game()).contains(territory)
+            ? territory
+            : project.getFiles().territoryAt(at.x, at.y).orElse(territory);
+    if (mode == Mode.JOIN) {
+      joinAt(clicked);
+      return;
+    }
+    if (mode == Mode.NAMES) {
+      choose(clicked);
+      list.choose(clicked);
+      // Enter renames it; closed otherwise, eg by a click beside it, it takes what was typed too
+      map.askNameAt(
+          at,
+          clicked,
+          typed -> whyNotName(clicked, typed),
+          typed -> nameOnMap(clicked, typed),
+          typed -> nameOnMap(clicked, typed));
+      return;
+    }
     final boolean capitalBrush = mode == Mode.PAINT && brush.equals(Optional.of(CAPITAL));
     final boolean capitalsWanted = capitalBrush && !MapGuide.withoutCapital(project).isEmpty();
     final Optional<String> capitalBefore =
@@ -1291,6 +1337,69 @@ final class TerritoriesEditor implements Editor {
     }
     choose(territory);
     list.choose(territory);
+  }
+
+  /**
+   * Join's click: the first chooses the island or territory to join, the second the territory it
+   * becomes part of ({@link #merge}); Join stays on for the next one. As in Draw, the first click
+   * stays when the second is refused, not agreed to or on the same territory.
+   */
+  private void joinAt(final String territory) {
+    final Optional<String> first = joining;
+    if (first.isEmpty()) {
+      joining = Optional.of(territory);
+    } else if (first.get().equals(territory)) {
+      Dialogs.toast(page, "! Click another territory, the one it belongs to.");
+    } else if (merge(territory, first.get())) {
+      joining = Optional.empty();
+    }
+    // the territory clicked first, then the keeper after a join, as the other is gone
+    if (first.isEmpty() || joining.isEmpty()) {
+      choose(territory);
+      list.choose(territory);
+    }
+    applyMode();
+  }
+
+  /** Why the territory cannot take the name typed; empty for its own name or one it can take. */
+  Optional<String> whyNotName(final String territory, final String typed) {
+    final String name = typed.strip();
+    if (name.equals(territory)) {
+      return Optional.empty();
+    }
+    return name.isEmpty()
+        ? Optional.of("a territory needs a name")
+        : project.whyNotRenamed(territory, name);
+  }
+
+  /** Renames the territory to what was typed in Names' field, one step; says why not in a toast. */
+  void nameOnMap(final String territory, final String typed) {
+    final String name = typed.strip();
+    if (name.equals(territory)) {
+      return;
+    }
+    final Optional<String> why = whyNotName(territory, name);
+    if (why.isPresent() || !renamed(territory, name)) {
+      Dialogs.toast(page, "! Not named \"" + name + "\": " + why.orElse(NAME_REFUSED));
+    }
+  }
+
+  /** Renames the territory, chosen under its new name; false, changing nothing, if refused. */
+  private boolean renamed(final String territory, final String name) {
+    refusedName = Optional.empty();
+    final Optional<String> joiningBefore = joining;
+    // chosen before the change, so that the inspector shown after it is the renamed one's, and
+    // Join's first click goes along with its territory's name
+    selected = name;
+    joining = joining.map(first -> first.equals(territory) ? name : first);
+    if (project.rename(territory, name)) {
+      list.choose(name);
+      map.select(name);
+      return true;
+    }
+    selected = territory;
+    joining = joiningBefore;
+    return false;
   }
 
   /** "Canada's capital is now Ottawa (was Toronto)", with Undo, as a click moved it. */
@@ -1400,6 +1509,7 @@ final class TerritoriesEditor implements Editor {
     copySource = Optional.empty();
     paintedEffect = Optional.empty();
     pendingCut = Optional.empty();
+    joining = Optional.empty();
     reshapePainted = new Area();
     reshapeTakes = Map.of();
     map.endGoal();
@@ -1495,6 +1605,39 @@ final class TerritoriesEditor implements Editor {
                 + ". Esc ends.",
             this::endMode);
       }
+      case JOIN -> {
+        map.stopEditingPlaces();
+        if (joining.isEmpty()) {
+          // a tool that stays chosen, as Draw's Join: Esc goes back to Select
+          map.showPill(
+              "Joins territories",
+              Theme.getAccentColor(),
+              "Click the island or territory to join to another territory.",
+              new JLabel());
+          map.onEscape(this::endMode);
+        } else {
+          // the first click is a state to leave: × or Esc drops it
+          map.showPill(
+              "Joins territories",
+              Theme.getAccentColor(),
+              "Now click the territory " + joining.get() + " belongs to.",
+              new JLabel(),
+              () -> {
+                joining = Optional.empty();
+                applyMode();
+              });
+        }
+      }
+      case NAMES -> {
+        map.stopEditingPlaces();
+        // a tool that stays chosen, as Draw's Names: Esc goes back to Select
+        map.showPill(
+            "Names territories",
+            Theme.getAccentColor(),
+            "Click a territory and type its name there. Enter takes it.",
+            new JLabel());
+        map.onEscape(this::endMode);
+      }
       case DRAW -> {
         borderStyle()
             .ifPresentOrElse(
@@ -1541,7 +1684,10 @@ final class TerritoriesEditor implements Editor {
             this::endMode);
       }
     }
-    map.mark(mode == Mode.MERGE ? Set.of(territory) : withEffect);
+    map.mark(
+        mode == Mode.MERGE
+            ? Set.of(territory)
+            : mode == Mode.JOIN ? joining.map(Set::of).orElse(Set.of()) : withEffect);
     final Optional<String> brushEffect = brush.flatMap(Brush::effect);
     if (mode == Mode.PAINT
         && (brushEffect.isPresent() || brush.equals(Optional.of(NO_EFFECTS)))) {
@@ -1610,6 +1756,8 @@ final class TerritoriesEditor implements Editor {
           case DECORATE -> decorations;
           case DRAW -> borderButtons.get(drawTool);
           case RESHAPE -> reshape;
+          case JOIN -> join;
+          case NAMES -> names;
           default -> select;
         })
         .setSelected(true);
@@ -2685,14 +2833,7 @@ final class TerritoriesEditor implements Editor {
           if (typed.equals(territory) || !MapXml.territories(project.game()).contains(territory)) {
             return;
           }
-          refusedName = Optional.empty();
-          // chosen before the change, so that the inspector shown after it is the renamed one's
-          selected = typed;
-          if (project.rename(territory, typed)) {
-            list.choose(typed);
-            map.select(typed);
-          } else {
-            selected = territory;
+          if (!renamed(territory, typed)) {
             refusedName = Optional.of(name.getText());
             error.setProblem(Optional.of(refused));
           }

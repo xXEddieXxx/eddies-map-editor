@@ -8,12 +8,14 @@ import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.Shape;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferUShort;
+import java.awt.image.Raster;
 import java.awt.image.WritableRaster;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -71,6 +73,8 @@ final class MapPicture {
   private static final int GROW = 2;
   // a smaller area holding a known point is still kept, from this many pixels, not a speck
   private static final int MIN_KNOWN_AREA = 30;
+  // an area under a line drawn by hand is kept from this share of the least area
+  private static final int DRAWN_SHARE = 4;
   // the widest gap in a line closed where it joins areas the map knows apart; an eraser's band is
   // wider, so a border erased on purpose stays open
   private static final int GAP = 1;
@@ -105,8 +109,19 @@ final class MapPicture {
   private final int minArea;
   // points of territories the map has, eg their centers: a smaller area holding one is kept
   private final List<Point> known;
+  // what each line drawn by hand covers: a smaller area reaching under one is kept
+  private final List<Shape> drawn;
 
   private MapPicture(final BufferedImage image, final int minArea, final List<Point> known) {
+    this(image, minArea, known, List.of());
+  }
+
+  private MapPicture(
+      final BufferedImage image,
+      final int minArea,
+      final List<Point> known,
+      final List<Shape> drawn) {
+    this.drawn = drawn;
     width = image.getWidth();
     height = image.getHeight();
     rgb = image.getRGB(0, 0, width, height, null, 0, width);
@@ -1180,6 +1195,21 @@ final class MapPicture {
    */
   static DetectedMap detect(
       final BufferedImage image, final Rectangle box, final Collection<Point> known) {
+    return detect(image, box, known, List.of());
+  }
+
+  /**
+   * As {@link #detect(BufferedImage, Rectangle, Collection)}, keeping also an area from a quarter
+   * of the least area, at least 30 px, that reaches under what was drawn, the lines the map maker
+   * drew by hand a little wider: an area they close is meant, not a gap, eg a small territory cut
+   * out of two on a big map. An area a line only touches is kept too, eg a lake a border ends at;
+   * the floor leaves out what is small as a letter's hole.
+   */
+  static DetectedMap detect(
+      final BufferedImage image,
+      final Rectangle box,
+      final Collection<Point> known,
+      final Collection<? extends Shape> drawn) {
     final Rectangle within = box.intersection(new Rectangle(image.getWidth(), image.getHeight()));
     final Dimension size = new Dimension(image.getWidth(), image.getHeight());
     if (within.isEmpty()) {
@@ -1192,6 +1222,11 @@ final class MapPicture {
                 known.stream()
                     .filter(within::contains)
                     .map(p -> new Point(p.x - within.x, p.y - within.y))
+                    .toList(),
+                drawn.stream()
+                    .map(
+                        AffineTransform.getTranslateInstance(-within.x, -within.y)
+                            ::createTransformedShape)
                     .toList())
             .detect();
     return new DetectedMap(
@@ -1320,9 +1355,15 @@ final class MapPicture {
     known.stream()
         .filter(p -> p.x >= 0 && p.y >= 0 && p.x < width && p.y < height)
         .forEach(p -> holdingKnown.add(labels[p.y * width + p.x]));
+    final Set<Integer> underDrawn = underDrawn();
     final List<Region> kept =
         all.stream()
-            .filter(r -> r.area() >= minArea || holdingKnown.contains(r.label()))
+            .filter(
+                r ->
+                    r.area() >= minArea
+                        || holdingKnown.contains(r.label())
+                        // a line drawn says less than a center: no letter's hole it runs over
+                        || (r.area() >= minArea / DRAWN_SHARE && underDrawn.contains(r.label())))
             .collect(Collectors.toCollection(ArrayList::new));
     final boolean[] isKept = new boolean[next];
     kept.forEach(r -> isKept[r.label()] = true);
@@ -1330,6 +1371,39 @@ final class MapPicture {
       labels[i] = labels[i] > 0 && isKept[labels[i]] ? labels[i] : 0;
     }
     return kept;
+  }
+
+  /** The labels of the areas reaching under the lines drawn by hand. */
+  private Set<Integer> underDrawn() {
+    final Set<Integer> under = new HashSet<>();
+    final Rectangle box =
+        drawn.stream()
+            .map(Shape::getBounds)
+            .reduce(Rectangle::union)
+            .orElseGet(Rectangle::new)
+            .intersection(new Rectangle(width, height));
+    if (box.isEmpty()) {
+      return under;
+    }
+    // drawn once as a bit a pixel, as joining many lines' shapes or asking them pixel by pixel
+    // takes long
+    final BufferedImage mask =
+        new BufferedImage(box.width, box.height, BufferedImage.TYPE_BYTE_BINARY);
+    final Graphics2D graphics = mask.createGraphics();
+    graphics.translate(-box.x, -box.y);
+    graphics.setColor(Color.WHITE);
+    drawn.forEach(graphics::fill);
+    graphics.dispose();
+    final Raster bits = mask.getRaster();
+    for (int y = 0; y < box.height; y++) {
+      for (int x = 0; x < box.width; x++) {
+        final int label = labels[(box.y + y) * width + box.x + x];
+        if (label > 0 && bits.getSample(x, y, 0) != 0) {
+          under.add(label);
+        }
+      }
+    }
+    return under;
   }
 
   /**

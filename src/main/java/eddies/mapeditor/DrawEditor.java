@@ -104,15 +104,12 @@ import javax.swing.JSpinner;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
-import javax.swing.KeyStroke;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.border.EmptyBorder;
-import javax.swing.event.PopupMenuEvent;
-import javax.swing.event.PopupMenuListener;
 import javax.swing.text.DefaultFormatter;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.map.data.elements.Game;
@@ -1677,65 +1674,25 @@ final class DrawEditor implements Editor {
   private void showNameField(
       final DrawAreas.Area area, final Consumer<String> take, final Runnable then) {
     chooseArea(area.shown().number());
-    final JTextField words =
-        new JTextField(area.numbered() ? "" : nameNow(area), 14);
-    words.getAccessibleContext().setAccessibleName("Name of the territory");
-    final JPopupMenu field = new JPopupMenu();
-    field.add(words);
-    OnTyping.attach(
-        words,
-        () -> {
-          final Optional<String> why = whyNotName(area, words.getText());
-          words.putClientProperty(
-              FlatClientProperties.OUTLINE, why.isPresent() ? FlatClientProperties.OUTLINE_ERROR : null);
-          words.setToolTipText(why.orElse(null));
-        });
-    // Enter and Esc decide; a field closed otherwise, eg by a click beside it, keeps what is typed
-    final boolean[] decided = new boolean[1];
-    words.addActionListener(
-        e -> {
-          if (whyNotName(area, words.getText()).isPresent()) {
+    final String before = area.numbered() ? "" : nameNow(area);
+    map.askNameAt(
+        area.at(),
+        before,
+        typed -> whyNotName(area, typed),
+        typed -> {
+          take.accept(typed);
+          then.run();
+        },
+        typed -> {
+          if (typed.strip().equals(before)) {
             return;
           }
-          decided[0] = true;
-          field.setVisible(false);
-          take.accept(words.getText());
-          then.run();
+          // closed by a click beside it: what was typed is said, not dropped silently
+          whyNotName(area, typed)
+              .ifPresentOrElse(
+                  why -> tell.accept("! Not named \"" + typed.strip() + "\": " + why + "."),
+                  () -> take.accept(typed));
         });
-    words.registerKeyboardAction(
-        e -> {
-          decided[0] = true;
-          field.setVisible(false);
-        },
-        KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
-        JComponent.WHEN_FOCUSED);
-    field.addPopupMenuListener(
-        new PopupMenuListener() {
-          @Override
-          public void popupMenuWillBecomeInvisible(final PopupMenuEvent e) {
-            if (decided[0]
-                || words.getText().strip().equals(area.numbered() ? "" : nameNow(area))) {
-              return;
-            }
-            decided[0] = true;
-            final Optional<String> why = whyNotName(area, words.getText());
-            if (why.isPresent()) {
-              // closed by a click beside it: what was typed is said, not dropped silently
-              tell.accept(
-                  "! Not named \"" + words.getText().strip() + "\": " + why.get() + ".");
-            } else {
-              take.accept(words.getText());
-            }
-          }
-
-          @Override
-          public void popupMenuWillBecomeVisible(final PopupMenuEvent e) {}
-
-          @Override
-          public void popupMenuCanceled(final PopupMenuEvent e) {}
-        });
-    map.showPopupAt(field, area.at());
-    words.requestFocusInWindow();
   }
 
   /** Why the name cannot be the area's: another area or the map has it; empty for none. */

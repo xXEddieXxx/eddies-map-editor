@@ -25,6 +25,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.geom.Area;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.URI;
@@ -1166,12 +1167,13 @@ public final class MapMakerWindow extends JFrame {
     final MapProject redrawing = project;
     final MapFiles from = redrawing.getFiles();
     final LongSupplier free = freeMemory;
+    final List<Area> drawn = region.isPresent() ? redrawing.drawnLines() : List.of();
     inBackground(
         "Could not redraw the borders",
         () -> {
           final BufferedImage image = picture.call();
           if (region.isPresent()) {
-            return from.withBordersFrom(image, region.get(), free);
+            return from.withBordersFrom(image, region.get(), drawn, free);
           }
           // a picture from a file may be bigger than the map
           final Optional<String> noRoom =

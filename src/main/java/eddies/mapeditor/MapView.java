@@ -59,11 +59,14 @@ import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
+import javax.swing.JTextField;
 import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.OverlayLayout;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.event.PopupMenuEvent;
+import javax.swing.event.PopupMenuListener;
 import org.triplea.swing.FileChooser;
 import org.triplea.swing.SwingComponents;
 
@@ -1777,6 +1780,68 @@ final class MapView extends JPanel {
 
   void select(@Nullable final String territory) {
     canvas.setSelected(territory);
+  }
+
+  /**
+   * A small field at the point of the map with the text, to name what is there, eg Names' click:
+   * while whyNot has a reason for what is typed the field is outlined red with it as tool tip and
+   * Enter takes nothing; else Enter closes it and gives entered what was typed. Esc closes it.
+   * Closed otherwise, eg by a click beside it, closed gets what was typed, so nothing typed is
+   * dropped without a word.
+   */
+  void askNameAt(
+      final Point onMap,
+      final String text,
+      final Function<String, Optional<String>> whyNot,
+      final Consumer<String> entered,
+      final Consumer<String> closed) {
+    final JTextField words = new JTextField(text, 14);
+    words.getAccessibleContext().setAccessibleName("Name of the territory");
+    final JPopupMenu field = new JPopupMenu();
+    field.add(words);
+    OnTyping.attach(
+        words,
+        () -> {
+          final Optional<String> why = whyNot.apply(words.getText());
+          words.putClientProperty(
+              FlatClientProperties.OUTLINE,
+              why.isPresent() ? FlatClientProperties.OUTLINE_ERROR : null);
+          words.setToolTipText(why.orElse(null));
+        });
+    final boolean[] decided = new boolean[1];
+    words.addActionListener(
+        e -> {
+          if (whyNot.apply(words.getText()).isEmpty()) {
+            decided[0] = true;
+            field.setVisible(false);
+            entered.accept(words.getText());
+          }
+        });
+    words.registerKeyboardAction(
+        e -> {
+          decided[0] = true;
+          field.setVisible(false);
+        },
+        KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+        JComponent.WHEN_FOCUSED);
+    field.addPopupMenuListener(
+        new PopupMenuListener() {
+          @Override
+          public void popupMenuWillBecomeInvisible(final PopupMenuEvent e) {
+            if (!decided[0]) {
+              decided[0] = true;
+              closed.accept(words.getText());
+            }
+          }
+
+          @Override
+          public void popupMenuWillBecomeVisible(final PopupMenuEvent e) {}
+
+          @Override
+          public void popupMenuCanceled(final PopupMenuEvent e) {}
+        });
+    showPopupAt(field, onMap);
+    words.requestFocusInWindow();
   }
 
   /** The popup shown at the point of the map, the map scrolled so it is in view. */

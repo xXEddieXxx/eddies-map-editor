@@ -566,6 +566,193 @@ final class TerritoriesEditorTest {
     assertThat(project.getFiles().territoryAt(300, 55)).as("its land").contains("Territory 1");
   }
 
+  @DisplayName("Join, as in Draw: a click on a territory, then on the one it belongs to, makes"
+      + " them one; × (Stop) drops the first click, and Join stays on")
+  @Test
+  void joinMakesOneTerritoryOfTwoClicks() throws Exception {
+    // given
+    final MapProject project = givenPictureMap();
+    final List<String> seen = new ArrayList<>();
+    final List<Optional<String>> chosen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          final Runnable look = () -> seen.add(modeOn(map));
+          tool(map, "Join").doClick();
+          look.run();
+          editor.clickOnMap("Territory 2", new Point(300, 55));
+          look.run();
+          map.bannerButton().orElseThrow().doClick();
+          look.run();
+          editor.clickOnMap("Territory 2", new Point(300, 55));
+          editor.clickOnMap("Territory 1", new Point(100, 55));
+          look.run();
+          chosen.add(editor.chosenTerritory());
+        });
+
+    // then
+    assertThat(seen)
+        .as("heading | the pill's badge | the pill's way out: only a first click is left by Stop")
+        .containsExactly(
+            "Territories · join territories | Joins territories | no button",
+            "Territories · join territories | Joins territories | Stop",
+            "Territories · join territories | Joins territories | no button",
+            "Territories · join territories | Joins territories | no button");
+    assertThat(MapXml.territories(project.game()))
+        .as("the one clicked first is part of the other")
+        .contains("Territory 1")
+        .doesNotContain("Territory 2");
+    assertThat(project.getFiles().territoryAt(300, 55)).as("its land").contains("Territory 1");
+    assertThat(chosen).as("the keeper is chosen").containsExactly(Optional.of("Territory 1"));
+    project.undo();
+    assertThat(MapXml.territories(project.game())).as("one step").contains("Territory 2");
+  }
+
+  @DisplayName("Join keeps its first click when the second is the same territory or a sea zone,"
+      + " and drops it when that territory goes, eg by an undo")
+  @Test
+  void joinKeepsItsFirstClickUntilJoined() throws Exception {
+    // given
+    final MapProject project = givenPictureMap();
+    project.rename("Territory 4", "Delta");
+    final List<String> seen = new ArrayList<>();
+    final List<Optional<String>> chosen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          tool(map, "Join").doClick();
+          editor.clickOnMap("Delta", new Point(300, 165));
+          editor.clickOnMap("Delta", new Point(300, 165));
+          seen.add(modeOn(map));
+          editor.clickOnMap("Sea Zone 1", new Point(100, 260));
+          seen.add(modeOn(map));
+          project.undo();
+          editor.clickOnMap("Territory 1", new Point(100, 55));
+          chosen.add(editor.chosenTerritory());
+        });
+
+    // then
+    assertThat(seen)
+        .as("the first click still waits after itself and after sea")
+        .containsExactly(
+            "Territories · join territories | Joins territories | Stop",
+            "Territories · join territories | Joins territories | Stop");
+    assertThat(chosen)
+        .as("with its territory gone the next click is a first one again, which chooses")
+        .containsExactly(Optional.of("Territory 1"));
+    assertThat(MapXml.territories(project.game()))
+        .as("land and sea stay apart, nothing joined")
+        .contains("Territory 1", "Territory 4", "Sea Zone 1");
+  }
+
+  @DisplayName("Names, as in Draw: a click on a territory asks its name there; a name the map"
+      + " has or an empty one is refused with the reason, and Names stays on")
+  @Test
+  void namesRenameTheTerritoryClicked() throws Exception {
+    // given
+    final MapProject project = givenPictureMap();
+    final List<String> seen = new ArrayList<>();
+    final List<Optional<String>> why = new ArrayList<>();
+    final List<Optional<String>> chosen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          tool(map, "Names").doClick();
+          editor.clickOnMap("Territory 1", new Point(100, 55));
+          for (final String typed : List.of(" Territory 1 ", "Alpha", " ", "Territory 2", "A:B")) {
+            why.add(editor.whyNotName("Territory 1", typed));
+          }
+          editor.nameOnMap("Territory 1", " Alpha ");
+          chosen.add(editor.chosenTerritory());
+          editor.nameOnMap("Territory 3", "Territory 2");
+          editor.nameOnMap("Territory 1", "Gone");
+          seen.add(modeOn(map));
+        });
+
+    // then
+    assertThat(why.subList(0, 2))
+        .as("its own name and a free one are fine")
+        .containsOnly(Optional.empty());
+    assertThat(why.subList(2, 5))
+        .as("an empty name, another territory's and one with a colon each have a reason")
+        .allMatch(Optional::isPresent);
+    assertThat(seen)
+        .as("heading | the pill's badge | no way out: a tool that stays chosen")
+        .containsExactly("Territories · name territories | Names territories | no button");
+    assertThat(MapXml.territories(project.game()))
+        .as("renamed as typed, without the blanks; a taken name and a territory that is no more"
+            + " change nothing")
+        .contains("Alpha", "Territory 2", "Territory 3")
+        .doesNotContain("Territory 1", "Gone");
+    assertThat(chosen)
+        .as("the renamed territory stays chosen")
+        .containsExactly(Optional.of("Alpha"));
+    project.undo();
+    assertThat(MapXml.territories(project.game())).as("one step").contains("Territory 1");
+  }
+
+  @DisplayName("A click with Names or Join after a name typed in the panel finds the territory"
+      + " under its new name, and Join's first click goes along with a rename")
+  @Test
+  void clickAfterPendingRenameFindsTheTerritory() throws Exception {
+    // given
+    final MapProject project = givenPictureMap();
+    final List<Optional<String>> chosen = new ArrayList<>();
+
+    // when: "Beta" typed into the panel's Name field, not yet taken, then the click on the map;
+    // then Join's first click on it, "Gamma" typed in the panel, and the click on its keeper
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          editor.show("Territory 2");
+          tool(map, "Names").doClick();
+          find(editor.page(), JTextField.class, f -> "Territory 2".equals(f.getText()))
+              .setText("Beta");
+          editor.clickOnMap("Territory 2", new Point(300, 55));
+          chosen.add(editor.chosenTerritory());
+          tool(map, "Join").doClick();
+          editor.clickOnMap("Beta", new Point(300, 55));
+          find(editor.page(), JTextField.class, f -> "Beta".equals(f.getText())).setText("Gamma");
+          editor.clickOnMap("Territory 1", new Point(100, 55));
+          chosen.add(editor.chosenTerritory());
+        });
+
+    // then
+    assertThat(chosen)
+        .as("the territory at the click by the name it has now; then the keeper of the join")
+        .containsExactly(Optional.of("Beta"), Optional.of("Territory 1"));
+    assertThat(MapXml.territories(project.game()))
+        .as("the renamed territory, clicked first, became part of the one clicked second")
+        .contains("Territory 1")
+        .doesNotContain("Territory 2", "Beta", "Gamma");
+    assertThat(project.getFiles().territoryAt(300, 55)).as("its land").contains("Territory 1");
+  }
+
+  /** The map's heading, the pill's badge and the pill's way out, as a mode shows them. */
+  private static String modeOn(final MapView map) {
+    return map.headingText().orElse("")
+        + " | "
+        + map.bannerBadge().map(JLabel::getText).orElse("no pill")
+        + " | "
+        + map.bannerButton()
+            .map(b -> b.getAccessibleContext().getAccessibleName())
+            .orElse("no button");
+  }
+
   @DisplayName("Land the random start hands out says so under its owner; owned land does not")
   @Test
   void saysNeutralLandIsHandedOut() throws Exception {

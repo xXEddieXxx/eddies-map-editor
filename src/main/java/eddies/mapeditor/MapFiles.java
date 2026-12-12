@@ -903,6 +903,22 @@ record MapFiles(
    */
   Redrawn withBordersFrom(
       final BufferedImage image, final Rectangle region, final LongSupplier freeBytes) {
+    return withBordersFrom(image, region, List.of(), freeBytes);
+  }
+
+  /**
+   * As {@link #withBordersFrom(BufferedImage, Rectangle, LongSupplier)}, an area that reaches
+   * under what was drawn kept from a quarter of the least area ({@link
+   * MapPicture#detect(BufferedImage, Rectangle, Collection, Collection)}), so a small territory
+   * the map maker closed with lines is new, not a hole.
+   *
+   * @param drawn what each line drawn by hand covers, {@link MapProject#drawnLines}
+   */
+  Redrawn withBordersFrom(
+      final BufferedImage image,
+      final Rectangle region,
+      final Collection<? extends Shape> drawn,
+      final LongSupplier freeBytes) {
     final Set<String> near = new HashSet<>();
     final Rectangle box = new Rectangle(region);
     polygons.forEach(
@@ -923,7 +939,7 @@ record MapFiles(
       if (noRoom.isPresent()) {
         throw new IllegalStateException(noRoom.get());
       }
-      final DetectedMap found = MapPicture.detect(image, within, centers.values());
+      final DetectedMap found = MapPicture.detect(image, within, centers.values(), drawn);
       // an area beyond the region is the territory's it lies in, so a new one gets it as neighbour
       final Map<DetectedTerritory, String> others = new HashMap<>();
       final List<DetectedTerritory> areas = new ArrayList<>();

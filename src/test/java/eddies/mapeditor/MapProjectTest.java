@@ -3,6 +3,7 @@ package eddies.mapeditor;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import games.strategy.triplea.attachments.RulesAttachment;
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
@@ -1091,6 +1092,93 @@ final class MapProjectTest {
                 assertThat(area.outlines().getFirst().getBounds().getMaxY())
                     .as("its bottom on the line above the sea")
                     .isGreaterThan(215));
+  }
+
+  @DisplayName("A small area closed by a line drawn by hand becomes a territory on a big map")
+  @Test
+  void keepsSmallAreaDrawnByHand() {
+    // given a map of 6000 x 1000, where an area under 300 px counts as a gap, and two loops drawn
+    // by hand: one around about 120 px, one around about 50 px
+    final MapProject project = givenBigMapOfTwo();
+    project.drawBorder(givenLoop(500, 14));
+    project.drawBorder(givenLoop(700, 10));
+    final MapFiles from = project.getFiles();
+    final Rectangle region = project.drawnRegion().orElseThrow();
+
+    // when
+    final Redrawn unknowing = from.withBordersFrom(from.picture().orElseThrow(), region);
+    final Redrawn redrawn =
+        from.withBordersFrom(
+            from.picture().orElseThrow(), region, project.drawnLines(), () -> Long.MAX_VALUE);
+
+    // then
+    assertThat(unknowing.added())
+        .as("without the lines both are gaps, as in a new picture")
+        .isEmpty();
+    assertThat(redrawn.added())
+        .as("the area the map maker closed, not left as a hole in the territory around it;"
+            + " the one under a quarter of the least area still a gap, as a letter's hole is")
+        .singleElement()
+        .satisfies(
+            area ->
+                assertThat(area.outlines().getFirst().getBounds())
+                    .as("inside the bigger loop")
+                    .matches(new Rectangle(495, 495, 25, 25)::contains));
+  }
+
+  @DisplayName("Only lines drawn on a map with territories keep small areas")
+  @Test
+  void onlyDrawnLinesKeepSmallAreas() {
+    // given
+    final MapProject erased = givenBigMapOfTwo();
+    final MapProject drawing = MapProject.newEmpty();
+    drawing.loadPicture(givenBigPicture());
+
+    // when
+    erased.eraseBorders(List.of(new Point(3000, 400), new Point(3000, 600)), 9);
+    drawing.drawBorder(givenLoop(500, 14));
+
+    // then
+    assertThat(erased.drawnStrokes()).as("the eraser's stroke is kept").isNotEmpty();
+    assertThat(erased.drawnLines()).as("an erased line closes nothing").isEmpty();
+    assertThat(drawing.drawnStrokes()).as("the loop's stroke is kept").isNotEmpty();
+    assertThat(drawing.drawnLines())
+        .as("a map being drawn shows its areas by the least area alone")
+        .isEmpty();
+  }
+
+  private static MapProject givenBigMapOfTwo() {
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = givenBigPicture();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    return project;
+  }
+
+  /** White land of 6000 x 1000 in a frame, parted by a line down its middle. */
+  private static BufferedImage givenBigPicture() {
+    final BufferedImage picture = new BufferedImage(6000, 1000, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D graphics = picture.createGraphics();
+    graphics.setColor(Color.WHITE);
+    graphics.fillRect(0, 0, 6000, 1000);
+    graphics.setColor(Color.BLACK);
+    graphics.setStroke(new BasicStroke(3));
+    graphics.drawRect(1, 1, 5997, 997);
+    graphics.drawLine(3000, 0, 3000, 1000);
+    graphics.dispose();
+    return picture;
+  }
+
+  /** A closed square line with its top left corner at x, 500. */
+  private static MapProject.BorderLine givenLoop(final int x, final int side) {
+    return new MapProject.BorderLine(
+        List.of(
+            new Point(x, 500),
+            new Point(x + side, 500),
+            new Point(x + side, 500 + side),
+            new Point(x, 500 + side),
+            new Point(x, 500)),
+        3,
+        Color.BLACK);
   }
 
   @DisplayName("A new area made where borders were drawn connects to a territory beyond them")

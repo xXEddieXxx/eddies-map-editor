@@ -30,8 +30,8 @@ chosen territory in place of the list.
     4. A brush stays chosen, as a tool in Draw does: press **Select** or Esc to end painting.
        Esc during a drag first drops that stroke.
 
-    ![The map's toolbar: Territories and what it does, Select, Paint, Places, Borders, Reshape, View and the map picture menu](img/territories-paint.png#only-light){ .wide }
-    ![The map's toolbar: Territories and what it does, Select, Paint, Places, Borders, Reshape, View and the map picture menu](img/territories-paint-dark.png#only-dark){ .wide }
+    ![The map's toolbar: Territories and what it does, Select, Paint, Places, Borders, Reshape, Join, Names, View and the map picture menu](img/territories-paint.png#only-light){ .wide }
+    ![The map's toolbar: Territories and what it does, Select, Paint, Places, Borders, Reshape, Join, Names, View and the map picture menu](img/territories-paint-dark.png#only-dark){ .wide }
 
     !!! tip
         To paint units, choose a territory that has them first: Paint ▾ › Units then offers
@@ -101,7 +101,8 @@ chosen territory in place of the list.
        to it, for example the islands of a group. The pill's **×** (Stop) or Esc ends. For land, a click on an
        island the picture shows in a sea zone, one that is no territory of its own, adds the
        island to it, connected to that sea zone.
-    4. To make it part of another, press **Merge into…** and choose the other territory.
+    4. To make it part of another, press **Merge into…** and choose the other territory, or
+       press **Join** above the map, click it, then click the other territory.
 
     !!! tip
         Land and sea cannot be merged; an island in a sea zone can be added to land.
@@ -124,10 +125,10 @@ chosen territory in place of the list.
       for the value. See Paint in [Menus](menus.md). **Select** or Esc ends it.
     - The pill over the map says what a mode does: a badge, eg **Paints owner**, **Edit mode**
       or **Edits the picture**, a sentence and the mode's fields. A brush has no button there.
-      A mode that must be left has a small **×** (Stop), as Esc: Borders, merging, moving
-      places, decorations, Connections' connecting. Where something is previewed there is
-      **Apply** and **Cancel** (Reshape) or **Cancel** (Split). While you follow a step of
-      Home's guide, the step and how far it is stand in the pill's first line, with **Next**.
+      A mode that must be left has a small **×** (Stop), as Esc: Borders, merging, moving places,
+      decorations, Join's first click, Connections' connecting. Where something is previewed
+      there is **Apply** and **Cancel** (Reshape) or **Cancel** (Split). While you follow a step
+      of Home's guide, the step and how far it is stand in the pill's first line, with **Next**.
     - **View: Game ▾** and the map picture menu stand at the row's right end. **View** switches
       the colouring: Game, Owners, Political, Values. See View in [Menus](menus.md). While
       Borders or Reshape is on they make room for its tools.
@@ -142,6 +143,11 @@ chosen territory in place of the list.
     - **Reshape** paints the chosen territory over its neighbours with its Brush, Bucket or
       Polygon; **Apply** in the pill moves the borders, **Cancel** drops the painting.
       Off until a territory is chosen.
+    - **Join**, as in [Draw](draw.md): click an island or territory, then the territory it
+      belongs to. They become one territory. The territory clicked second keeps its owner,
+      units and settings; what the first has goes, asked before. Esc drops the first click.
+    - **Names**, as in Draw: click a territory and type its name in the small field there.
+      Enter takes it, Esc closes the field.
     - The zoom floats at the map's bottom right: **−**, the zoom in percent, **+**: zoom out
       and in; Ctrl+wheel does the same, a click on the percent goes to 100 %.
     - **Fit the map (Ctrl+0)**, beside them, shows the whole map. A drag on the grey ground

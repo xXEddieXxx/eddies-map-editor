@@ -838,6 +838,11 @@ final class MapProject {
     return true;
   }
 
+  /** Why {@link #rename} refuses the name for the territory, empty if it takes it. */
+  Optional<String> whyNotRenamed(final String old, final String renamed) {
+    return whyNotRenamed(game(), old, renamed);
+  }
+
   /** Why the territory may not take the name, empty if it may. */
   private static Optional<String> whyNotRenamed(
       final Game game, final String old, final String renamed) {
@@ -2413,6 +2418,21 @@ final class MapProject {
    */
   List<Stroke> drawnStrokes() {
     return current.drawn().map(Drawn::strokes).orElse(List.of());
+  }
+
+  /**
+   * What each line drawn into the picture since territories were last made covers, a little wider
+   * than drawn, so Make territories keeps a small area they close; none of a stroke that erased,
+   * painted or moved, and none while the map has no territories, where Draw shows the areas Done
+   * will make by the least area alone ({@link DrawAreas}).
+   */
+  List<Area> drawnLines() {
+    return getFiles().hasOutlines()
+        ? drawnStrokes().stream()
+            .filter(stroke -> stroke.kind() == Kind.DRAWN)
+            .map(Stroke::area)
+            .toList()
+        : List.of();
   }
 
   /** What is drawn with this. */
