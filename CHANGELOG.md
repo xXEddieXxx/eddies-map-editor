@@ -3,7 +3,23 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.0
+## 0.3.1
+
+Territories catches up with Draw.
+
+### Changed
+
+- **Join and Names in Territories**, as in Draw, beside Reshape. *Join*: click an island or
+  territory, then the territory it belongs to. *Names*: click a territory and type its name
+  there.
+
+### Fixed
+
+- **A small territory drawn with Borders is made.** On a big map, *Make territories* took a
+  small area closed by your lines for a gap: the borders around it changed and it stayed a
+  hole. Now it becomes a territory.
+
+## 0.3.0 · 2026-12-11
 
 Drawing a map from nothing, a tutorial in two parts and one look for the whole editor. A test
 version: not final yet, feedback is welcome.
@@ -51,9 +67,6 @@ version: not final yet, feedback is welcome.
   mode that must be left has a small × (Stop); a preview has Apply and Cancel. No more Done
   buttons above the map.
 - **Paint ▾** has a paint roller and says what it paints, eg *Paint: Owner ▾*.
-- **Join and Names in Territories**, as in Draw, beside Reshape. *Join*: click an island or
-  territory, then the territory it belongs to. *Names*: click a territory and type its name
-  there.
 - **New icons** for the map's tools, from the Lucide set (ISC licence).
 - **Done's dialog** on a new map counts what it makes in one line and lists land and sea zones
   apart; a new prefix renames the numbered sea zones at once.
@@ -69,9 +82,6 @@ version: not final yet, feedback is welcome.
   by a relief just made; before, the relief showed only in step 5.
 - **A grid for a side the sheet lacks says so** instead of showing an empty map.
 - **Esc with a brush of Paint** goes back to Select again.
-- **A small territory drawn with Borders is made.** On a big map, *Make territories* took a
-  small area closed by your lines for a gap: the borders around it changed and it stayed a
-  hole. Now it becomes a territory.
 
 ## 0.2.11
 
