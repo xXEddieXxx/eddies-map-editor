@@ -19,6 +19,7 @@ import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
@@ -46,9 +47,11 @@ import javax.swing.Timer;
 
 /**
  * Draw's *A base map…*: where the borders come from (Natural Earth's countries built
- * in, or a GeoJSON file and which property names them), the area of the world, the projection, the
- * countries in the area to draw, previewed on the sheet's shape, and what to draw of them. An SVG
- * file is flat: its shapes are fitted into the sheet whole, the area and the projection off.
+ * in, its states and provinces or the world in a year of history, loaded from the net when chosen
+ * and kept ({@link BaseMaps}), or a GeoJSON file and which property names them), the area of the
+ * world, the projection, the countries in the area to draw, previewed on the sheet's shape, and
+ * what to draw of them. An SVG file is flat: its shapes are fitted into the sheet whole, the area
+ * and the projection off.
  */
 final class GeoDialog {
   private static final int PREVIEW_WIDTH = 360;
@@ -57,8 +60,14 @@ final class GeoDialog {
   private final Dimension sheet;
   private final Component parent;
   private final Supplier<Optional<Path>> chooseFile;
+  private final BaseMaps baseMaps;
   private final JPanel content = new JPanel();
   private final JRadioButton builtIn = new JRadioButton("Natural Earth countries (built in)");
+  private final JRadioButton states =
+      new JRadioButton("States and provinces (Natural Earth, loaded once)");
+  private final JRadioButton year = new JRadioButton("The world in the year");
+  private final JComboBox<BaseMaps.Year> years =
+      new JComboBox<>(BaseMaps.YEARS.toArray(BaseMaps.Year[]::new));
   private final JRadioButton fromFile = new JRadioButton("GeoJSON or SVG file:");
   private final JLabel fileName = Theme.newSecondaryLabel("none chosen");
   private final JComboBox<String> nameKey = new JComboBox<>();
@@ -74,16 +83,29 @@ final class GeoDialog {
   private final JCheckBox territories = new JCheckBox("Countries as territories", true);
   private final Preview preview = new Preview();
   private final JButton choose = new JButton("Choose…");
+  private final JButton allIn = new JButton("All in the area");
+  private final JButton none = new JButton("None");
   private final JProgressBar reading = new JProgressBar();
   private Optional<GeoData.FileRead> file = Optional.empty();
+  // the source taken: the one whose countries are listed, or are loading or were not loaded
+  private JRadioButton source = builtIn;
+  // counts the sources taken, so a base map that comes late from the net is not
+  private int taken;
+  // the list's place says that a base map is loading or was not loaded
+  private boolean noticed;
+  // the base map of the net that is listed or loading, so it is not loaded again; none once it
+  // was not loaded or is no longer waited for
+  private Optional<BaseMaps.Source> shown = Optional.empty();
   // the source's countries, and those with a part in the area, cut to it
   private List<Country> all = GeoData.builtIn();
   private List<Country> inArea = List.of();
   private Dialogs.Ticks ticks = Dialogs.newTicks(List.of(), Map.of(), List.of());
-  // the names the boxes show, so they are made anew only when that changes
-  private List<String> listed = List.of();
+  // the names the boxes show, so they are made anew only when that changes; none: make them
+  private Optional<List<String>> listed = Optional.empty();
   // the area typed is taken a moment after the last change, not at every step of a spinner
   private final Timer pause = new Timer(300, e -> refresh());
+  // a year is loaded a moment after the last one chosen, not each one passed with the keys
+  private final Timer yearPause = new Timer(300, e -> loadYear());
   // by name, so a country stays unticked when the area changes
   private final Set<String> unticked = new HashSet<>();
   private boolean setting;
@@ -92,21 +114,29 @@ final class GeoDialog {
   /**
    * @param sheet the map's size, whose shape the area is fitted into
    * @param chooseFile asks for a GeoJSON or SVG file
+   * @param baseMaps loads and keeps the base maps of the net
    */
   GeoDialog(
       final Component parent,
       final Dimension sheet,
-      final Supplier<Optional<Path>> chooseFile) {
+      final Supplier<Optional<Path>> chooseFile,
+      final BaseMaps baseMaps) {
     this.parent = parent;
     this.sheet = new Dimension(sheet);
     this.chooseFile = chooseFile;
+    this.baseMaps = baseMaps;
     content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
     content.setOpaque(false);
     final ButtonGroup sources = new ButtonGroup();
-    sources.add(builtIn);
-    sources.add(fromFile);
+    List.of(builtIn, states, year, fromFile).forEach(sources::add);
     builtIn.setSelected(true);
     builtIn.addActionListener(e -> useBuiltIn());
+    states.addActionListener(e -> useStates());
+    year.addActionListener(e -> loadYear());
+    years.setSelectedItem(new BaseMaps.Year("1914"));
+    years.getAccessibleContext().setAccessibleName("Year");
+    yearPause.setRepeats(false);
+    years.addActionListener(e -> yearChosen());
     fromFile.addActionListener(e -> useFile());
     choose.setToolTipText(
         "A GeoJSON FeatureCollection of polygons in longitude and latitude, or an SVG file, whose"
@@ -120,11 +150,26 @@ final class GeoDialog {
             readCountries();
           }
         });
-    content.add(row(new JLabel("Source"), builtIn));
+    final JComponent sourceLabel =
+        Help.with(
+            new JLabel("Source"),
+            "Natural Earth's countries of today come with the editor. Its states and provinces"
+                + " (public domain, about 41 MB) and the world in a year of history (the project"
+                + " historical-basemaps, GPL 3, 1 to 4 MB a year) are loaded from the net when"
+                + " you first choose them and kept in the editor's folder Base maps, so the next"
+                + " time needs no net. A year's borders are approximate: check them, and name"
+                + " historical-basemaps in the notes of a map you make from one. Or choose a"
+                + " GeoJSON or SVG file of your own.");
+    content.add(row(sourceLabel, builtIn));
+    // the other sources under the first
+    final Supplier<Component> indent =
+        () -> Box.createHorizontalStrut(sourceLabel.getPreferredSize().width);
+    content.add(row(indent.get(), states));
+    content.add(row(indent.get(), year, years));
     reading.setIndeterminate(true);
     reading.setVisible(false);
-    content.add(row(Box.createHorizontalStrut(0), fromFile, choose, fileName, reading));
-    content.add(row(Box.createHorizontalStrut(0), Theme.newSecondaryLabel("Names from"), nameKey));
+    content.add(row(indent.get(), fromFile, choose, fileName, reading));
+    content.add(row(indent.get(), Theme.newSecondaryLabel("Names from"), nameKey));
     preset.addActionListener(e -> usePreset((Preset) preset.getSelectedItem()));
     content.add(
         row(
@@ -162,9 +207,7 @@ final class GeoDialog {
     left.setOpaque(false);
     left.add(stack, BorderLayout.NORTH);
     middle.add(left, BorderLayout.WEST);
-    final JButton allIn = new JButton("All in the area");
     allIn.addActionListener(e -> tickAll(true));
-    final JButton none = new JButton("None");
     Theme.setTertiaryButtonStyle(none);
     none.addActionListener(e -> tickAll(false));
     final JPanel countries = new JPanel(new BorderLayout(0, Theme.GAP_XS));
@@ -211,9 +254,12 @@ final class GeoDialog {
     changed = run;
   }
 
-  /** Whether there is something to draw: a country ticked and a part chosen. */
+  /**
+   * Whether there is something to draw: a country ticked and a part chosen, and no other year
+   * chosen that is about to be loaded.
+   */
   boolean isValid() {
-    return !ticked().isEmpty() && !parts().isEmpty();
+    return !yearPause.isRunning() && !ticked().isEmpty() && !parts().isEmpty();
   }
 
   /** The countries ticked, cut to the area, where they go on the sheet and what to draw. */
@@ -226,7 +272,8 @@ final class GeoDialog {
         ticked(),
         fit(),
         parts(),
-        all == GeoData.builtIn() ? GeoData.Source.BUILT_IN : GeoData.Source.FILE);
+        // only a file's borders are laid onto each other's lines; a year's come out worse so
+        source == fromFile ? GeoData.Source.FILE : GeoData.Source.BUILT_IN);
   }
 
   /** The area, eg for a test; its projection is the preset's. */
@@ -271,7 +318,7 @@ final class GeoDialog {
 
   /** The area around a flat drawing, while an SVG file is the source. */
   private Optional<Extent> flat() {
-    return all == GeoData.builtIn() ? Optional.empty() : file.flatMap(GeoData.FileRead::flat);
+    return source == fromFile ? file.flatMap(GeoData.FileRead::flat) : Optional.empty();
   }
 
   private Extent extent() {
@@ -291,9 +338,124 @@ final class GeoDialog {
   }
 
   private void useBuiltIn() {
-    nameKey.setEnabled(false);
+    switchTo(builtIn);
     all = GeoData.builtIn();
     refresh();
+  }
+
+  /** The states and provinces as the source, eg for a test. */
+  void useStates() {
+    load(states, BaseMaps.STATES);
+  }
+
+  /** The world in the year as the source, at once, eg for a test. */
+  void useYear(final BaseMaps.Year chosen) {
+    years.setSelectedItem(chosen);
+    loadYear();
+  }
+
+  /**
+   * A year chosen is the source chosen, a moment after the last one, so not every year passed
+   * with the arrow keys or typed through is loaded; the year listed already is left as it is.
+   */
+  private void yearChosen() {
+    if (shown.filter(yearInList()::equals).isPresent()) {
+      yearPause.stop();
+    } else {
+      yearPause.restart();
+    }
+    changed.run();
+  }
+
+  private void loadYear() {
+    load(year, yearInList());
+  }
+
+  private BaseMaps.Source yearInList() {
+    return ((BaseMaps.Year) years.getSelectedItem()).source();
+  }
+
+  /**
+   * A base map of the net as the source: read from the editor's folder or loaded into it in the
+   * background, the list's place saying so; listed unless another source was taken meanwhile.
+   * Not loaded, the list stays empty, so nothing is drawn, and the line says why, with Try again.
+   * The one listed or loading already is not loaded again.
+   */
+  private void load(final JRadioButton chosen, final BaseMaps.Source wanted) {
+    yearPause.stop();
+    chosen.setSelected(true);
+    if (shown.filter(wanted::equals).isPresent()) {
+      changed.run();
+      return;
+    }
+    switchTo(chosen);
+    shown = Optional.of(wanted);
+    all = List.of();
+    final int mine = taken;
+    final JProgressBar loading = new JProgressBar();
+    loading.setIndeterminate(true);
+    // short, so the line beside it is read whole
+    loading.setPreferredSize(new Dimension(60, loading.getPreferredSize().height));
+    notice(
+        baseMaps.isKept(wanted)
+            ? "Reading " + wanted.title() + "…"
+            : "Loading " + wanted.title() + " (" + wanted.size() + ")…",
+        loading);
+    new SwingWorker<List<Country>, Void>() {
+      @Override
+      protected List<Country> doInBackground() throws IOException {
+        return baseMaps.load(wanted);
+      }
+
+      @Override
+      protected void done() {
+        if (mine != taken) {
+          return;
+        }
+        try {
+          all = get();
+          noticed = false;
+          refresh();
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+        } catch (final ExecutionException e) {
+          final JButton again = new JButton("Try again");
+          again.addActionListener(pressed -> load(chosen, wanted));
+          final Optional<String> why = Optional.ofNullable(e.getCause()).map(Throwable::getMessage);
+          shown = Optional.empty();
+          notice("Not loaded: " + why.orElse("no answer"), again);
+        }
+      }
+    }.execute();
+  }
+
+  /** One line where the countries are listed, the list empty: the text, cut where too long. */
+  private void notice(final String text, final Component after) {
+    noticed = true;
+    listed = Optional.empty();
+    ticks = Dialogs.newTicks(List.of(), Map.of(), List.of());
+    final JLabel label = Theme.newSecondaryLabel(text);
+    label.setToolTipText(text);
+    final JPanel line = new JPanel(new BorderLayout(Theme.GAP_S, 0));
+    line.setOpaque(false);
+    line.add(label, BorderLayout.CENTER);
+    line.add(after, BorderLayout.EAST);
+    countriesBox.removeAll();
+    countriesBox.add(line, BorderLayout.NORTH);
+    countriesBox.revalidate();
+    countriesBox.repaint();
+    refresh();
+  }
+
+  /** The source whose countries are listed from now on; one still loading is not taken later. */
+  private void switchTo(final JRadioButton chosen) {
+    // a year still waiting to load is not wanted once another source is
+    yearPause.stop();
+    source = chosen;
+    taken++;
+    noticed = false;
+    shown = Optional.empty();
+    nameKey.setEnabled(false);
   }
 
   private void useFile() {
@@ -309,13 +471,22 @@ final class GeoDialog {
    * room for it; its name property guessed. Not read, the source stays.
    */
   private void chooseAndRead() {
+    // nor while the file is chosen, or after it does not read
+    yearPause.stop();
     final Optional<Path> chosen = chooseFile.get();
     if (chosen.isEmpty()) {
-      (all == GeoData.builtIn() ? builtIn : fromFile).setSelected(true);
+      source.setSelected(true);
       return;
     }
     // chosen, the file is the source; switched back while it reads, it is not taken
     fromFile.setSelected(true);
+    // nor is a base map still loading listed under it when it comes: loaded again if the file is
+    // not read
+    final Optional<BaseMaps.Source> waitedFor = noticed ? shown : Optional.empty();
+    if (waitedFor.isPresent()) {
+      taken++;
+      shown = Optional.empty();
+    }
     final long free = MapFiles.freeMemory();
     choose.setEnabled(false);
     reading.setVisible(true);
@@ -331,14 +502,17 @@ final class GeoDialog {
         reading.setVisible(false);
         try {
           final GeoData.FileRead read = get();
-          // switched back to the built-in countries meanwhile: the file is not taken
+          // switched back to another source meanwhile: the file is not taken
           if (fromFile.isSelected()) {
             take(chosen.get(), read);
           }
         } catch (final InterruptedException e) {
           Thread.currentThread().interrupt();
         } catch (final ExecutionException e) {
-          (all == GeoData.builtIn() ? builtIn : fromFile).setSelected(true);
+          source.setSelected(true);
+          if (noticed && shown.isEmpty()) {
+            waitedFor.ifPresent(wanted -> load(source, wanted));
+          }
           Dialogs.warn(
               parent,
               "A base map",
@@ -364,6 +538,7 @@ final class GeoDialog {
   }
 
   private void readCountries() {
+    switchTo(fromFile);
     nameKey.setEnabled(file.isPresent());
     file.ifPresent(
         read ->
@@ -387,14 +562,14 @@ final class GeoDialog {
 
   private void showCountries() {
     final List<String> inAreaNow = countriesInArea();
-    if (inAreaNow.equals(listed)) {
+    if (noticed || listed.filter(inAreaNow::equals).isPresent()) {
       countTicked();
       return;
     }
-    listed = inAreaNow;
+    listed = Optional.of(inAreaNow);
     ticks =
         Dialogs.newTicks(
-            listed, Map.of(), listed.stream().filter(n -> !unticked.contains(n)).toList());
+            inAreaNow, Map.of(), inAreaNow.stream().filter(n -> !unticked.contains(n)).toList());
     for (final JCheckBox box : ticks.boxes()) {
       box.addActionListener(
           e -> {
@@ -428,18 +603,19 @@ final class GeoDialog {
   private void countTicked() {
     final int leftOut =
         file.filter(read -> flat().isPresent()).map(GeoData.FileRead::leftOut).orElse(0);
+    final String count = ticked().size() + " of " + inArea.size();
     countLine.setText(
         !extent().isValid()
             ? "West must be less than east, south less than north"
-            : flat().isEmpty()
-                ? ticked().size() + " of " + inArea.size() + " countries in the area"
-                : ticked().size()
-                    + " of "
-                    + inArea.size()
-                    + " shapes"
-                    + (leftOut > 0 ? " · " + leftOut + " left out" : ""));
+            : noticed
+                ? " "
+                : flat().isEmpty()
+                    ? count + (source == states ? " regions" : " countries") + " in the area"
+                    : count + " shapes" + (leftOut > 0 ? " · " + leftOut + " left out" : ""));
     countLine.setToolTipText(
         leftOut > 0 ? "Left out: shapes without a fill, open lines and what does not read" : null);
+    allIn.setEnabled(!noticed);
+    none.setEnabled(!noticed);
     preview.repaint();
     changed.run();
   }
@@ -473,6 +649,11 @@ final class GeoDialog {
 
   /** The area's countries on the sheet's shape, those ticked as land. */
   private final class Preview extends JComponent {
+    // the outlines painted last, kept while the countries and the fit stay: a tick paints again
+    private List<Country> outlined = List.of();
+    private Optional<Fit> outlinedOn = Optional.empty();
+    private List<Path2D> outlines = List.of();
+
     @Override
     public Dimension getPreferredSize() {
       final double high = (double) PREVIEW_WIDTH * sheet.height / Math.max(1, sheet.width);
@@ -483,18 +664,30 @@ final class GeoDialog {
               PREVIEW_MOST_HEIGHT);
     }
 
+    /** The countries' outlines on the preview, made anew only for other countries or fit. */
+    private List<Path2D> outlines() {
+      final Optional<Fit> fit =
+          extent().isValid()
+              ? Optional.of(Fit.of(extent(), projectionUsed(), getPreferredSize()))
+              : Optional.empty();
+      if (outlined != inArea || !outlinedOn.equals(fit)) {
+        outlined = inArea;
+        outlinedOn = fit;
+        outlines = fit.map(on -> GeoDialog.outlines(inArea, on)).orElse(List.of());
+      }
+      return outlines;
+    }
+
     @Override
     protected void paintComponent(final Graphics graphics) {
-      final Dimension size = getPreferredSize();
-      paintCountries(
-          graphics,
-          size,
-          inArea,
-          extent().isValid()
-              ? Optional.of(Fit.of(extent(), projectionUsed(), size))
-              : Optional.empty(),
-          unticked::contains);
+      final List<Path2D> shapes = outlines();
+      paintOutlines(graphics, getPreferredSize(), outlined, shapes, unticked::contains);
     }
+  }
+
+  /** The preview's outlines, eg for a test. */
+  List<Path2D> previewOutlines() {
+    return preview.outlines();
   }
 
   /**
@@ -507,26 +700,45 @@ final class GeoDialog {
       final List<Country> countries,
       final Optional<Fit> fit,
       final Predicate<String> leftOut) {
+    final List<Path2D> shapes = fit.map(on -> outlines(countries, on)).orElse(List.of());
+    paintOutlines(graphics, size, countries, shapes, leftOut);
+  }
+
+  /** Each country's outline as fitted, in their order. */
+  private static List<Path2D> outlines(final List<Country> countries, final Fit fit) {
+    final List<Path2D> outlines = new ArrayList<>();
+    for (final Country country : countries) {
+      final Path2D shape = new Path2D.Float(Path2D.WIND_EVEN_ODD);
+      country.polygons().forEach(p -> p.forEach(ring -> add(shape, ring, fit)));
+      outlines.add(shape);
+    }
+    return outlines;
+  }
+
+  /**
+   * @param outlines the countries' outlines, in their order; none paints the sea alone
+   */
+  private static void paintOutlines(
+      final Graphics graphics,
+      final Dimension size,
+      final List<Country> countries,
+      final List<Path2D> outlines,
+      final Predicate<String> leftOut) {
     final Graphics2D g = (Graphics2D) graphics.create();
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
     g.setColor(MapCanvas.SEA);
     g.fillRect(0, 0, size.width, size.height);
-    fit.ifPresent(
-        on -> {
-          g.setStroke(new BasicStroke(0.6f));
-          for (final Country country : countries) {
-            final Path2D shape = new Path2D.Float(Path2D.WIND_EVEN_ODD);
-            country.polygons().forEach(p -> p.forEach(ring -> add(shape, ring, on)));
-            if (!leftOut.test(country.name())) {
-              g.setColor(MapCanvas.LAND);
-              g.fill(shape);
-              g.setColor(Color.DARK_GRAY);
-            } else {
-              g.setColor(Color.GRAY);
-            }
-            g.draw(shape);
-          }
-        });
+    g.setStroke(new BasicStroke(0.6f));
+    for (int i = 0; i < outlines.size(); i++) {
+      if (!leftOut.test(countries.get(i).name())) {
+        g.setColor(MapCanvas.LAND);
+        g.fill(outlines.get(i));
+        g.setColor(Color.DARK_GRAY);
+      } else {
+        g.setColor(Color.GRAY);
+      }
+      g.draw(outlines.get(i));
+    }
     g.setColor(Color.DARK_GRAY);
     g.drawRect(0, 0, size.width - 1, size.height - 1);
     g.dispose();

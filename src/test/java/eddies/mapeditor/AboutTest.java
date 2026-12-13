@@ -57,6 +57,21 @@ class AboutTest {
         .contains("Lucide ›");
   }
 
+  @Test
+  @DisplayName("About names the sources of a base map's borders, each with its licence and link")
+  void namesTheBaseMapsSources() {
+    // when
+    final List<String> texts = texts(About.content(null));
+
+    // then
+    assertThat(String.join("\n", texts))
+        .as("Natural Earth, and historical-basemaps for the world in a year")
+        .contains("Natural Earth, public domain")
+        .contains("Natural Earth ›")
+        .contains("historical-basemaps, GPL 3")
+        .contains("historical-basemaps ›");
+  }
+
   private static List<String> texts(final Container container) {
     final List<String> texts = new ArrayList<>();
     for (final var child : container.getComponents()) {

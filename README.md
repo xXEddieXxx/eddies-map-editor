@@ -94,8 +94,9 @@ a lesson; it ends with what a playable game needs and what your map has of it.
   Trace a real map: a reference picture shows see-through over the sheet, moved and scaled
   on the map, and never goes into the map; click its countries to take them as land and
   borders. Or start from a base map: *A base map…* (also a choice of Draw a map) paints the
-  countries of an area (Natural Earth's built in, any GeoJSON file, or the shapes of an SVG
-  file) as land with their
+  countries of an area (Natural Earth's built in; its states and provinces or the world in a
+  year of history, 123000 BC to 2012, loaded from the net when chosen; any GeoJSON file, or the
+  shapes of an SVG file) as land with their
   borders as lines and their names, for Done to make territories of. Or copy territories from
   another TripleA map: *Another TripleA map…* brings their part of its picture, their borders
   and names.

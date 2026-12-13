@@ -419,7 +419,9 @@ final class SvgDataTest {
     // when
     SwingUtilities.invokeAndWait(
         () -> {
-          dialog[0] = new GeoDialog(null, new Dimension(4000, 3000), Optional::empty);
+          dialog[0] =
+              new GeoDialog(
+                  null, new Dimension(4000, 3000), Optional::empty, BaseMapsTest.givenNoNet());
           dialog[0].take(Path.of("map.svg"), read);
         });
     final GeoData.Request request = dialog[0].request();
@@ -434,8 +436,8 @@ final class SvgDataTest {
         .noneMatch(Component::isEnabled);
     assertThat(allOf(dialog[0].content(), JComboBox.class))
         .extracting(Component::isEnabled)
-        .as("Names from on; the area's preset and the projection off")
-        .containsExactly(true, false, false);
+        .as("the year and Names from on; the area's preset and the projection off")
+        .containsExactly(true, true, false, false);
     assertThat(request.source())
         .as("laid onto each other's lines as a file's")
         .isEqualTo(GeoData.Source.FILE);

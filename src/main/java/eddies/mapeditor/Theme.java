@@ -383,6 +383,22 @@ class Theme {
     }
   }
 
+  /**
+   * One of a few choices shown as equal buttons side by side, eg a base map's borders and area:
+   * the chosen one on the map tools' selection color with an accent line around it, in light and
+   * dark alike.
+   */
+  static void setChoiceStyle(final AbstractButton button) {
+    button.putClientProperty(
+        FlatClientProperties.STYLE,
+        "selectedBackground: $Editor.mapToolSelected;"
+            + " selectedForeground: $Editor.mapToolSelectedText;"
+            + " selectedBorderColor: $Component.accentColor;"
+            + " hoverSelectedBorderColor: $Component.accentColor;"
+            + " focusedSelectedBorderColor: $Component.accentColor;"
+            + " margin: 2,10,2,10");
+  }
+
   /** A small action in a row or list, eg Show or Rename: text in the accent color. */
   static void setTertiaryButtonStyle(final AbstractButton button) {
     setBorderlessButtonStyle(button);

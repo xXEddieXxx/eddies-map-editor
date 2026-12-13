@@ -2,21 +2,35 @@ package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.AWTEvent;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.EventQueue;
 import java.awt.Graphics2D;
 import java.awt.Point;
+import java.awt.Toolkit;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.AbstractButton;
+import javax.swing.JDialog;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -284,17 +298,21 @@ final class NewMapWizardTest {
     // given a read of the countries that failed
     final NewMapWizard wizard = givenDrawWizard();
     wizard.countries =
-        java.util.concurrent.CompletableFuture.failedFuture(new OutOfMemoryError("Java heap space"));
+        CompletableFuture.failedFuture(new OutOfMemoryError("Java heap space"));
 
     // when
-    javax.swing.SwingUtilities.invokeAndWait(wizard.baseMap::doClick);
-    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(wizard.baseMap::doClick);
+    SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(() -> {});
+    final int events = new CountingQueue().countFor(300);
 
     // then
     assertThat(wizard.baseMapLine.getText())
         .as("said why, not reading forever")
         .contains("The built-in countries did not read: Java heap space");
     assertThat(wizard.next.isEnabled()).as("no Create without countries").isFalse();
+    assertThat(wizard.tryAgain.isVisible()).as("Try again only loads from the net").isFalse();
+    assertThat(events).as("Swing idle, not told of the failure again and again").isLessThan(50);
   }
 
   @DisplayName("Base map: countries read late change nothing once another start is chosen")
@@ -302,10 +320,10 @@ final class NewMapWizardTest {
   void lateCountriesLeaveOtherStart() throws Exception {
     // given Base map chosen while the countries are still read, then Blank sheet
     final NewMapWizard wizard = givenDrawWizard();
-    final java.util.concurrent.CompletableFuture<List<GeoData.Country>> reading =
-        new java.util.concurrent.CompletableFuture<>();
+    final CompletableFuture<List<GeoData.Country>> reading =
+        new CompletableFuture<>();
     wizard.countries = reading;
-    javax.swing.SwingUtilities.invokeAndWait(
+    SwingUtilities.invokeAndWait(
         () -> {
           wizard.baseMap.doClick();
           wizard.blank.doClick();
@@ -314,11 +332,394 @@ final class NewMapWizardTest {
 
     // when
     reading.complete(GeoData.builtIn());
-    javax.swing.SwingUtilities.invokeAndWait(() -> {});
-    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(() -> {});
 
     // then
     assertThat(wizard.sheetHeight.getText()).as("the blank sheet's size kept").isEqualTo("1000");
+  }
+
+  /** Base maps kept in the test's folder; the net answers with the text or throws. */
+  private BaseMaps givenNet(final Callable<String> answer) {
+    return new BaseMaps(
+        maps.resolve("Base maps"),
+        url -> {
+          asked.add(url);
+          try {
+            return new ByteArrayInputStream(
+                answer.call().getBytes(StandardCharsets.UTF_8));
+          } catch (final IOException e) {
+            throw e;
+          } catch (final Exception e) {
+            throw new IOException(e);
+          }
+        },
+        1_000_000,
+        Duration.ofSeconds(10));
+  }
+
+  // the addresses the wizard asked the net for
+  private final List<String> asked = new CopyOnWriteArrayList<>();
+
+  /** Draw a map's wizard on Base map, with the built-in countries read and this net. */
+  private NewMapWizard givenBaseMapWizard(final BaseMaps net) throws Exception {
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.baseMaps = net;
+    wizard.countries.join();
+    SwingUtilities.invokeAndWait(wizard.baseMap::doClick);
+    return wizard;
+  }
+
+  /** Until the net's base map came, and Swing was told. */
+  private static void awaitLoaded(final NewMapWizard wizard) throws Exception {
+    // the wizard is told in a callback of the load, which hands it to Swing
+    for (int i = 0;
+        i < 500
+            && !(wizard.netBorders.isDone() && wizard.netBorders.getNumberOfDependents() == 0);
+        i++) {
+      Thread.sleep(20);
+    }
+    assertThat(wizard.netBorders.isDone()).as("loaded or not in 10 s").isTrue();
+    SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  /** Counts the events Swing dispatches while it is pushed, until popped. */
+  private static final class CountingQueue extends EventQueue {
+    private final AtomicInteger dispatched = new AtomicInteger();
+
+    @Override
+    protected void dispatchEvent(final AWTEvent event) {
+      dispatched.incrementAndGet();
+      super.dispatchEvent(event);
+    }
+
+    /** The events dispatched in the time, the queue popped after. */
+    int countFor(final long millis) throws InterruptedException {
+      Toolkit.getDefaultToolkit().getSystemEventQueue().push(this);
+      try {
+        Thread.sleep(millis);
+        return dispatched.get();
+      } finally {
+        pop();
+      }
+    }
+  }
+
+  @DisplayName("Base map: the year shows on its own line only while a year in history is chosen")
+  @Test
+  void baseMapShowsTheYearOnlyForAYear() throws Exception {
+    // given
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+    final boolean yearWithToday = wizard.years.getParent().isVisible();
+
+    // when
+    SwingUtilities.invokeAndWait(wizard.year::doClick);
+    final boolean yearWithAYear = wizard.years.getParent().isVisible();
+    awaitLoaded(wizard);
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+    // no load left running into the next test
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(yearWithToday).as("no year with today's countries").isFalse();
+    assertThat(yearWithAYear).as("the year with a year in history").isTrue();
+    assertThat(wizard.years.getParent().isVisible())
+        .as("no year with states and provinces")
+        .isFalse();
+  }
+
+  @DisplayName("Base map: a year chosen anew keeps Create off until it is loaded, a moment after")
+  @Test
+  void baseMapWaitsForTheYearChosen() throws Exception {
+    // given 1914 loaded
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+    SwingUtilities.invokeAndWait(wizard.year::doClick);
+    awaitLoaded(wizard);
+    final boolean createWith1914 = wizard.next.isEnabled();
+
+    // when 1500 is chosen
+    SwingUtilities.invokeAndWait(() -> wizard.years.setSelectedItem(new BaseMaps.Year("1500")));
+    final boolean createInThePause = wizard.next.isEnabled();
+    final String lineInThePause = wizard.baseMapLine.getText();
+    for (int i = 0; i < 500 && asked.size() < 2; i++) {
+      Thread.sleep(20);
+    }
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(createWith1914).as("1914 may be made").isTrue();
+    assertThat(createInThePause).as("not 1914's countries while 1500 waits").isFalse();
+    assertThat(lineInThePause).as("the countries listed are still 1914's").contains("of 1914");
+    assertThat(asked)
+        .as("1500 loaded after the pause")
+        .last()
+        .asString()
+        .endsWith("world_1500.geojson");
+    assertThat(wizard.next.isEnabled()).as("Create once 1500 is loaded").isTrue();
+    assertThat(wizard.baseMapLine.getText()).as("named by its year").contains("of 1500");
+  }
+
+  @DisplayName(
+      "Base map: an area clicked while a year waits counts the countries of the year listed")
+  @Test
+  void baseMapAreaInThePauseNamesTheYearListed() throws Exception {
+    // given 1914 loaded, then 1500 chosen
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+    SwingUtilities.invokeAndWait(wizard.year::doClick);
+    awaitLoaded(wizard);
+
+    // when an area is clicked within the pause
+    SwingUtilities.invokeAndWait(
+        () -> {
+          wizard.years.setSelectedItem(new BaseMaps.Year("1500"));
+          wizard.useArea(GeoData.Preset.WORLD);
+        });
+
+    // then
+    assertThat(wizard.baseMapLine.getText()).as("1914's countries listed").contains("of 1914");
+  }
+
+  @DisplayName("Base map: a year chosen just before another start or closing is not loaded")
+  @Test
+  void baseMapYearNotLoadedForAnotherStart() throws Exception {
+    // given two wizards, each with a year just chosen, one in a dialog
+    final NewMapWizard toBlank = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+    final NewMapWizard toClose = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+    final JDialog dialog = new JDialog();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          dialog.setContentPane(toClose);
+          dialog.addNotify();
+          toBlank.years.setSelectedItem(new BaseMaps.Year("1500"));
+          toClose.years.setSelectedItem(new BaseMaps.Year("1500"));
+        });
+
+    // when a blank sheet is chosen, and the dialog closed, within the pause
+    SwingUtilities.invokeAndWait(
+        () -> {
+          toBlank.blank.doClick();
+          dialog.dispose();
+        });
+    // nothing to wait for but the pause going by
+    Thread.sleep(600);
+    SwingUtilities.invokeAndWait(() -> {});
+
+    // then
+    assertThat(asked).as("no year loaded").isEmpty();
+    assertThat(toBlank.blank.isSelected()).as("the blank sheet stays chosen").isTrue();
+    assertThat(toBlank.year.isSelected()).as("the year not chosen behind it").isFalse();
+  }
+
+  @DisplayName(
+      "Base map chosen again loads the year the box shows, when another was chosen just before"
+          + " a blank sheet")
+  @Test
+  void baseMapAgainLoadsTheYearShown() throws Exception {
+    // given 1914 loaded, then 1500 chosen and a blank sheet within the pause
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+    SwingUtilities.invokeAndWait(wizard.year::doClick);
+    awaitLoaded(wizard);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          wizard.years.setSelectedItem(new BaseMaps.Year("1500"));
+          wizard.blank.doClick();
+        });
+
+    // when Base map is chosen again
+    SwingUtilities.invokeAndWait(wizard.baseMap::doClick);
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(asked)
+        .as("the year in the box loaded")
+        .last()
+        .asString()
+        .endsWith("world_1500.geojson");
+    assertThat(wizard.baseMapLine.getText()).as("and listed").contains("of 1500");
+  }
+
+  @DisplayName(
+      "Base map: states and provinces chosen again are not loaded again; the note fits them")
+  @Test
+  void baseMapStatesLoadedOnce() throws Exception {
+    // given
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenStates));
+
+    // when states, today's countries and states again are chosen
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+    awaitLoaded(wizard);
+    final String note = wizard.startNote.getText();
+    // not kept any more: loaded again, it would be asked of the net
+    Files.delete(maps.resolve("Base maps").resolve(BaseMaps.STATES.file()));
+    SwingUtilities.invokeAndWait(wizard.today::doClick);
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(asked).as("loaded once").hasSize(1);
+    assertThat(note).as("worded for them").contains("Real states and provinces");
+    assertThat(wizard.baseMapLine.getText()).as("listed").contains("3 regions");
+  }
+
+  @DisplayName("Base map: states kept from before are read, and the line says so")
+  @Test
+  void baseMapReadsKeptStates() throws Exception {
+    // given states loading from a net that answers only when let
+    final CountDownLatch answer = new CountDownLatch(1);
+    final NewMapWizard wizard =
+        givenBaseMapWizard(
+            givenNet(
+                () -> {
+                  answer.await();
+                  return BaseMapsTest.givenStates();
+                }));
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+
+    // when the file is kept meanwhile and the line asked again
+    Files.createDirectories(maps.resolve("Base maps"));
+    Files.writeString(
+        maps.resolve("Base maps").resolve(BaseMaps.STATES.file()), BaseMapsTest.givenStates());
+    SwingUtilities.invokeAndWait(() -> wizard.useArea(GeoData.Preset.EUROPE));
+    final String line = wizard.baseMapLine.getText();
+    answer.countDown();
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(line).as("read, not loaded").isEqualTo("Reading states and provinces…");
+  }
+
+  @DisplayName(
+      "Base map offers today's countries, chosen, states and provinces and a year;"
+          + " none loaded")
+  @Test
+  void baseMapOffersBorders() throws Exception {
+    // given
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenStates));
+
+    // when
+    final MapProject.NewMap made = wizard.making().call();
+
+    // then
+    assertThat(List.of(wizard.today, wizard.states, wizard.year))
+        .extracting(AbstractButton::getText)
+        .as("the borders offered")
+        .containsExactly("Today's countries", "States and provinces", "A year in history");
+    assertThat(wizard.today.isSelected()).as("today's countries, as before").isTrue();
+    assertThat(wizard.years.getSelectedItem()).as("a year to start with").hasToString("1914");
+    assertThat(asked).as("nothing loaded before it is chosen").isEmpty();
+    assertThat(made.baseMap().orElseThrow().countries())
+        .extracting(GeoData.Country::name)
+        .as("today's countries")
+        .contains("France");
+  }
+
+  @DisplayName(
+      "Base map: states and provinces load when chosen, Create off until then,"
+          + " then brought")
+  @Test
+  void baseMapLoadsStates() throws Exception {
+    // given a net that answers only when let
+    final CountDownLatch answer = new CountDownLatch(1);
+    final NewMapWizard wizard =
+        givenBaseMapWizard(
+            givenNet(
+                () -> {
+                  answer.await();
+                  return BaseMapsTest.givenStates();
+                }));
+
+    // when
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+    final String loadingLine = wizard.baseMapLine.getText();
+    final boolean createWhileLoading = wizard.next.isEnabled();
+    answer.countDown();
+    awaitLoaded(wizard);
+    final MapProject.NewMap made = wizard.making().call();
+
+    // then
+    assertThat(loadingLine).as("says so").contains("Loading states and provinces (about 41 MB)…");
+    assertThat(createWhileLoading).as("no map from an empty list").isFalse();
+    assertThat(wizard.next.isEnabled()).as("Create once loaded").isTrue();
+    assertThat(wizard.baseMapLine.getText())
+        .as("counts regions")
+        .contains("3 regions with their land, borders and names");
+    assertThat(made.baseMap().orElseThrow().countries())
+        .extracting(GeoData.Country::name)
+        .as("the states, all in the area")
+        .contains("Bavaria")
+        .doesNotContain("France");
+    assertThat(made.baseMap().orElseThrow().source())
+        .as("drawn as A base map… draws them")
+        .isEqualTo(GeoData.Source.BUILT_IN);
+  }
+
+  @DisplayName(
+      "Base map: a year not loaded says why with Try again, Create off;"
+          + " loaded again after")
+  @Test
+  void baseMapYearNotLoaded() throws Exception {
+    // given a net that does not answer the first time
+    final NewMapWizard wizard =
+        givenBaseMapWizard(
+            givenNet(
+                () -> {
+                  if (asked.size() == 1) {
+                    throw new IOException("no connection to the net");
+                  }
+                  return BaseMapsTest.givenWorld();
+                }));
+
+    // when
+    SwingUtilities.invokeAndWait(wizard.year::doClick);
+    awaitLoaded(wizard);
+    final String failedLine = wizard.baseMapLine.getText();
+    final boolean createAfterFailure = wizard.next.isEnabled();
+    final boolean tryAgainShown = wizard.tryAgain.isVisible();
+    SwingUtilities.invokeAndWait(wizard.tryAgain::doClick);
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(failedLine).as("in one plain line").contains("Not loaded: no connection to the net");
+    assertThat(createAfterFailure).as("no map from an empty list").isFalse();
+    assertThat(tryAgainShown).as("Try again beside it").isTrue();
+    assertThat(asked).as("asked again").hasSize(2).allMatch(u -> u.endsWith("world_1914.geojson"));
+    assertThat(wizard.baseMapLine.getText())
+        .as("the year's countries")
+        .contains("countries of 1914 with their land");
+    assertThat(wizard.tryAgain.isVisible()).as("gone once loaded").isFalse();
+    assertThat(wizard.next.isEnabled()).as("Create once loaded").isTrue();
+  }
+
+  @DisplayName(
+      "Base map: borders that come from the net after today's are chosen again"
+          + " are not taken")
+  @Test
+  void baseMapDropsLateBorders() throws Exception {
+    // given states chosen on a net that answers only when let
+    final CountDownLatch answer = new CountDownLatch(1);
+    final NewMapWizard wizard =
+        givenBaseMapWizard(
+            givenNet(
+                () -> {
+                  answer.await();
+                  return BaseMapsTest.givenStates();
+                }));
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+
+    // when today's countries are chosen, and then the answer comes
+    SwingUtilities.invokeAndWait(wizard.today::doClick);
+    answer.countDown();
+    awaitLoaded(wizard);
+    final MapProject.NewMap made = wizard.making().call();
+
+    // then
+    assertThat(made.baseMap().orElseThrow().countries())
+        .extracting(GeoData.Country::name)
+        .as("still today's countries")
+        .contains("France")
+        .doesNotContain("Bavaria");
+    assertThat(wizard.baseMapLine.getText()).as("counted as countries").contains("countries with");
   }
 
   @DisplayName("A sheet's size is checked as typed: out of range says why and stops Next")
@@ -403,7 +804,7 @@ final class NewMapWizardTest {
   /** Only a PNG's head: its size, which is all a picture reader reads for it. */
   private Path givenPngHead(final int width, final int height) throws IOException {
     final java.nio.ByteBuffer ihdr = java.nio.ByteBuffer.allocate(17);
-    ihdr.put("IHDR".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    ihdr.put("IHDR".getBytes(StandardCharsets.US_ASCII));
     ihdr.putInt(width).putInt(height).put((byte) 8).put((byte) 2).put((byte) 0).put((byte) 0);
     ihdr.put((byte) 0);
     final java.util.zip.CRC32 crc = new java.util.zip.CRC32();

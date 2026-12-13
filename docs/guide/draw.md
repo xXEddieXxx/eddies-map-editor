@@ -63,10 +63,27 @@ territory or undoing Done.
     In step 1, **A base map…** brings real countries into the sheet (Draw a map's **Base map**
     does the same at the start, see [Start a new map](new-map.md)):
 
-    - **Source**: *Natural Earth countries (built in)*, today's countries, or **GeoJSON or SVG
-      file:** **Choose…** a file of your own, eg historical borders. A GeoJSON file must be a
-      FeatureCollection of polygons in longitude and latitude; **Names from** says which
-      property names them (the editor guesses NAME, name or ADMIN first).
+    - **Source**: *Natural Earth countries (built in)*, today's countries; *States and
+      provinces (Natural Earth, loaded once)*, today's regions inside the countries, eg the
+      states of the USA or the counties of the UK; **The world in the year**, with the year
+      beside it, from 123000 BC to 2012, eg *323 BC* or *1914*; or **GeoJSON or SVG file:**
+      **Choose…** a file of your own. A GeoJSON file must be a FeatureCollection of polygons in
+      longitude and latitude; **Names from** says which property names them (the editor guesses
+      NAME, name or ADMIN first).
+    - **States and provinces** and **a year** are not part of the editor: the first time you
+      choose one, it is loaded from the net (about 41 MB for the states and provinces, 1 to 4 MB
+      for a year) and kept in the editor's folder *Base maps*, beside *Backups*, so the next
+      time needs no net. The line where the countries are listed says what is loading. When it
+      cannot be loaded, eg without internet or when the connection breaks off, the line says
+      **Not loaded** and why, the list stays empty and **Try again** loads it once more. States
+      and provinces of one name get what tells them apart in square brackets, so they stay two
+      territories: their country, eg *Limburg [Belgium]* and *Limburg [Netherlands]*, or in one
+      country their kind, eg *Cork [County]* and *Cork [City]*; rename them in step 2 if you
+      like. A year's regions without a name are one region, *Unnamed*: untick it, or divide and
+      name it in step 2. A year's borders come from the project
+      [historical-basemaps](https://github.com/aourednik/historical-basemaps) (GPL 3) and are
+      approximate: check them against a map you trust, and name the project in the notes of a
+      map you make from one. The **?** beside Source says the same.
     - An **SVG file**, eg a map of the UK's counties drawn in Inkscape: every closed, filled
       shape (path, polygon, rect, circle, ellipse) is a region, where its own and its groups'
       transforms put it, curves as short lines. **Names from** offers *inkscape:label*, *title*
@@ -77,8 +94,9 @@ territory or undoing Done.
       SVG is flat: **Area** and **Projection** are off, the drawing is fitted into the sheet
       whole. The line above the list says how many shapes were left out: those without a fill,
       open lines and what does not read. *use*, CSS classes, text and pictures are not read.
-    - **Area**: World, Europe, Asia, Africa, North America, South America, Oceania or Middle
-      East, or type **West**, **East**, **South** and **North** in degrees.
+    - **Area**: World, Europe, Asia, Africa, North America, South America, Oceania, Middle
+      East, USA (the 48 states) or British Isles, or type **West**, **East**, **South** and
+      **North** in degrees.
     - **Projection**: Mercator keeps shapes but grows the far north and south; Miller grows
       them less, for the world; Equirectangular keeps degrees equal. Each area chooses one
       first.

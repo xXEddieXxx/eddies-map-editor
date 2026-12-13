@@ -41,7 +41,7 @@ final class GeoDataTest {
   }
 
   private static List<GeoData.Feature> givenFeatures(final String json) throws Exception {
-    return GeoData.features(GeoData.parse(new StringReader(json)));
+    return GeoData.features(new StringReader(json));
   }
 
   /** A FeatureCollection of polygons, each given as its rings' text, named by their order. */
@@ -213,7 +213,11 @@ final class GeoDataTest {
     javax.swing.SwingUtilities.invokeAndWait(
         () ->
             dialog[0] =
-                new GeoDialog(null, new Dimension(4000, 3000), java.util.Optional::empty));
+                new GeoDialog(
+                    null,
+                    new Dimension(4000, 3000),
+                    java.util.Optional::empty,
+                    BaseMapsTest.givenNoNet()));
 
     // when
     final List<String> europe = dialog[0].countriesInArea();
@@ -236,6 +240,39 @@ final class GeoDataTest {
         .containsExactlyInAnyOrder(GeoData.Part.values());
     assertThat(valid).as("one ticked may be drawn").isTrue();
     assertThat(dialog[0].isValid()).as("none ticked, nothing to draw").isFalse();
+  }
+
+  @DisplayName("The preview keeps the countries' outlines while only ticks change")
+  @Test
+  void previewKeepsItsOutlines() throws Exception {
+    // given
+    final GeoDialog[] dialog = new GeoDialog[1];
+    javax.swing.SwingUtilities.invokeAndWait(
+        () ->
+            dialog[0] =
+                new GeoDialog(
+                    null,
+                    new Dimension(4000, 3000),
+                    java.util.Optional::empty,
+                    BaseMapsTest.givenNoNet()));
+    final List<List<java.awt.geom.Path2D>> outlines = new ArrayList<>();
+
+    // when
+    javax.swing.SwingUtilities.invokeAndWait(
+        () -> {
+          outlines.add(dialog[0].previewOutlines());
+          dialog[0].tickOnly(Set.of("France"));
+          outlines.add(dialog[0].previewOutlines());
+          dialog[0].usePreset(GeoData.Preset.AFRICA);
+          outlines.add(dialog[0].previewOutlines());
+        });
+
+    // then
+    assertThat(outlines.get(0)).as("an outline for each country in Europe").hasSizeGreaterThan(30);
+    assertThat(outlines.get(1))
+        .as("not made anew for a tick, which paints the same outlines")
+        .isSameAs(outlines.get(0));
+    assertThat(outlines.get(2)).as("made anew for another area").isNotSameAs(outlines.get(0));
   }
 
   @DisplayName("Overlapping features stay land where they overlap; a hole stays sea")
@@ -292,13 +329,103 @@ final class GeoDataTest {
     // then
     assertThat(read).as("no polygon has three usable points").isEmpty();
     org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> GeoData.parse(new StringReader("[1, 2]")))
+            () -> GeoData.features(new StringReader("[1, 2]")))
         .as("a root that is no FeatureCollection")
         .isInstanceOf(java.io.IOException.class);
     org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> GeoData.parse(new StringReader("{\"features\": [")))
+            () -> GeoData.features(new StringReader("{\"features\": [")))
         .as("a file cut short")
         .isInstanceOf(java.io.IOException.class);
+  }
+
+  @DisplayName("Coordinates given before the type are read alike; lines nested alike are not")
+  @Test
+  void readsCoordinatesBeforeTheType() throws Exception {
+    // given a file whose writer sorts the keys, and lines that nest as a Polygon's rings do
+    final String ring = "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]";
+    final List<GeoData.Feature> features =
+        givenFeatures(
+            "{\"features\": ["
+                + "{\"geometry\": {\"coordinates\": "
+                + ring
+                + ", \"type\": \"Polygon\"}, \"properties\": {\"NAME\": \"A\"}},"
+                + "{\"geometry\": {\"coordinates\": ["
+                + ring
+                + "], \"type\": \"MultiPolygon\"}, \"properties\": {\"NAME\": \"B\"}},"
+                + "{\"geometry\": {\"coordinates\": "
+                + ring
+                + ", \"type\": \"MultiLineString\"}, \"properties\": {\"NAME\": \"C\"}}"
+                + "], \"type\": \"FeatureCollection\"}");
+
+    // when
+    final List<Country> countries = GeoData.countries(features, "NAME");
+
+    // then
+    assertThat(countries)
+        .extracting(Country::name)
+        .as("the lines left out")
+        .containsExactly("A", "B");
+    assertThat(countries)
+        .as("a ring of four points each")
+        .allSatisfy(c -> assertThat(c.polygons().getFirst().getFirst()).hasSize(8));
+  }
+
+  @DisplayName("A big file of the net is read slim: only the names kept, coordinates to 3 decimals")
+  @Test
+  void readsSlim() throws Exception {
+    // given two neighbours whose shared corner differs in the 6th decimal, and points 10 m apart
+    final String json =
+        "{\"features\": ["
+            + "{\"properties\": {\"name\": \"A\", \"admin\": \"X\", \"wikipedia\": \"long\"},"
+            + " \"geometry\": {\"type\": \"Polygon\", \"coordinates\": [[[0, 0], [1.000001, 0],"
+            + " [1.00004, 0.00002], [1.0004, 1], [0, 1], [0, 0]]]}},"
+            + "{\"properties\": {\"name\": \"B\", \"admin\": \"X\"},"
+            + " \"geometry\": {\"type\": \"Polygon\", \"coordinates\": [[[1.000002, 0], [2, 0],"
+            + " [2, 1], [1.0004, 1], [1.000002, 0]]]}}]}";
+
+    // when
+    final List<GeoData.Feature> slim =
+        GeoData.slimFeatures(new StringReader(json), Set.of("name", "admin"));
+
+    // then
+    assertThat(slim.getFirst().texts())
+        .as("only the properties asked for")
+        .containsOnlyKeys("name", "admin");
+    assertThat(slim.getFirst().polygons().getFirst().getFirst())
+        .as("rounded to 3 decimals, the point that then repeats and the closing one dropped")
+        .containsExactly(0, 0, 1, 0, 1, 1, 0, 1);
+    assertThat(slim.get(1).polygons().getFirst().getFirst())
+        .as("the neighbour's corner is the same point now")
+        .startsWith(1, 0);
+    assertThat(givenFeatures(json).getFirst().polygons().getFirst().getFirst())
+        .as("a file of the map maker's keeps its points as they are")
+        .contains(1.000001, 1.00004);
+  }
+
+  @DisplayName("The areas USA and British Isles hold what they say")
+  @Test
+  void offersUsaAndBritishIsles() {
+    // given
+    final GeoData.Preset usa = GeoData.Preset.USA;
+    final GeoData.Preset isles = GeoData.Preset.BRITISH_ISLES;
+
+    // when
+    final List<String> inUsa =
+        GeoData.in(GeoData.builtIn(), usa.extent).stream().map(Country::name).toList();
+    final List<String> inIsles =
+        GeoData.in(GeoData.builtIn(), isles.extent).stream().map(Country::name).toList();
+
+    // then
+    assertThat(inUsa)
+        .as("the 48 states' area with its neighbours, not Europe")
+        .contains("United States of America", "Canada", "Mexico")
+        .doesNotContain("France");
+    assertThat(usa.extent.north()).as("Alaska is left out").isLessThan(55);
+    assertThat(inIsles)
+        .as("both islands, and Shetland in the north")
+        .contains("United Kingdom", "Ireland")
+        .doesNotContain("Germany");
+    assertThat(isles.extent.north()).as("north of Shetland").isGreaterThanOrEqualTo(61);
   }
 
   @DisplayName("A file too big for the memory left is refused before it is parsed")

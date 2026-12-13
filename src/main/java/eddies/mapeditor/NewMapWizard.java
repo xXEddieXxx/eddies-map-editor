@@ -28,6 +28,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.Serial;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -35,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -46,6 +48,7 @@ import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
@@ -135,7 +138,7 @@ final class NewMapWizard extends JPanel {
   final JRadioButton grid = new JRadioButton("Grid");
   final JRadioButton baseMap = new JRadioButton("Base map");
   final JRadioButton fromPicture = new JRadioButton("Picture with lines");
-  private final JLabel startNote = Theme.newSecondaryLabel(" ");
+  final JLabel startNote = Theme.newSecondaryLabel(" ");
   private final CardLayout startCards = new CardLayout();
   private final JPanel startCard = new JPanel(startCards);
   final JTextField sheetWidth = new JTextField("1600", 5);
@@ -154,12 +157,26 @@ final class NewMapWizard extends JPanel {
   private Optional<String> sheetTooBig = Optional.empty();
   // a sheet allowed whatever the memory, but whose territories Done may lack the room to make
   final JLabel sheetNote = Theme.newSecondaryLabel(" ");
-  // the base map's area, a preset of the built-in countries, and those in it
+  // the base map's area, a preset, and the countries or regions of the borders chosen in it
   private GeoData.Preset area = GeoData.Preset.EUROPE;
   private List<GeoData.Country> inArea = List.of();
   // the built-in countries, read ahead in the background for Draw a map's base map; not final,
   // as tests give a read that fails or waits
   CompletableFuture<List<GeoData.Country>> countries;
+  // the base maps of the net, loaded only once chosen; tests give their own, without a net
+  BaseMaps baseMaps = BaseMaps.ofEditor();
+  final JToggleButton today = new JToggleButton("Today's countries", true);
+  final JToggleButton states = new JToggleButton("States and provinces");
+  final JToggleButton year = new JToggleButton("A year in history");
+  final JComboBox<BaseMaps.Year> years =
+      new JComboBox<>(BaseMaps.YEARS.toArray(BaseMaps.Year[]::new));
+  // a year is loaded a moment after the last one chosen, not each one passed with the keys
+  private final Timer yearPause = new Timer(300, e -> chooseYear());
+  // the base map of the net chosen last and its regions, loading, loaded or not loaded; kept
+  // while today's countries are chosen, so going back to it loads nothing again; tests wait for it
+  private Optional<BaseMaps.Source> netSource = Optional.empty();
+  CompletableFuture<List<GeoData.Country>> netBorders = new CompletableFuture<>();
+  final JButton tryAgain = new JButton("Try again");
   private final JPanel baseMapCard = new JPanel();
   private final BaseMapPreview baseMapPreview = new BaseMapPreview();
   final JLabel baseMapLine = Theme.newSecondaryLabel(" ");
@@ -291,6 +308,13 @@ final class NewMapWizard extends JPanel {
     dialog.setVisible(true);
   }
 
+  // a year chosen just before the dialog closed is not loaded after it
+  @Override
+  public void removeNotify() {
+    yearPause.stop();
+    super.removeNotify();
+  }
+
   private boolean drawing() {
     return kind == Kind.DRAW;
   }
@@ -411,7 +435,7 @@ final class NewMapWizard extends JPanel {
     final JPanel choices = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     for (final JRadioButton start : List.of(blank, baseMap, grid, fromPicture)) {
       starts.add(start);
-      start.addActionListener(e -> showStart());
+      start.addActionListener(e -> startPicked());
       spaced(choices, start);
     }
     for (final JTextField side : List.of(sheetWidth, sheetHeight)) {
@@ -433,7 +457,7 @@ final class NewMapWizard extends JPanel {
             widthError,
             heightError,
             sheetNote,
-            (JComponent) Box.createVerticalStrut(Theme.GAP_M))) {
+            (JComponent) Box.createVerticalStrut(Theme.GAP_S))) {
       sheet.add(alignedLeft(part));
     }
     sheet.add(alignedLeft(gridChoice.content()));
@@ -450,44 +474,171 @@ final class NewMapWizard extends JPanel {
     return newPage("How do you want to start?", choices, startNote, startCard);
   }
 
-  /** The base map's areas as buttons, a preview of their countries and what Create brings. */
+  /**
+   * Where the base map's borders come from, its areas as buttons, a preview of their countries
+   * and what Create brings.
+   */
   private JComponent newBaseMapCard() {
+    // borders and area alike: a heading over a row of equal buttons, one of them chosen
+    final ButtonGroup sources = new ButtonGroup();
+    final JPanel borders = new JPanel(new GridLayout(1, 0, Theme.GAP_XS, 0));
+    for (final JToggleButton each : List.of(today, states, year)) {
+      Theme.setChoiceStyle(each);
+      sources.add(each);
+      each.addActionListener(e -> useBorders());
+      borders.add(each);
+    }
+    years.setSelectedItem(new BaseMaps.Year("1914"));
+    years.getAccessibleContext().setAccessibleName("Year");
+    yearPause.setRepeats(false);
+    years.addActionListener(e -> yearChosen());
+    // the year only with its borders, on a short line of its own, so no row runs off the page
+    final JPanel yearRow =
+        spaced(
+            new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)), labelFor("Year", years), years);
+    yearRow.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_XS, 0, 0, 0));
+    yearRow.setVisible(year.isSelected());
+    year.addItemListener(e -> yearRow.setVisible(year.isSelected()));
+    tryAgain.setVisible(false);
+    Theme.setTertiaryButtonStyle(tryAgain);
+    tryAgain.addActionListener(e -> useBorders());
     final ButtonGroup areas = new ButtonGroup();
-    // in even rows, so every area shows at the dialog's width
-    final JPanel buttons = new JPanel(new GridLayout(0, 4, Theme.GAP_XS, Theme.GAP_XS));
+    final List<JToggleButton> presets = new ArrayList<>();
     for (final GeoData.Preset each : GeoData.Preset.values()) {
       final JToggleButton button = new JToggleButton(each.title, each == area);
+      Theme.setChoiceStyle(button);
       areas.add(button);
       button.addActionListener(e -> useArea(each));
-      buttons.add(button);
+      presets.add(button);
     }
+    // in even rows, five where they fit the preview's least width, else four, so every area
+    // shows whole, also at a larger font
+    final int widest =
+        presets.stream().mapToInt(b -> b.getPreferredSize().width).max().orElse(0);
+    final JPanel buttons =
+        new JPanel(
+            new GridLayout(
+                0,
+                5 * widest + 4 * Theme.GAP_XS <= BaseMapPreview.LEAST_WIDE ? 5 : 4,
+                Theme.GAP_XS,
+                Theme.GAP_XS));
+    presets.forEach(buttons::add);
     baseMapCard.setLayout(new BoxLayout(baseMapCard, BoxLayout.Y_AXIS));
-    baseMapCard.add(alignedLeft(new JLabel("Area")));
+    baseMapCard.add(
+        alignedLeft(
+            Help.with(
+                Theme.newSectionLabel("Borders"),
+                "Today's countries come with the editor. Its states and provinces (Natural"
+                    + " Earth, about 41 MB) and the world in a year of history"
+                    + " (historical-basemaps, GPL 3, 1 to 4 MB a year) are loaded from the net"
+                    + " when you choose them and kept in the editor's folder Base maps. A year's"
+                    + " borders are approximate: check them, and name historical-basemaps in the"
+                    + " notes of a map you make from one.")));
+    baseMapCard.add(Box.createVerticalStrut(Theme.GAP_XS));
+    baseMapCard.add(alignedLeft(borders));
+    baseMapCard.add(alignedLeft(yearRow));
+    baseMapCard.add(Box.createVerticalStrut(Theme.GAP_S));
+    baseMapCard.add(alignedLeft(Theme.newSectionLabel("Area")));
+    baseMapCard.add(Box.createVerticalStrut(Theme.GAP_XS));
     baseMapCard.add(alignedLeft(buttons));
     baseMapCard.add(Box.createVerticalStrut(Theme.GAP_S));
     baseMapCard.add(alignedLeft(baseMapPreview));
     baseMapCard.add(Box.createVerticalStrut(Theme.GAP_XS));
-    baseMapCard.add(alignedLeft(baseMapLine));
+    final JPanel lineRow =
+        spaced(new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)), baseMapLine, tryAgain);
+    // as high with Try again as without, so the page does not jump when it shows
+    lineRow.add(Box.createVerticalStrut(tryAgain.getPreferredSize().height));
+    baseMapCard.add(alignedLeft(lineRow));
     return baseMapCard;
+  }
+
+  /**
+   * A year chosen is the borders chosen, a moment after the last one, so not every year passed
+   * with the arrow keys is loaded; Create waits meanwhile.
+   */
+  private void yearChosen() {
+    if (year.isSelected() && netSource.equals(Optional.of(yearSource()))) {
+      yearPause.stop();
+    } else {
+      yearPause.restart();
+    }
+    updateButtons();
+  }
+
+  // a year chosen just before another start is not loaded for it
+  private void chooseYear() {
+    if (!baseMap.isSelected()) {
+      return;
+    }
+    year.setSelected(true);
+    useBorders();
+  }
+
+  private BaseMaps.Source yearSource() {
+    return ((BaseMaps.Year) years.getSelectedItem()).source();
+  }
+
+  /**
+   * The borders chosen: today's countries, or a base map of the net, loaded in the background
+   * (from the editor's folder once kept) unless it is loaded or loading already; Try again loads
+   * one that was not loaded again.
+   */
+  private void useBorders() {
+    yearPause.stop();
+    if (!today.isSelected()) {
+      final BaseMaps.Source wanted = states.isSelected() ? BaseMaps.STATES : yearSource();
+      if (!netSource.equals(Optional.of(wanted)) || netBorders.isCompletedExceptionally()) {
+        final BaseMaps from = baseMaps;
+        netSource = Optional.of(wanted);
+        netBorders =
+            CompletableFuture.supplyAsync(
+                () -> {
+                  try {
+                    return from.load(wanted);
+                  } catch (final IOException e) {
+                    throw new CompletionException(e);
+                  }
+                },
+                Thread::startVirtualThread);
+      }
+    }
+    inArea = List.of();
+    showStart();
+  }
+
+  // the year whose countries are listed, not one chosen since and still waiting to load
+  private Optional<BaseMaps.Year> yearShown() {
+    return BaseMaps.YEARS.stream()
+        .filter(y -> year.isSelected() && netSource.equals(Optional.of(y.source())))
+        .findFirst();
+  }
+
+  // the regions of the borders chosen, read or loading
+  private CompletableFuture<List<GeoData.Country>> borders() {
+    return today.isSelected() ? countries : netBorders;
   }
 
   /**
    * The base map's area: its countries found, the sheet's height made to fit its shape at the
    * width typed (the width made smaller when the height would pass the most a side may be), both
-   * rounded to {@value #ROUNDED} px. While the countries are still read, it says so and follows
-   * once they are.
+   * rounded to {@value #ROUNDED} px. While the borders are still read or loaded, it says so and
+   * follows once they are, unless other borders were chosen meanwhile; not loaded, it says why,
+   * with Try again.
    */
   void useArea(final GeoData.Preset chosen) {
     area = chosen;
-    if (!countries.isDone() || countries.isCompletedExceptionally()) {
+    final CompletableFuture<List<GeoData.Country>> waited = borders();
+    tryAgain.setVisible(!today.isSelected() && waited.isCompletedExceptionally());
+    if (!waited.isDone() || waited.isCompletedExceptionally()) {
       inArea = List.of();
-      baseMapLine.setText(
-          noteHtml(
-              countries.isCompletedExceptionally()
-                  ? "The built-in countries did not read: " + readError()
-                  : "Reading the countries…"));
-      // once read, or failed, the line follows, while Base map is still the choice
-      countries.whenComplete(
+      // short, so Try again fits beside it
+      baseMapLine.setText(waitingLine(waited));
+      if (waited.isDone()) {
+        updateButtons();
+        return;
+      }
+      // once read or failed, the line follows the borders chosen by then
+      waited.whenComplete(
           (read, failed) ->
               SwingUtilities.invokeLater(
                   () -> {
@@ -498,7 +649,7 @@ final class NewMapWizard extends JPanel {
       updateButtons();
       return;
     }
-    inArea = GeoData.in(countries.join(), chosen.extent);
+    inArea = GeoData.in(waited.join(), chosen.extent);
     final double shape = shapeOf(chosen);
     int width = side(sheetWidth).orElse(1600);
     int height = (int) Math.round(width / shape);
@@ -516,12 +667,28 @@ final class NewMapWizard extends JPanel {
     return preset == area && !inArea.isEmpty();
   }
 
-  // why the built-in countries did not read, eg out of memory
-  private String readError() {
+  // what the line says while the borders are read or loaded, or why they were not
+  private String waitingLine(final CompletableFuture<List<GeoData.Country>> waited) {
+    final Optional<BaseMaps.Source> net = netSource.filter(s -> !today.isSelected());
+    if (waited.isCompletedExceptionally()) {
+      return net.isPresent()
+          ? "Not loaded: " + readError(waited)
+          : "The built-in countries did not read: " + readError(waited);
+    }
+    return net.map(
+            s ->
+                baseMaps.isKept(s)
+                    ? "Reading " + s.title() + "…"
+                    : "Loading " + s.title() + " (" + s.size() + ")…")
+        .orElse("Reading the countries…");
+  }
+
+  // why the borders did not read, eg out of memory or no net
+  private static String readError(final CompletableFuture<List<GeoData.Country>> failed) {
     try {
-      countries.join();
+      failed.join();
       return "";
-    } catch (final java.util.concurrent.CompletionException e) {
+    } catch (final CompletionException e) {
       final Throwable cause = Optional.ofNullable(e.getCause()).orElse(e);
       return Optional.ofNullable(cause.getMessage()).orElse(cause.getClass().getSimpleName());
     }
@@ -544,14 +711,17 @@ final class NewMapWizard extends JPanel {
    * area's, where the sea fills the rest; the preview drawn again.
    */
   private void showBaseMap() {
-    if (!countries.isDone() || countries.isCompletedExceptionally()) {
+    if (!borders().isDone() || borders().isCompletedExceptionally()) {
       return;
     }
     final double sheet = sheetSize().map(d -> d.width / (double) d.height).orElse(shapeOf(area));
     final double ratio = sheet / shapeOf(area);
     baseMapLine.setText(
         noteHtml(
-            SearchList.count(inArea.size(), inArea.size(), "country", "countries")
+            (states.isSelected()
+                    ? SearchList.count(inArea.size(), inArea.size(), "region", "regions")
+                    : SearchList.count(inArea.size(), inArea.size(), "country", "countries")
+                        + yearShown().map(y -> " of " + y).orElse(""))
                 + " with their land, borders and names. Change them in Draw; Done makes them"
                 + " territories."
                 + (ratio > 1.15
@@ -569,6 +739,7 @@ final class NewMapWizard extends JPanel {
     @Serial private static final long serialVersionUID = 1L;
     private static final int MOST_WIDE = 600;
     private static final int MOST_HIGH = 300;
+    private static final int LEAST_WIDE = MOST_WIDE - 40;
 
     @Override
     public Dimension getPreferredSize() {
@@ -584,7 +755,7 @@ final class NewMapWizard extends JPanel {
     // layout gives each part its least size: this one's is still the card's width at most
     @Override
     public Dimension getMinimumSize() {
-      return sheetIn(new Dimension(MOST_WIDE - 40, MOST_HIGH - 35));
+      return sheetIn(new Dimension(LEAST_WIDE, MOST_HIGH - 55));
     }
 
     /** The whole sheet, the area fitted into it as Create makes it, in the room it has. */
@@ -629,12 +800,32 @@ final class NewMapWizard extends JPanel {
     return part;
   }
 
+  /**
+   * A start chosen; Base map again with a year in the box other than the one listed, eg chosen
+   * just before another start, loads the year the box shows.
+   */
+  private void startPicked() {
+    if (baseMap.isSelected()
+        && year.isSelected()
+        && !netSource.equals(Optional.of(yearSource()))) {
+      useBorders();
+    } else {
+      showStart();
+    }
+  }
+
   private void showStart() {
     startNote.setText(
         noteHtml(
             blank.isSelected()
                 ? "All sea. Paint the land and draw the borders on it in Draw; a map to trace"
                     + " loads there as a reference picture."
+                : baseMap.isSelected() && states.isSelected()
+                    ? "Real states and provinces to change as you like: Natural Earth's, all in"
+                        + " the area, fitted into the sheet."
+                : baseMap.isSelected() && year.isSelected()
+                    ? "A year's countries to change as you like: historical-basemaps', all in"
+                        + " the area, fitted into the sheet."
                 : baseMap.isSelected()
                     ? "Real countries to change as you like: Natural Earth's, all in the area,"
                         + " fitted into the sheet."
@@ -726,7 +917,7 @@ final class NewMapWizard extends JPanel {
         : sheetSize().isPresent()
             && sheetTooBig.isEmpty()
             && (blank.isSelected()
-                || baseMap.isSelected() && !inArea.isEmpty()
+                || baseMap.isSelected() && !inArea.isEmpty() && !yearPause.isRunning()
                 || grid.isSelected() && gridChoice.isValid());
   }
 

@@ -32,12 +32,18 @@ links the page that tells every button.
        and **Scale %**. Only Draw shows it; it never goes into the map. Don't start the
        wizard with that picture: a picture start makes it the map itself.
     3. Bring in the countries: step 1 shows *Start from* with a tile for each way.
-        - **A base map**: press **A base map…**, keep *Natural Earth countries (built in)* or
-          choose a GeoJSON file of historical borders, pick the area (eg Europe) and the
-          projection, tick the countries and press **Draw**: their land is painted, their borders
-          drawn as lines and each named; Done makes them territories. An SVG file, eg of
-          counties or states, is taken the same way: its closed shapes are the regions, fitted
-          into the sheet whole. Draw a map's **Base map** does this at the start. See
+        - **A base map**: press **A base map…** and choose the source: keep *Natural Earth
+          countries (built in)* for today's countries; for a map of a year, eg 1914 or 323 BC,
+          choose **The world in the year** and the year; for today's regions inside a country,
+          eg the states of the USA, choose *States and provinces*; or choose a GeoJSON file of
+          your own. A year and the states and provinces are loaded from the net the first time.
+          Pick the area (eg Europe, USA or British Isles) and the projection, tick the countries
+          and press **Draw**: their land is painted, their borders drawn as lines and each named;
+          Done makes them territories. A year's borders are approximate: name their source,
+          historical-basemaps, in the map's notes. An SVG file, eg of counties or states, is
+          taken the same way: its closed shapes are the regions, fitted into the sheet whole.
+          Draw a map's **Base map** does this at the start, with all the area's countries, of
+          today, a year, or the states and provinces. See
           [Draw](draw.md).
         - **From the picture**: press **A picture to trace…**, click a country (Shift+click for more, or drag around an
           area), then **Take as: Both**. Lower **Tolerance** if a click takes the neighbours too. Countries taken one

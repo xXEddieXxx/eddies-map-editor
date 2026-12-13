@@ -1,16 +1,15 @@
 package eddies.mapeditor;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.MalformedJsonException;
 import java.awt.Dimension;
 import java.awt.Point;
 import java.awt.Shape;
 import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.awt.image.BufferedImage;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -22,6 +21,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +32,8 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.DoubleUnaryOperator;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.zip.GZIPInputStream;
 
@@ -44,7 +47,8 @@ import java.util.zip.GZIPInputStream;
 final class GeoData {
   /** Natural Earth's countries at 1:50m, stripped to name and shape; see the README beside it. */
   static final String BUILT_IN = "geo/countries.geojson.gz";
-  // a file's tree in memory per byte of it, about, as Gson keeps every number as an object
+  // the memory a file may need per byte of it: an SVG's tree, about; a GeoJSON, read as a stream,
+  // needs less
   private static final long TREE_PER_BYTE = 10;
   // the name property most files have, in the order guessed
   private static final List<String> NAME_KEYS =
@@ -53,6 +57,8 @@ final class GeoData {
   private static final int KEYS_FROM = 50;
   // Mercator reaches no pole: latitudes beyond are taken as this
   private static final double MERCATOR_MOST = 85;
+  private static final Comparator<Country> BY_NAME =
+      Comparator.comparing(Country::name, String.CASE_INSENSITIVE_ORDER);
 
   private GeoData() {}
 
@@ -75,6 +81,8 @@ final class GeoData {
 
   /** Where the countries come from: a file's neighbours may not share their points. */
   enum Source {
+    // also Natural Earth's states and provinces, whose borders are shared exactly, and the world
+    // in a year, whose few gaps are drawn better as they are than laid onto each other's lines
     BUILT_IN,
     FILE
   }
@@ -118,7 +126,10 @@ final class GeoData {
     NORTH_AMERICA("North America", new Extent(-170, -50, 7, 75), Projection.MILLER),
     SOUTH_AMERICA("South America", new Extent(-85, -33, -57, 14), Projection.MERCATOR),
     OCEANIA("Oceania", new Extent(110, 180, -50, 0), Projection.MERCATOR),
-    MIDDLE_EAST("Middle East", new Extent(24, 64, 11, 43), Projection.MERCATOR);
+    MIDDLE_EAST("Middle East", new Extent(24, 64, 11, 43), Projection.MERCATOR),
+    // the 48 states, without Alaska and Hawaii
+    USA("USA", new Extent(-125, -66, 24, 50), Projection.MERCATOR),
+    BRITISH_ISLES("British Isles", new Extent(-11, 2, 49.5, 61), Projection.MERCATOR);
 
     final String title;
     final Extent extent;
@@ -201,26 +212,11 @@ final class GeoData {
               Objects.requireNonNull(GeoData.class.getResourceAsStream(BUILT_IN), BUILT_IN);
           Reader reader =
               new InputStreamReader(new GZIPInputStream(in), StandardCharsets.UTF_8)) {
-        return countries(features(parse(reader)), "NAME");
+        return countries(features(reader), "NAME");
       } catch (final IOException e) {
         throw new UncheckedIOException(e);
       }
     }
-  }
-
-  /** The file's FeatureCollection; IOException when it is none. */
-  static JsonObject parse(final Reader in) throws IOException {
-    try {
-      final JsonElement root = JsonParser.parseReader(in);
-      if (root.isJsonObject()
-          && root.getAsJsonObject().has("features")
-          && root.getAsJsonObject().get("features").isJsonArray()) {
-        return root.getAsJsonObject();
-      }
-    } catch (final JsonParseException | IllegalStateException e) {
-      throw new IOException("It does not read as GeoJSON: " + e.getMessage(), e);
-    }
-    throw new IOException("It is no GeoJSON FeatureCollection.");
   }
 
   /** A feature with an area: its properties that hold a text, and its polygons. */
@@ -253,8 +249,8 @@ final class GeoData {
 
   /**
    * The file's features, a GeoJSON file's or, for a name ending in .svg, an SVG's shapes ({@link
-   * SvgData}), read only if Java's memory has room for its tree, about ten times the file;
-   * IOException when it does not read or is too big.
+   * SvgData}), read only if Java's memory has room for ten times the file, as an SVG's tree may
+   * need; IOException when it does not read or is too big.
    *
    * @param freeBytes the bytes Java may still take, {@link MapFiles#freeMemory}
    */
@@ -273,38 +269,106 @@ final class GeoData {
         }
       }
       try (Reader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-        final List<Feature> features = features(parse(in));
+        final List<Feature> features = features(in);
         final List<String> keys = nameKeys(features);
         return new FileRead(features, keys, guessName(keys), Optional.empty(), 0);
       }
     } catch (final OutOfMemoryError e) {
-      // the tree is garbage once thrown: the editor goes on
+      // what was read is garbage once thrown: the editor goes on
       throw new IOException("It is too big for the memory left.", e);
     }
   }
 
-  /** The collection's features with Polygons or MultiPolygons, so its tree may go. */
-  static List<Feature> features(final JsonObject collection) {
-    final List<Feature> features = new ArrayList<>();
-    for (final JsonElement feature : collection.getAsJsonArray("features")) {
-      if (!feature.isJsonObject()) {
-        continue;
+  /**
+   * The features with Polygons or MultiPolygons of a GeoJSON FeatureCollection, read as a stream,
+   * so a big file needs little more than its points; IOException when it is none.
+   */
+  static List<Feature> features(final Reader in) throws IOException {
+    return features(in, key -> true, DoubleUnaryOperator.identity());
+  }
+
+  /**
+   * As {@link #features}, for a big file of the net: only these text properties kept, and the
+   * coordinates rounded to 3 decimals (about 100 m) as the built-in countries' are, so a border
+   * two regions share stays the same points in both.
+   */
+  static List<Feature> slimFeatures(final Reader in, final Set<String> kept) throws IOException {
+    return features(in, kept::contains, degrees -> Math.round(degrees * 1000) / 1000.0);
+  }
+
+  // lenient as Gson's own parser reads, so a file with a comment is not refused; setLenient and
+  // not setStrictness, which an older TripleA's Gson does not have
+  @SuppressWarnings("deprecation")
+  private static List<Feature> features(
+      final Reader in, final Predicate<String> kept, final DoubleUnaryOperator rounded)
+      throws IOException {
+    final JsonReader json = new JsonReader(in);
+    json.setLenient(true);
+    try {
+      Optional<List<Feature>> features = Optional.empty();
+      if (json.peek() == JsonToken.BEGIN_OBJECT) {
+        json.beginObject();
+        while (json.hasNext()) {
+          if (json.nextName().equals("features") && json.peek() == JsonToken.BEGIN_ARRAY) {
+            features = Optional.of(featuresIn(json, kept, rounded));
+          } else {
+            json.skipValue();
+          }
+        }
       }
-      final List<List<double[]>> polygons = polygons(feature.getAsJsonObject().get("geometry"));
-      if (polygons.isEmpty()) {
-        continue;
-      }
-      final Map<String, String> texts = new LinkedHashMap<>();
-      properties(feature)
-          .ifPresent(
-              p ->
-                  p.entrySet().stream()
-                      .filter(e -> e.getValue().isJsonPrimitive())
-                      .filter(e -> e.getValue().getAsJsonPrimitive().isString())
-                      .forEach(e -> texts.put(e.getKey(), e.getValue().getAsString())));
-      features.add(new Feature(texts, polygons));
+      return features.orElseThrow(() -> new IOException("It is no GeoJSON FeatureCollection."));
+    } catch (final MalformedJsonException
+        | EOFException
+        | IllegalStateException
+        | NumberFormatException e) {
+      throw new IOException("It does not read as GeoJSON: " + e.getMessage(), e);
     }
+  }
+
+  private static List<Feature> featuresIn(
+      final JsonReader json, final Predicate<String> kept, final DoubleUnaryOperator rounded)
+      throws IOException {
+    final List<Feature> features = new ArrayList<>();
+    json.beginArray();
+    while (json.hasNext()) {
+      if (json.peek() == JsonToken.BEGIN_OBJECT) {
+        feature(json, kept, rounded).ifPresent(features::add);
+      } else {
+        json.skipValue();
+      }
+    }
+    json.endArray();
     return features;
+  }
+
+  /** The feature, if it has an area: its properties that hold a text and are kept. */
+  private static Optional<Feature> feature(
+      final JsonReader json, final Predicate<String> kept, final DoubleUnaryOperator rounded)
+      throws IOException {
+    final Map<String, String> texts = new LinkedHashMap<>();
+    List<List<double[]>> polygons = List.of();
+    json.beginObject();
+    while (json.hasNext()) {
+      final String name = json.nextName();
+      if (name.equals("properties") && json.peek() == JsonToken.BEGIN_OBJECT) {
+        json.beginObject();
+        while (json.hasNext()) {
+          final String key = json.nextName();
+          if (json.peek() == JsonToken.STRING && kept.test(key)) {
+            texts.put(key, json.nextString());
+          } else {
+            json.skipValue();
+          }
+        }
+        json.endObject();
+      } else if (name.equals("geometry") && json.peek() == JsonToken.BEGIN_OBJECT) {
+        polygons = polygons(json, rounded);
+      } else {
+        json.skipValue();
+      }
+    }
+    json.endObject();
+    return polygons.isEmpty() ? Optional.empty() : Optional.of(new Feature(texts, polygons));
   }
 
   /** The properties of the first features that hold a text, eg NAME, sorted. */
@@ -334,17 +398,70 @@ final class GeoData {
   static List<Country> countries(final List<Feature> features, final String nameKey) {
     final Map<String, List<List<double[]>>> byName = new LinkedHashMap<>();
     for (final Feature feature : features) {
-      final String name =
-          Optional.ofNullable(feature.texts().get(nameKey))
-              .map(GeoData::plain)
-              .filter(n -> !n.isEmpty())
-              .orElse("Unnamed");
-      byName.computeIfAbsent(name, n -> new ArrayList<>()).addAll(feature.polygons());
+      byName
+          .computeIfAbsent(name(feature, nameKey), name -> new ArrayList<>())
+          .addAll(feature.polygons());
     }
     return byName.entrySet().stream()
         .map(e -> new Country(e.getKey(), e.getValue()))
-        .sorted(Comparator.comparing(Country::name, String.CASE_INSENSITIVE_ORDER))
+        .sorted(BY_NAME)
         .toList();
+  }
+
+  /**
+   * The features as a region each, sorted by name, for the units of many countries, eg states and
+   * provinces, and no two of one name: what tells two apart follows the name in brackets, the kind
+   * where a country has the name twice ("Cork [County]", "Cork [City]"), the country where more
+   * than one has it ("Limburg [Belgium]", "Limburg [Netherlands]"), and a number where these are
+   * the same too ("Tashkent [Region]", "Tashkent [Region 2]"). Square brackets, as a territory's
+   * name is cut before a round one ({@link RedrawDialog#plain}) and Done would then make one
+   * territory of the two.
+   */
+  static List<Country> regions(
+      final List<Feature> features,
+      final String nameKey,
+      final String countryKey,
+      final String kindKey) {
+    final Map<String, Set<String>> countriesOf = new HashMap<>();
+    final Map<List<String>, Integer> timesIn = new HashMap<>();
+    for (final Feature feature : features) {
+      final String name = name(feature, nameKey);
+      final String country = name(feature, countryKey);
+      countriesOf.computeIfAbsent(name, n -> new HashSet<>()).add(country);
+      timesIn.merge(List.of(name, country), 1, Integer::sum);
+    }
+    final Map<List<String>, Integer> given = new HashMap<>();
+    final List<Country> regions = new ArrayList<>();
+    for (final Feature feature : features) {
+      final String name = name(feature, nameKey);
+      final String country = name(feature, countryKey);
+      final List<String> apart = new ArrayList<>();
+      if (timesIn.get(List.of(name, country)) > 1) {
+        text(feature, kindKey).ifPresent(apart::add);
+      }
+      if (countriesOf.get(name).size() > 1) {
+        apart.add(country);
+      }
+      final String told = String.join(", ", apart);
+      // inside the brackets, as Draw numbers a territory's further pieces after its name
+      final int nth = given.merge(List.of(name, told), 1, Integer::sum);
+      final String inBrackets = nth == 1 ? told : (told + " " + nth).strip();
+      regions.add(
+          new Country(
+              inBrackets.isEmpty() ? name : name + " [" + inBrackets + "]", feature.polygons()));
+    }
+    return regions.stream().sorted(BY_NAME).toList();
+  }
+
+  /** The feature's property as plain text, "Unnamed" without it. */
+  private static String name(final Feature feature, final String key) {
+    return text(feature, key).orElse("Unnamed");
+  }
+
+  private static Optional<String> text(final Feature feature, final String key) {
+    return Optional.ofNullable(feature.texts().get(key))
+        .map(GeoData::plain)
+        .filter(text -> !text.isEmpty());
   }
 
   /**
@@ -356,71 +473,46 @@ final class GeoData {
     return stripped.startsWith("<") ? "‹" + stripped.substring(1) : stripped;
   }
 
-  private static Optional<JsonObject> properties(final JsonElement feature) {
-    return Optional.of(feature)
-        .filter(JsonElement::isJsonObject)
-        .map(f -> f.getAsJsonObject().get("properties"))
-        .filter(JsonElement::isJsonObject)
-        .map(JsonElement::getAsJsonObject);
-  }
-
-  private static List<List<double[]>> polygons(final JsonElement geometry) {
-    if (geometry == null || !geometry.isJsonObject()) {
-      return List.of();
+  /** A geometry's polygons; none for points and lines, which have no area to draw. */
+  private static List<List<double[]>> polygons(
+      final JsonReader json, final DoubleUnaryOperator rounded) throws IOException {
+    String type = "";
+    Object coordinates = List.of();
+    json.beginObject();
+    while (json.hasNext()) {
+      final String name = json.nextName();
+      if (name.equals("type") && json.peek() == JsonToken.STRING) {
+        type = json.nextString();
+      } else if (name.equals("coordinates") && json.peek() == JsonToken.BEGIN_ARRAY) {
+        json.beginArray();
+        // read before the type is known, which may come after them: a MultiPolygon's are deepest
+        coordinates = nested(json, rounded, 2);
+      } else {
+        json.skipValue();
+      }
     }
-    final JsonObject shape = geometry.getAsJsonObject();
-    final JsonElement type = shape.get("type");
-    final JsonElement coordinates = shape.get("coordinates");
-    if (type == null
-        || !type.isJsonPrimitive()
-        || coordinates == null
-        || !coordinates.isJsonArray()) {
-      return List.of();
-    }
+    json.endObject();
     final List<List<double[]>> polygons = new ArrayList<>();
-    switch (type.getAsString()) {
-      case "Polygon" -> polygon(coordinates.getAsJsonArray()).ifPresent(polygons::add);
-      case "MultiPolygon" -> {
-        for (final JsonElement each : coordinates.getAsJsonArray()) {
-          if (each.isJsonArray()) {
-            polygon(each.getAsJsonArray()).ifPresent(polygons::add);
+    if (coordinates instanceof List<?> parts) {
+      if (type.equals("Polygon")) {
+        polygon(parts).ifPresent(polygons::add);
+      } else if (type.equals("MultiPolygon")) {
+        for (final Object each : parts) {
+          if (each instanceof List<?> rings) {
+            polygon(rings).ifPresent(polygons::add);
           }
         }
-      }
-      default -> {
-        // points and lines have no area to draw
       }
     }
     return polygons;
   }
 
   /** The rings with 3 points or more, the outer one first; none without that. */
-  private static Optional<List<double[]>> polygon(final JsonArray rings) {
+  private static Optional<List<double[]>> polygon(final List<?> rings) {
     final List<double[]> read = new ArrayList<>();
-    for (final JsonElement ring : rings) {
-      if (!ring.isJsonArray()) {
-        continue;
-      }
-      final List<JsonElement> points = ring.getAsJsonArray().asList();
-      final double[] values = new double[points.size() * 2];
-      int n = 0;
-      for (final JsonElement point : points) {
-        final JsonArray position = point.isJsonArray() ? point.getAsJsonArray() : new JsonArray();
-        final OptionalDouble longitude =
-            position.size() >= 2 ? coordinate(position.get(0)) : OptionalDouble.empty();
-        final OptionalDouble latitude =
-            position.size() >= 2 ? coordinate(position.get(1)) : OptionalDouble.empty();
-        if (longitude.isPresent() && latitude.isPresent()) {
-          values[n++] = longitude.getAsDouble();
-          values[n++] = latitude.getAsDouble();
-        }
-      }
-      // GeoJSON closes a ring with its first point
-      if (n >= 4 && values[0] == values[n - 2] && values[1] == values[n - 1]) {
-        n -= 2;
-      }
-      if (n >= 6) {
-        read.add(Arrays.copyOf(values, n));
+    for (final Object ring : rings) {
+      if (ring instanceof double[] points && points.length >= 6) {
+        read.add(points);
       } else if (read.isEmpty()) {
         return Optional.empty();
       }
@@ -428,17 +520,77 @@ final class GeoData {
     return read.isEmpty() ? Optional.empty() : Optional.of(read);
   }
 
-  /** A number that is finite; none for a text, null, NaN or Infinity, which Gson reads too. */
-  private static OptionalDouble coordinate(final JsonElement value) {
-    if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+  /**
+   * What follows an array's "[", to its "]", kept small: a ring, an array of positions, as its
+   * points (longitude, latitude…, one the same as the one before and the closing one left out);
+   * an array of arrays as the list of what they hold. What is no array is skipped, as is a
+   * position that is no two finite numbers.
+   *
+   * @param deeper how many arrays may still nest before the ring; what nests deeper is skipped
+   */
+  private static Object nested(
+      final JsonReader json, final DoubleUnaryOperator rounded, final int deeper)
+      throws IOException {
+    final List<Object> parts = new ArrayList<>();
+    double[] points = new double[16];
+    int n = 0;
+    while (json.hasNext()) {
+      if (json.peek() != JsonToken.BEGIN_ARRAY) {
+        json.skipValue();
+        continue;
+      }
+      json.beginArray();
+      final JsonToken first = json.peek();
+      if (first == JsonToken.BEGIN_ARRAY || first == JsonToken.END_ARRAY) {
+        if (deeper > 0) {
+          parts.add(nested(json, rounded, deeper - 1));
+        } else {
+          skipToEnd(json);
+        }
+        continue;
+      }
+      final OptionalDouble longitude = coordinate(json);
+      final OptionalDouble latitude = json.hasNext() ? coordinate(json) : OptionalDouble.empty();
+      skipToEnd(json);
+      if (longitude.isEmpty() || latitude.isEmpty()) {
+        continue;
+      }
+      final double x = rounded.applyAsDouble(longitude.getAsDouble());
+      final double y = rounded.applyAsDouble(latitude.getAsDouble());
+      if (n == 0 || points[n - 2] != x || points[n - 1] != y) {
+        if (n == points.length) {
+          points = Arrays.copyOf(points, n * 2);
+        }
+        points[n++] = x;
+        points[n++] = y;
+      }
+    }
+    json.endArray();
+    if (n == 0 && !parts.isEmpty()) {
+      return parts;
+    }
+    // GeoJSON closes a ring with its first point
+    if (n >= 4 && points[0] == points[n - 2] && points[1] == points[n - 1]) {
+      n -= 2;
+    }
+    return Arrays.copyOf(points, n);
+  }
+
+  private static void skipToEnd(final JsonReader json) throws IOException {
+    while (json.hasNext()) {
+      json.skipValue();
+    }
+    json.endArray();
+  }
+
+  /** The next value if it is a finite number; none for a text, null, NaN or Infinity. */
+  private static OptionalDouble coordinate(final JsonReader json) throws IOException {
+    if (json.peek() != JsonToken.NUMBER) {
+      json.skipValue();
       return OptionalDouble.empty();
     }
-    try {
-      final double read = value.getAsDouble();
-      return Double.isFinite(read) ? OptionalDouble.of(read) : OptionalDouble.empty();
-    } catch (final NumberFormatException e) {
-      return OptionalDouble.empty();
-    }
+    final double read = json.nextDouble();
+    return Double.isFinite(read) ? OptionalDouble.of(read) : OptionalDouble.empty();
   }
 
   /** The countries cut to the area; those left without a part in it are left out. */

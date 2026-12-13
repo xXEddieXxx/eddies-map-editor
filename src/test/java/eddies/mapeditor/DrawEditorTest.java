@@ -3386,16 +3386,15 @@ final class DrawEditorTest {
     final List<GeoData.Country> countries =
         GeoData.countries(
             GeoData.features(
-                GeoData.parse(
-                    new java.io.StringReader(
-                        "{\"type\": \"FeatureCollection\", \"features\": ["
-                            + "{\"properties\": {\"NAME\": \"A\"}, \"geometry\":"
-                            + " {\"type\": \"Polygon\", \"coordinates\": "
-                            + a
-                            + "}}, {\"properties\": {\"NAME\": \"B\"}, \"geometry\":"
-                            + " {\"type\": \"Polygon\", \"coordinates\": "
-                            + b
-                            + "}}]}"))),
+                new java.io.StringReader(
+                    "{\"type\": \"FeatureCollection\", \"features\": ["
+                        + "{\"properties\": {\"NAME\": \"A\"}, \"geometry\":"
+                        + " {\"type\": \"Polygon\", \"coordinates\": "
+                        + a
+                        + "}}, {\"properties\": {\"NAME\": \"B\"}, \"geometry\":"
+                        + " {\"type\": \"Polygon\", \"coordinates\": "
+                        + b
+                        + "}}]}")),
             "NAME");
     final GeoData.Extent extent = new GeoData.Extent(-5, 25, -5, 15);
     return new GeoData.Request(

@@ -3,7 +3,21 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.3
+## 0.3.4
+
+### Added
+
+- **A base map of a year of history, or of today's states and provinces** (#103, #107).
+  *A base map…* has two more sources: **The world in the year**, 59 years from 123000 BC to
+  2012 (eg 323 BC, 1914; borders from historical-basemaps, GPL 3, approximate), and **States
+  and provinces** (Natural Earth, eg the states of the USA or the counties of the UK). Each is
+  loaded from the net the first time you choose it and kept in the editor's folder *Base
+  maps*; without a connection the dialog says so, with **Try again**. Both are offered when a
+  map is created with *Draw a map* too: its **Base map** start has **Borders** to choose them.
+  Two more areas: **USA** and **British Isles**. A big GeoJSON file now needs far less memory
+  to read.
+
+## 0.3.3 · 2026-12-13
 
 ### Fixed
 

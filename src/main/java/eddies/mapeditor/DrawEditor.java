@@ -2954,7 +2954,8 @@ final class DrawEditor implements Editor {
                     MapFolder.chooserStart(project.getFolder(), "draw"),
                     "geojson",
                     "json",
-                    "svg"));
+                    "svg"),
+            BaseMaps.ofEditor());
     final Dialogs.Pane pane =
         Dialogs.newPane(
             "Real countries, cut to an area and fitted into the map.",
