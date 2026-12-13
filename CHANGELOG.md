@@ -3,7 +3,17 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.2
+## 0.3.3
+
+### Fixed
+
+- **A small island outlined with Borders becomes a territory.** On a big map, *Make
+  territories* said "No border changed noticeably" for an island under a few hundred pixels.
+  An area your lines close all around is now found from about 30 pixels, also an island the
+  picture shows that you trace, and the dialog offers it ticked instead of calling it "outside
+  the old map".
+
+## 0.3.2 · 2026-12-13
 
 From map makers' feedback on 0.3.0; each change under its GitHub issue.
 

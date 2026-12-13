@@ -14,6 +14,9 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.awt.geom.Area;
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -31,6 +34,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.prefs.Preferences;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -71,6 +75,8 @@ class RedrawDialog {
   private static final String HOW_TO_HIDDEN = "redrawHowToHidden";
   private static final String LOOK = "\n\nLook at them on the map; Undo takes it all back.";
   private static final String UNTOUCHED = "Not touched by your lines: off unless you tick it.";
+  // a loop drawn this close around a new area traces it
+  private static final int TRACED = 12;
   private static final String REMOVED =
       "Where territories become one, the others are removed with their owners and units; their"
           + " neighbours go to the one kept; canals through them are removed.";
@@ -168,7 +174,11 @@ class RedrawDialog {
                 ? " Cancel keeps your lines: close a gap with a border tool and make"
                     + " territories again."
                 : " Cancel keeps your lines.";
-    final Map<DetectedTerritory, String> names = names(project, from, redrawn, whyOff);
+    final Set<Group> outside =
+        redrawn.groups().stream()
+            .filter(group -> isOutside(from, group, strokes))
+            .collect(Collectors.toUnmodifiableSet());
+    final Map<DetectedTerritory, String> names = names(project, from, redrawn, whyOff, outside);
     final String nothing =
         drawnHere
             ? "The borders stay as they were."
@@ -211,6 +221,7 @@ class RedrawDialog {
               redrawn,
               group,
               whyOff.get(group),
+              outside.contains(group),
               names,
               rows,
               keepers,
@@ -815,7 +826,8 @@ class RedrawDialog {
     if (strokes.isEmpty()) {
       return List.of();
     }
-    if (strokes.stream().noneMatch(stroke -> stroke.crosses(group, from, redrawn))) {
+    if (strokes.stream().noneMatch(stroke -> stroke.crosses(group, from, redrawn))
+        && !closedIn(group, strokes)) {
       return List.of(UNTOUCHED);
     }
     final List<String> leaks = new ArrayList<>();
@@ -842,6 +854,51 @@ class RedrawDialog {
                         + move.from()
                         + how(List.of(move.into(), move.from()), strokes, from)));
     return List.copyOf(leaks);
+  }
+
+  /**
+   * Whether lines drawn close around a new area of the group without reaching it, eg an island
+   * traced a little off its coast: its center lies inside a ring of what the lines near it
+   * cover, and that ring is within {@value #TRACED} px of the area all around; an area far
+   * inside a big loop is not what the loop was drawn for.
+   */
+  private static boolean closedIn(final Group group, final List<Stroke> strokes) {
+    return group.added().stream()
+        .anyMatch(
+            area -> {
+              final Rectangle bounds =
+                  area.outlines().stream()
+                      .map(Polygon::getBounds)
+                      .reduce(Rectangle::union)
+                      .orElseGet(Rectangle::new);
+              final Area lines = new Area();
+              strokes.stream()
+                  .filter(stroke -> stroke.kind() == MapProject.Kind.DRAWN)
+                  .filter(stroke -> stroke.region().intersects(bounds))
+                  .forEach(stroke -> lines.add(stroke.area()));
+              bounds.grow(TRACED, TRACED);
+              return ringsOf(lines).stream()
+                  .anyMatch(
+                      ring ->
+                          ring.contains(area.center()) && bounds.contains(ring.getBounds2D()));
+            });
+  }
+
+  /** Each closed line of the shape's outline as a shape of its own, a hole's too. */
+  private static List<Path2D> ringsOf(final Area shape) {
+    final List<Path2D> rings = new ArrayList<>();
+    final double[] at = new double[6];
+    for (final PathIterator path = shape.getPathIterator(null, 1); !path.isDone(); path.next()) {
+      switch (path.currentSegment(at)) {
+        case PathIterator.SEG_MOVETO -> {
+          rings.add(new Path2D.Double());
+          rings.getLast().moveTo(at[0], at[1]);
+        }
+        case PathIterator.SEG_LINETO -> rings.getLast().lineTo(at[0], at[1]);
+        default -> rings.getLast().closePath();
+      }
+    }
+    return rings;
   }
 
   /**
@@ -920,15 +977,16 @@ class RedrawDialog {
       final MapProject project,
       final MapFiles from,
       final Redrawn redrawn,
-      final Map<Group, List<String>> whyOff) {
+      final Map<Group, List<String>> whyOff,
+      final Set<Group> outside) {
     return newNames(
         project,
         wanted(from, redrawn),
         Stream.concat(
                 redrawn.groups().stream()
-                    .filter(group -> startsTaken(from, group, whyOff.get(group))),
+                    .filter(group -> startsTaken(group, whyOff.get(group), outside)),
                 redrawn.groups().stream()
-                    .filter(group -> !startsTaken(from, group, whyOff.get(group))))
+                    .filter(group -> !startsTaken(group, whyOff.get(group), outside)))
             .flatMap(group -> group.added().stream())
             .toList());
   }
@@ -1033,11 +1091,26 @@ class RedrawDialog {
     return text.replaceAll("\\s+", " ").split("[:<(]", 2)[0].strip();
   }
 
-  // a new area over no old outline, eg a frame or a legend box, is no territory unless chosen;
-  // on a map without territories yet, eg a blank sheet drawn on, every area is one
+  // a new area over no old outline, eg a frame or a legend box, is no territory unless chosen
   private static boolean startsTaken(
-      final MapFiles from, final Group group, final List<String> whyOff) {
-    return whyOff.isEmpty() && (!group.territories().isEmpty() || !from.hasOutlines());
+      final Group group, final List<String> whyOff, final Set<Group> outside) {
+    return whyOff.isEmpty() && !outside.contains(group);
+  }
+
+  /**
+   * Whether the change counts as lying over no old outline: it changes no territory, as a frame
+   * or a legend box, and also as an area the picture shows inside a territory that keeps its
+   * outline, eg a lake or a box printed in a sea zone, which a redraw from a picture must not
+   * make a territory unasked. Not when lines were drawn and its new area lies in a territory, eg
+   * an islet drawn into a sea zone: that is meant.
+   */
+  private static boolean isOutside(
+      final MapFiles from, final Group group, final List<Stroke> strokes) {
+    return group.territories().isEmpty()
+        && (strokes.isEmpty()
+            || group.added().stream()
+                .noneMatch(
+                    area -> from.territoryAt(area.center().x, area.center().y).isPresent()));
   }
 
   /**
@@ -1050,13 +1123,14 @@ class RedrawDialog {
       final Redrawn redrawn,
       final Group group,
       final List<String> whyOff,
+      final boolean outside,
       final Map<DetectedTerritory, String> names,
       final List<NewRow> rows,
       final Map<DetectedTerritory, JComboBox<String>> keepers,
       final Map<Group, JCheckBox> takes,
       final Runnable check,
       final List<Runnable> pictures) {
-    final JCheckBox take = new JCheckBox("Take", startsTaken(from, group, whyOff));
+    final JCheckBox take = new JCheckBox("Take", whyOff.isEmpty() && !outside);
     take.getAccessibleContext().setAccessibleName("Take this change");
     takes.put(group, take);
     final List<JComponent> lines = new ArrayList<>();
@@ -1076,7 +1150,7 @@ class RedrawDialog {
     }
     for (final DetectedTerritory area : group.added()) {
       final NewRow row =
-          newRow(area, names.get(area), group.territories().isEmpty(), check, lines);
+          newRow(area, names.get(area), outside, check, lines);
       rows.add(row);
       parts.addAll(List.of(row.name(), row.kind()));
     }

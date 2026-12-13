@@ -75,6 +75,8 @@ final class MapPicture {
   private static final int MIN_KNOWN_AREA = 30;
   // an area under a line drawn by hand is kept from this share of the least area
   private static final int DRAWN_SHARE = 4;
+  // an area lines drawn by hand close all around is kept if it holds a block this wide and high
+  private static final int THICK = 5;
   // the widest gap in a line closed where it joins areas the map knows apart; an eraser's band is
   // wider, so a border erased on purpose stays open
   private static final int GAP = 1;
@@ -1255,7 +1257,10 @@ final class MapPicture {
    * of the least area, at least 30 px, that reaches under what was drawn, the lines the map maker
    * drew by hand a little wider: an area they close is meant, not a gap, eg a small territory cut
    * out of two on a big map. An area a line only touches is kept too, eg a lake a border ends at;
-   * the floor leaves out what is small as a letter's hole.
+   * the floor leaves out what is small as a letter's hole. In a pocket the drawn lines close all
+   * around, eg an islet drawn into a sea zone, an area is kept from 30 px if it holds a block of
+   * 5 x 5 pixels ({@link #closedByDrawn}): no letter's hole is that, nor the lens between two
+   * strokes.
    */
   static DetectedMap detect(
       final BufferedImage image,
@@ -1407,7 +1412,7 @@ final class MapPicture {
     known.stream()
         .filter(p -> p.x >= 0 && p.y >= 0 && p.x < width && p.y < height)
         .forEach(p -> holdingKnown.add(labels[p.y * width + p.x]));
-    final Set<Integer> underDrawn = underDrawn();
+    final UnderDrawn underDrawn = underDrawn(all, stack);
     final List<Region> kept =
         all.stream()
             .filter(
@@ -1415,7 +1420,10 @@ final class MapPicture {
                     r.area() >= minArea
                         || holdingKnown.contains(r.label())
                         // a line drawn says less than a center: no letter's hole it runs over
-                        || (r.area() >= minArea / DRAWN_SHARE && underDrawn.contains(r.label())))
+                        || (r.area() >= minArea / DRAWN_SHARE
+                            && underDrawn.reached().contains(r.label()))
+                        // but an area the lines close all around is drawn on purpose
+                        || underDrawn.closed().contains(r.label()))
             .collect(Collectors.toCollection(ArrayList::new));
     final boolean[] isKept = new boolean[next];
     kept.forEach(r -> isKept[r.label()] = true);
@@ -1425,9 +1433,16 @@ final class MapPicture {
     return kept;
   }
 
-  /** The labels of the areas reaching under the lines drawn by hand. */
-  private Set<Integer> underDrawn() {
-    final Set<Integer> under = new HashSet<>();
+  /**
+   * The areas the lines drawn by hand say are meant.
+   *
+   * @param reached the labels of the areas reaching under the lines
+   * @param closed the labels of the areas meant in the pockets the lines close all around
+   */
+  private record UnderDrawn(Set<Integer> reached, Set<Integer> closed) {}
+
+  /** What the lines drawn by hand reach and close, by the labels as first found. */
+  private UnderDrawn underDrawn(final List<Region> all, final int[] stack) {
     final Rectangle box =
         drawn.stream()
             .map(Shape::getBounds)
@@ -1435,7 +1450,7 @@ final class MapPicture {
             .orElseGet(Rectangle::new)
             .intersection(new Rectangle(width, height));
     if (box.isEmpty()) {
-      return under;
+      return new UnderDrawn(Set.of(), Set.of());
     }
     // drawn once as a bit a pixel, as joining many lines' shapes or asking them pixel by pixel
     // takes long
@@ -1447,6 +1462,7 @@ final class MapPicture {
     drawn.forEach(graphics::fill);
     graphics.dispose();
     final Raster bits = mask.getRaster();
+    final Set<Integer> under = new HashSet<>();
     for (int y = 0; y < box.height; y++) {
       for (int x = 0; x < box.width; x++) {
         final int label = labels[(box.y + y) * width + box.x + x];
@@ -1455,7 +1471,126 @@ final class MapPicture {
         }
       }
     }
-    return under;
+    return new UnderDrawn(Set.copyOf(under), closedByDrawn(bits, box, under, all, stack));
+  }
+
+  /**
+   * The areas meant in each pocket the lines drawn by hand close all around: what the box's
+   * edge is not reached from without crossing a line pixel under what was drawn; an area an
+   * older line helps to close is in none, as the way out leads over that line. Only areas
+   * holding a block of {@link #THICK} pixels each way count: not the lens between two strokes of
+   * one border, the strip between a line drawn and an old one close beside it, or a thin rim of
+   * sea around a traced island. Of those, the ones reaching under the lines are meant, eg an
+   * islet drawn into a sea zone, whatever dark mark it holds, or both halves of a loop across a
+   * border; if none does, the biggest, eg an island traced a little off its own coast line.
+   *
+   * @param under the labels of the areas reaching under the lines
+   */
+  private Set<Integer> closedByDrawn(
+      final Raster bits,
+      final Rectangle box,
+      final Set<Integer> under,
+      final List<Region> all,
+      final int[] queue) {
+    final boolean[] seen = new boolean[box.width * box.height];
+    for (int x = 0; x < box.width; x++) {
+      spread(x, bits, box, seen, queue);
+      spread((box.height - 1) * box.width + x, bits, box, seen, queue);
+    }
+    for (int y = 0; y < box.height; y++) {
+      spread(y * box.width, bits, box, seen, queue);
+      spread(y * box.width + box.width - 1, bits, box, seen, queue);
+    }
+    final Map<Integer, Integer> areaOf =
+        all.stream().collect(Collectors.toMap(Region::label, Region::area));
+    final Set<Integer> closed = new HashSet<>();
+    for (int start = 0; start < seen.length; start++) {
+      // what is not seen yet lies in a pocket; its pixels are the queue's first ones
+      final int pocket = spread(start, bits, box, seen, queue);
+      if (pocket == 0) {
+        continue;
+      }
+      final Set<Integer> inside = new HashSet<>();
+      for (int i = 0; i < pocket; i++) {
+        inside.add(labels[inPicture(queue[i], box)]);
+      }
+      final List<Integer> thick =
+          inside.stream()
+              .filter(areaOf::containsKey)
+              // one of the least area is kept anyway, and is thick enough
+              .filter(label -> areaOf.get(label) >= minArea || isThick(label, box, queue, pocket))
+              .sorted(Comparator.<Integer, Integer>comparing(areaOf::get).reversed())
+              .toList();
+      final List<Integer> reaching = thick.stream().filter(under::contains).toList();
+      closed.addAll(reaching.isEmpty() ? thick.subList(0, Math.min(1, thick.size())) : reaching);
+    }
+    return Set.copyOf(closed);
+  }
+
+  /**
+   * Floods from the box's pixel over all pixels not seen but line pixels under what was drawn.
+   *
+   * @return how many pixels it reached; they are the queue's first ones, 0 from a pixel seen or
+   *     under a drawn line
+   */
+  private int spread(
+      final int start,
+      final Raster bits,
+      final Rectangle box,
+      final boolean[] seen,
+      final int[] queue) {
+    if (seen[start] || isDrawnLine(start, bits, box)) {
+      return 0;
+    }
+    int tail = 0;
+    queue[tail++] = start;
+    seen[start] = true;
+    for (int head = 0; head < tail; head++) {
+      final int p = queue[head];
+      final int x = p % box.width;
+      final int y = p / box.width;
+      final int[] around = {
+        x > 0 ? p - 1 : -1,
+        x < box.width - 1 ? p + 1 : -1,
+        y > 0 ? p - box.width : -1,
+        y < box.height - 1 ? p + box.width : -1
+      };
+      for (final int n : around) {
+        if (n >= 0 && !seen[n] && !isDrawnLine(n, bits, box)) {
+          seen[n] = true;
+          queue[tail++] = n;
+        }
+      }
+    }
+    return tail;
+  }
+
+  private boolean isDrawnLine(final int inBox, final Raster bits, final Rectangle box) {
+    return labels[inPicture(inBox, box)] < 0
+        && bits.getSample(inBox % box.width, inBox / box.width, 0) != 0;
+  }
+
+  private int inPicture(final int inBox, final Rectangle box) {
+    return (box.y + inBox / box.width) * width + box.x + inBox % box.width;
+  }
+
+  /** Whether the area holds a block of THICK pixels each way, among the pocket's pixels. */
+  private boolean isThick(
+      final int label, final Rectangle box, final int[] pocket, final int count) {
+    for (int i = 0; i < count; i++) {
+      final int x = pocket[i] % box.width;
+      final int y = pocket[i] / box.width;
+      boolean block = x + THICK <= box.width && y + THICK <= box.height;
+      for (int dy = 0; block && dy < THICK; dy++) {
+        for (int dx = 0; block && dx < THICK; dx++) {
+          block = labels[(box.y + y + dy) * width + box.x + x + dx] == label;
+        }
+      }
+      if (block) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

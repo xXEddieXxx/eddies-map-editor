@@ -1099,14 +1099,16 @@ final class MapProjectTest {
                     .isGreaterThan(215));
   }
 
-  @DisplayName("A small area closed by a line drawn by hand becomes a territory on a big map")
+  @DisplayName(
+      "A small area a line drawn by hand closes against an old border becomes a territory on a"
+          + " big map from a quarter of the least area")
   @Test
   void keepsSmallAreaDrawnByHand() {
-    // given a map of 6000 x 1000, where an area under 300 px counts as a gap, and two loops drawn
-    // by hand: one around about 120 px, one around about 50 px
+    // given a map of 6000 x 1000, where an area under 300 px counts as a gap, and two bays drawn
+    // by hand against the border down the middle: one around about 120 px, one around about 50 px
     final MapProject project = givenBigMapOfTwo();
-    project.drawBorder(givenLoop(500, 14));
-    project.drawBorder(givenLoop(700, 10));
+    project.drawBorder(givenBay(300, 14));
+    project.drawBorder(givenBay(600, 10));
     final MapFiles from = project.getFiles();
     final Rectangle region = project.drawnRegion().orElseThrow();
 
@@ -1127,8 +1129,132 @@ final class MapProjectTest {
         .satisfies(
             area ->
                 assertThat(area.outlines().getFirst().getBounds())
-                    .as("inside the bigger loop")
-                    .matches(new Rectangle(495, 495, 25, 25)::contains));
+                    .as("inside the bigger bay")
+                    .matches(new Rectangle(2995, 295, 25, 25)::contains));
+  }
+
+  @DisplayName(
+      "An area lines drawn by hand close all around becomes a territory from 30 px, eg an islet"
+          + " drawn into a sea zone; a letter's hole a drawn line runs over stays a gap")
+  @Test
+  void keepsTinyAreaClosedByHand() {
+    // given a map of 6000 x 1000 (least area 300, a quarter 75) with a letter's hole of about
+    // 50 px in its picture; a loop drawn by hand around about 50 px, and a line drawn by hand
+    // down the hole's left side
+    final MapProject project = givenBigMapWithLetter();
+    project.drawBorder(givenLoop(700, 10));
+    project.drawBorder(
+        new MapProject.BorderLine(
+            List.of(new Point(904, 480), new Point(904, 530)), 3, Color.BLACK));
+
+    // when
+    final Redrawn redrawn = givenRedrawnWhereDrawn(project);
+
+    // then
+    assertThat(redrawn.added())
+        .as("the loop's inside, though under a quarter of the least area; not the hole, which"
+            + " the picture's own lines close")
+        .singleElement()
+        .satisfies(
+            area ->
+                assertThat(area.outlines().getFirst().getBounds())
+                    .as("inside the loop")
+                    .matches(new Rectangle(695, 495, 21, 21)::contains));
+  }
+
+  @DisplayName(
+      "An island the picture shows with its coast line, traced by hand with a thin rim of sea"
+          + " between, becomes a territory: the island, not the rim")
+  @Test
+  void keepsIslandTracedByHand() {
+    // given the picture's square of about 50 px inside its own line, and a loop drawn by hand
+    // around it, a pixel of land between the two lines
+    final MapProject project = givenBigMapWithLetter();
+    project.drawBorder(givenLoop(900, 18));
+
+    // when
+    final Redrawn redrawn = givenRedrawnWhereDrawn(project);
+
+    // then
+    assertThat(redrawn.added())
+        .as("what the loop holds that is thick enough, though an older line closes it; the rim"
+            + " between the lines, the bigger area, is none")
+        .singleElement()
+        .satisfies(
+            area ->
+                assertThat(area.outlines().getFirst().getBounds())
+                    .as("the square")
+                    .matches(new Rectangle(900, 500, 19, 19)::contains));
+  }
+
+  @DisplayName(
+      "The thin lens between two strokes of one line drawn by hand is no territory, though the"
+          + " strokes close it all around")
+  @Test
+  void lensBetweenStrokesIsNoArea() {
+    // given a line drawn by hand, and a second stroke leaving it by 6 px and coming back, around
+    // a lens 3 px high of about 60 px
+    final MapProject project = givenBigMapOfTwo();
+    project.drawBorder(
+        new MapProject.BorderLine(
+            List.of(new Point(1000, 500), new Point(1200, 500)), 3, Color.BLACK));
+    project.drawBorder(
+        new MapProject.BorderLine(
+            List.of(
+                new Point(1050, 500),
+                new Point(1056, 506),
+                new Point(1074, 506),
+                new Point(1080, 500)),
+            3,
+            Color.BLACK));
+
+    // when
+    final Redrawn redrawn = givenRedrawnWhereDrawn(project);
+
+    // then
+    assertThat(redrawn.added()).as("nothing as wide as an area is closed").isEmpty();
+  }
+
+  @DisplayName(
+      "A small loop drawn by hand across the border of two territories makes both halves, not"
+          + " one with a hole beside it")
+  @Test
+  void keepsBothHalvesOfALoopAcrossABorder() {
+    // given a loop of 16 px over the border down the middle, each half about 65 px inside
+    final MapProject project = givenBigMapOfTwo();
+    project.drawBorder(givenLoop(2992, 16));
+
+    // when
+    final Redrawn redrawn = givenRedrawnWhereDrawn(project);
+
+    // then
+    assertThat(redrawn.added())
+        .as("both under a quarter of the least area, both closed all around by the loop and"
+            + " the border under it")
+        .hasSize(2);
+  }
+
+  /** The big map of two with a letter's hole: a square line around about 50 px at 904, 504. */
+  private static MapProject givenBigMapWithLetter() {
+    final BufferedImage picture = givenBigPicture();
+    final Graphics2D graphics = picture.createGraphics();
+    graphics.setColor(Color.BLACK);
+    graphics.setStroke(new BasicStroke(3));
+    graphics.drawRect(904, 504, 10, 10);
+    graphics.dispose();
+    final MapProject project = MapProject.newEmpty();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    return project;
+  }
+
+  /** Make territories where lines were drawn, knowing the lines. */
+  private static Redrawn givenRedrawnWhereDrawn(final MapProject project) {
+    final MapFiles from = project.getFiles();
+    return from.withBordersFrom(
+        from.picture().orElseThrow(),
+        project.drawnRegion().orElseThrow(),
+        project.drawnLines(),
+        () -> Long.MAX_VALUE);
   }
 
   @DisplayName("Only lines drawn on a map with territories keep small areas")
@@ -1171,6 +1297,18 @@ final class MapProjectTest {
     graphics.drawLine(3000, 0, 3000, 1000);
     graphics.dispose();
     return picture;
+  }
+
+  /** A line of three sides of a square, from the border down the middle at y and back to it. */
+  private static MapProject.BorderLine givenBay(final int y, final int side) {
+    return new MapProject.BorderLine(
+        List.of(
+            new Point(3000, y),
+            new Point(3000 + side, y),
+            new Point(3000 + side, y + side),
+            new Point(3000, y + side)),
+        3,
+        Color.BLACK);
   }
 
   /** A closed square line with its top left corner at x, 500. */

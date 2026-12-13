@@ -909,9 +909,10 @@ record MapFiles(
 
   /**
    * As {@link #withBordersFrom(BufferedImage, Rectangle, LongSupplier)}, an area that reaches
-   * under what was drawn kept from a quarter of the least area ({@link
-   * MapPicture#detect(BufferedImage, Rectangle, Collection, Collection)}), so a small territory
-   * the map maker closed with lines is new, not a hole.
+   * under what was drawn kept from a quarter of the least area, the biggest in a pocket the
+   * drawn lines close all around from 30 px ({@link MapPicture#detect(BufferedImage, Rectangle,
+   * Collection, Collection)}), so a small territory the map maker closed with lines is new, not
+   * a hole.
    *
    * @param drawn what each line drawn by hand covers, {@link MapProject#drawnLines}
    */

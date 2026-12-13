@@ -73,6 +73,10 @@ chosen territory in place of the list.
        one they do not touch, or that runs through a gap in an old line, starts unticked and
        says why, as does an area outside the old map.
        A new area of a change taken is added under the name you give it.
+       A small area is found when your lines close it all around, eg a little island outlined
+       in a sea zone; one closed partly by an older line must be a bit bigger to count. Trace
+       an island the picture shows on its coast line or just beside it: farther off, the sea
+       between your line and the coast comes as an area of its own.
        A change not taken stays as it was. Cancel keeps your lines, so you can close a gap
        first.
     4. Save. Only the tiles the lines touched are written, their first version kept in Backups.

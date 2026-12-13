@@ -2,6 +2,7 @@ package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
@@ -376,6 +377,137 @@ final class RedrawDialogTest {
     assertThat(texts(content.root()))
         .as("said why")
         .contains("Outside the old map, eg a frame or a legend box.");
+  }
+
+  @DisplayName(
+      "An islet drawn into a sea zone, which keeps its outline around it, starts taken and is"
+          + " not called outside the old map")
+  @Test
+  void isletInAZoneStartsTaken() throws Exception {
+    // given a loop drawn into the sea
+    final MapProject project = givenMap();
+    project.drawBorder(givenLoop(300, 240, 30));
+    final Redrawn redrawn = givenRedrawnInPlace(project);
+
+    // when
+    final RedrawDialog.Content content = RedrawDialog.content(project, project.getFiles(), redrawn);
+
+    // then
+    assertThat(redrawn.groups())
+        .as("a group of its own, as the zone around is as it was")
+        .singleElement()
+        .matches(group -> group.territories().isEmpty() && group.added().size() == 1, "alone");
+    assertThat(take(content).isSelected()).as("drawn inside a territory: meant").isTrue();
+    assertThat(texts(content.root()))
+        .as("it lies in the old map")
+        .noneMatch(t -> t.contains("Outside the old map"));
+  }
+
+  @DisplayName(
+      "Redraw borders with no line drawn leaves off an area the picture shows inside a"
+          + " territory that keeps its outline, eg a box printed in a sea zone")
+  @Test
+  void pictureAreaInsideATerritoryStartsOff() throws Exception {
+    // given the map's picture with a box in the sea, not drawn with the border tools
+    final MapProject project = givenMap();
+    project.loadPicture(givenPictureWithIsland(300, 240, 30));
+    final Redrawn redrawn = givenRedrawnInPlace(project);
+
+    // when
+    final RedrawDialog.Content content = RedrawDialog.content(project, project.getFiles(), redrawn);
+
+    // then
+    assertThat(redrawn.groups())
+        .as("the box alone")
+        .singleElement()
+        .matches(group -> group.territories().isEmpty() && group.added().size() == 1, "alone");
+    assertThat(take(content).isSelected()).as("no territory unless chosen").isFalse();
+    assertThat(content.choices().get().added()).as("nothing added").isEmpty();
+  }
+
+  @DisplayName(
+      "An island the picture shows, traced with a loop 4 px off its coast, starts taken: the"
+          + " lines close around it, though they do not reach it")
+  @Test
+  void islandTracedOffItsCoastStartsTaken() throws Exception {
+    // given an island of 16 px in the sea's picture and a loop drawn around it, 4 px of sea
+    // between the two lines
+    final MapProject project = givenMap();
+    project.loadPicture(givenPictureWithIsland(307, 247, 16));
+    project.drawBorder(givenLoop(300, 240, 30));
+    final Redrawn redrawn = givenRedrawnInPlace(project);
+
+    // when
+    final RedrawDialog.Content content = RedrawDialog.content(project, project.getFiles(), redrawn);
+
+    // then
+    assertThat(redrawn.groups().stream().flatMap(group -> group.added().stream()))
+        .as("the island and the sea around it in the loop")
+        .hasSize(2);
+    assertThat(buttons(content.root()).filter(b -> b.getText().equals("Take")))
+        .as("each touched or closed in by the loop")
+        .isNotEmpty()
+        .allMatch(AbstractButton::isSelected);
+    assertThat(texts(content.root()))
+        .as("none called untouched")
+        .doesNotContain("Not touched by your lines: off unless you tick it.");
+  }
+
+  @DisplayName(
+      "An area the picture shows far inside a big loop drawn by hand stays off as not touched:"
+          + " the loop was not drawn for it")
+  @Test
+  void areaFarInsideALoopStartsOff() throws Exception {
+    // given an island of 16 px in the sea's picture and a loop drawn 19 px and more around it
+    final MapProject project = givenMap();
+    project.loadPicture(givenPictureWithIsland(307, 247, 16));
+    project.drawBorder(
+        new MapProject.BorderLine(
+            List.of(
+                new Point(260, 228),
+                new Point(370, 228),
+                new Point(370, 294),
+                new Point(260, 294),
+                new Point(260, 228)),
+            3,
+            Color.BLACK));
+    final Redrawn redrawn = givenRedrawnInPlace(project);
+
+    // when
+    final RedrawDialog.Content content = RedrawDialog.content(project, project.getFiles(), redrawn);
+
+    // then
+    assertThat(texts(content.root()))
+        .as("the island is told as not touched")
+        .contains("Not touched by your lines: off unless you tick it.");
+    assertThat(buttons(content.root()).filter(b -> b.getText().equals("Take")))
+        .as("the loop's own area taken, the island not")
+        .extracting(AbstractButton::isSelected)
+        .containsExactlyInAnyOrder(true, false);
+  }
+
+  /** The map's picture with a square line of that side in the sea, its corner at x, y. */
+  private static BufferedImage givenPictureWithIsland(final int x, final int y, final int side) {
+    final BufferedImage picture = MapPictureTest.givenPicture();
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(Color.BLACK);
+    g.setStroke(new BasicStroke(3));
+    g.drawRect(x, y, side, side);
+    g.dispose();
+    return picture;
+  }
+
+  /** A closed square line of that side, its corner at x, y. */
+  private static MapProject.BorderLine givenLoop(final int x, final int y, final int side) {
+    return new MapProject.BorderLine(
+        List.of(
+            new Point(x, y),
+            new Point(x + side, y),
+            new Point(x + side, y + side),
+            new Point(x, y + side),
+            new Point(x, y)),
+        3,
+        Color.BLACK);
   }
 
   @DisplayName("A gap no line drawn crosses starts off; the split a pencil line made, taken")
