@@ -15,6 +15,7 @@ import java.util.Optional;
 import eddies.mapeditor.MapPicture.Surface;
 import java.util.function.Supplier;
 import javax.swing.Box;
+import javax.swing.DefaultComboBoxModel;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
@@ -27,7 +28,9 @@ import javax.swing.text.DefaultFormatter;
 /**
  * The tools that draw border lines into the map's picture, shared by Draw's steps 2 and 3 and
  * Territories' Borders, so both draw alike: Pen, Line, Rectangle, Ellipse, Polygon, Shape (with
- * its fields) and Eraser (with its width); each line's ends brought to the borders near them.
+ * its fields) and Eraser (with its width); each line's ends brought to the borders near them. A
+ * line clicked point by point is straight, rough or an arc as chosen ({@link LineShape}). Move
+ * borders is in the row with them; who shows it arms it, as what it moves differs.
  */
 final class BorderTools {
   /** The tools that draw borders, in the order both toolbars show them. */
@@ -39,10 +42,12 @@ final class BorderTools {
           Tool.ELLIPSE,
           Tool.POLYGON,
           Tool.SHAPE,
-          Tool.ERASER);
+          Tool.ERASER,
+          Tool.MOVE);
 
   // banner texts short enough for 1280 px beside the tools; their tool tips say more
   static final String ERASER_HOW_TO = "Click erases a border, drag a part.";
+  static final String ARC_HOW_TO = "Click start and end, then move to bend the arc and click.";
   // how near a border, in pixels of the screen, a drawn line's end is brought to it
   private static final int SNAP_PIXELS = 12;
 
@@ -63,10 +68,14 @@ final class BorderTools {
   private final JCheckBox snap = new JCheckBox("Snap", true);
   /** The shape, its size and rotation, Snap: shown with the Shape tool. */
   final JComponent shapeTools = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  /** How the Line and the Polygon draw between the points clicked; an arc is the Line's alone. */
+  final JComboBox<LineShape> lineShape = new JComboBox<>(LineShape.values());
+  private boolean offeringShapes;
 
   /**
    * @param style the picture's line style, which every line is drawn in
-   * @param changed runs when the shape or the eraser's width is chosen, so the map takes it
+   * @param changed runs when the shape, the line's shape or the eraser's width is chosen, so the
+   *     map takes it
    */
   BorderTools(
       final Component page,
@@ -86,6 +95,15 @@ final class BorderTools {
         e -> {
           if (!settingEraser) {
             eraserChosen = true;
+            changed.run();
+          }
+        });
+    lineShape.setToolTipText(
+        "Between the points clicked: straight, rough like a coast, or an arc, eg for a sea zone");
+    lineShape.getAccessibleContext().setAccessibleName("Line shape");
+    lineShape.addActionListener(
+        e -> {
+          if (!offeringShapes) {
             changed.run();
           }
         });
@@ -163,7 +181,8 @@ final class BorderTools {
       }
       case LINE -> {
         map.drawLineByPoints(this::drawn);
-        yield "Click points, double-click to end.";
+        shapeLines(tool);
+        yield arcHowTo(tool).orElse("Click points, double-click to end.");
       }
       case RECTANGLE -> {
         map.drawRectangle(this::drawn);
@@ -175,6 +194,7 @@ final class BorderTools {
       }
       case POLYGON -> {
         map.drawPolygon(this::drawn);
+        shapeLines(tool);
         yield "Click corners, double-click to close, or drag around an area.";
       }
       case SHAPE -> {
@@ -189,6 +209,36 @@ final class BorderTools {
       }
       case BUCKET, MOVE -> throw new IllegalArgumentException(tool.title + " draws no border line");
     };
+  }
+
+  /**
+   * The line the map takes point by point next, {@link MapView#drawLineByPoints}, is drawn as
+   * chosen: straight, rough, or as an arc, which only the Line offers.
+   */
+  void shapeLines(final Tool tool) {
+    final DefaultComboBoxModel<LineShape> offered =
+        (DefaultComboBoxModel<LineShape>) lineShape.getModel();
+    // what the tool offers is not the map maker's choice: the map is not armed again for it
+    offeringShapes = true;
+    if (tool != Tool.LINE) {
+      if (lineShape.getSelectedItem() == LineShape.ARC) {
+        lineShape.setSelectedItem(LineShape.STRAIGHT);
+      }
+      offered.removeElement(LineShape.ARC);
+    } else if (offered.getIndexOf(LineShape.ARC) < 0) {
+      offered.addElement(LineShape.ARC);
+    }
+    offeringShapes = false;
+    final LineShape chosen = (LineShape) lineShape.getSelectedItem();
+    if (chosen != LineShape.STRAIGHT) {
+      map.shapeLine(chosen::through, chosen.endsWith());
+    }
+  }
+
+  /** What the clicks do while the tool draws an arc, for the banner; empty while it draws none. */
+  Optional<String> arcHowTo(final Tool tool) {
+    return Optional.of(ARC_HOW_TO)
+        .filter(arc -> tool == Tool.LINE && lineShape.getSelectedItem() == LineShape.ARC);
   }
 
   /**

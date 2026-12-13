@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import javax.swing.AbstractButton;
@@ -31,6 +32,7 @@ import javax.swing.JMenuItem;
 import javax.swing.JRootPane;
 import javax.swing.JSpinner;
 import javax.swing.JTextField;
+import javax.swing.JToggleButton;
 import javax.swing.JViewport;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.DisplayName;
@@ -210,7 +212,7 @@ final class TerritoriesEditorTest {
             "Territories · merge territories | Edit mode | Stop",
             "Territories · split a territory | Splits | Cancel",
             "Borders · edit the picture | Edits the picture | Stop",
-            "Reshape · paint over neighbours | Reshapes | Cancel",
+            "Reshape · take neighbours' land | Reshapes | Cancel",
             "Territories · select | no pill | no button");
     assertThat(done).as("no Done anywhere on the map: that word is the header's").containsOnly(false);
   }
@@ -247,7 +249,8 @@ final class TerritoriesEditorTest {
         .containsExactly(after[0]);
   }
 
-  @DisplayName("Territories shows Draw's seven border tools; one chosen edits the map's picture")
+  @DisplayName("Territories shows Draw's border tools, Move among them; one chosen edits the map's"
+      + " picture")
   @Test
   void showsDrawsBorderTools() throws Exception {
     // given
@@ -293,11 +296,12 @@ final class TerritoriesEditorTest {
     // then
     assertThat(names)
         .as("Draw's border tools by name, in Draw's order: the freehand one a Pen, as it draws")
-        .containsExactly("Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser");
+        .containsExactly(
+            "Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser", "Move borders");
     assertThat(likeDraw).as("each with Draw's glyph and tool tip").containsOnly(true);
     assertThat(seen)
         .as("no badge before; once Rectangle is chosen the badge, Draw's hint and the way back,"
-            + " the row Borders' with its seven tools; Stop brings Territories' own row back")
+            + " the row Borders' with its eight tools; Stop brings Territories' own row back")
         .containsExactly(
             false,
             true,
@@ -397,6 +401,156 @@ final class TerritoriesEditorTest {
         in, AbstractButton.class, b -> name.equals(b.getAccessibleContext().getAccessibleName()));
   }
 
+  @DisplayName("Borders › Move: a drag moves a border and the territories with it, one step; a"
+      + " drag that starts on no border says why nothing moved")
+  @Test
+  void movesABorder() throws Exception {
+    // given four lands, their borders down x 300 and across y 150
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = TerritoryPushTest.givenJaggedPicture();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    final MapFiles before = project.getFiles();
+    final String left = before.territoryAt(150, 75).orElseThrow();
+    final String right = before.territoryAt(450, 75).orElseThrow();
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          final JRootPane root = new JRootPane();
+          root.getContentPane().add(editor.page());
+          editor.showing();
+          borderTool(map, DrawEditor.Tool.MOVE).doClick();
+          seen.add(map.bannerText().orElseThrow());
+          final JSpinner size =
+              find(
+                  map,
+                  JSpinner.class,
+                  s -> "Move borders size in pixels"
+                      .equals(s.getAccessibleContext().getAccessibleName()));
+          seen.add(shownIn(map, size));
+          size.setValue(100);
+          editor.bordersMoved(List.of(new Point(300, 80), new Point(340, 80)));
+          seen.add(project.getFiles().territoryAt(320, 80).orElseThrow());
+          seen.add(Toast.shown(root.getLayeredPane()).isPresent());
+          project.undo();
+          seen.add(project.getFiles() == before);
+          editor.bordersMoved(List.of(new Point(150, 75), new Point(190, 75)));
+          seen.add(project.getFiles() == before);
+          seen.add(
+              Toast.shown(root.getLayeredPane())
+                  .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+                  .orElse(""));
+        });
+
+    // then
+    assertThat(right).as("two lands").isNotEqualTo(left);
+    assertThat(seen)
+        .as("the pill's hint and the Size field; the land the border passed is the left one's, no"
+            + " toast; one undo takes it back; a drag inside a land moves nothing and says why")
+        .containsExactly(
+            "Drag a border or a corner to move it. The territories follow.",
+            true,
+            left,
+            false,
+            true,
+            true,
+            "! Not moved: start on or beside a border between two territories or two sea zones.");
+  }
+
+  @DisplayName("Borders › Move says which territories a push connected, with Undo")
+  @Test
+  void movedBorderTellsConnections() throws Exception {
+    // given the land above a bay and the one below it, parted by a third at the bay's tip
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = TerritoryPushTest.givenBayTipPicture();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    final String above = project.getFiles().territoryAt(300, 50).orElseThrow();
+    final String below = project.getFiles().territoryAt(300, 250).orElseThrow();
+    final List<Object> seen = new ArrayList<>();
+
+    // when the lower border's end is dragged up to the upper one's, so the two lie side by side
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          final JRootPane root = new JRootPane();
+          root.getContentPane().add(editor.page());
+          editor.showing();
+          borderTool(map, DrawEditor.Tool.MOVE).doClick();
+          find(
+                  map,
+                  JSpinner.class,
+                  s -> "Move borders size in pixels"
+                      .equals(s.getAccessibleContext().getAccessibleName()))
+              .setValue(120);
+          editor.bordersMoved(List.of(new Point(250, 165), new Point(250, 140)));
+          final Toast toast = Toast.shown(root.getLayeredPane()).orElseThrow();
+          seen.add(toast.getAccessibleContext().getAccessibleDescription());
+          seen.add(MapXml.neighbors(project.game(), above).contains(below));
+          find(toast, AbstractButton.class, b -> "Undo".equals(b.getText())).doClick();
+          seen.add(MapXml.neighbors(project.game(), above).contains(below));
+        });
+
+    // then
+    assertThat(seen)
+        .as("the toast names the connection made; its Undo takes the push back")
+        .containsExactly(
+            "✓ Border moved · "
+                + String.join(" and ", new TreeSet<>(List.of(above, below)))
+                + " now connected",
+            true,
+            false);
+  }
+
+  @DisplayName("Reshape says which territories it connected, in its toast")
+  @Test
+  void reshapeTellsConnections() throws Exception {
+    // given four lands meeting in a point, the ones across it not connected
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = TerritoryPushTest.givenJaggedPicture();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    final String topLeft = project.getFiles().territoryAt(150, 75).orElseThrow();
+    final String bottomRight = project.getFiles().territoryAt(450, 225).orElseThrow();
+    final List<Object> seen = new ArrayList<>();
+
+    // when the top left land takes the top right one's land above the bottom right one
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          final JRootPane root = new JRootPane();
+          root.getContentPane().add(editor.page());
+          editor.showing();
+          editor.show(topLeft);
+          tool(map, "Reshape").doClick();
+          editor.reshapeOutline(
+              List.of(
+                  new Point(290, 100), new Point(400, 100), new Point(400, 145),
+                  new Point(290, 145)));
+          find(map, AbstractButton.class, b -> "Apply".equals(b.getText())).doClick();
+          seen.add(
+              Toast.shown(root.getLayeredPane())
+                  .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+                  .orElse("no toast"));
+        });
+
+    // then
+    assertThat(MapXml.neighbors(project.game(), topLeft))
+        .as("the two lie side by side now and are connected")
+        .contains(bottomRight);
+    assertThat(seen)
+        .as("the toast says so")
+        .containsExactly(
+            "✓ Reshaped "
+                + topLeft
+                + " · "
+                + String.join(" and ", new TreeSet<>(List.of(topLeft, bottomRight)))
+                + " now connected");
+  }
+
   private static AbstractButton borderTool(final Container in, final DrawEditor.Tool tool) {
     return find(
         in,
@@ -488,13 +642,14 @@ final class TerritoriesEditorTest {
         .isEqualTo(true);
   }
 
-  @DisplayName("Reshape is off without a chosen territory; with one, a stroke is previewed and"
-      + " summed up, and Apply moves the border as one step")
+  @DisplayName("Reshape is off without a chosen territory; with one it starts with the Bucket and"
+      + " has no Brush; an outlined part is previewed and summed up, Apply gives it as one step")
   @Test
-  void reshapesWithTheBrush() throws Exception {
+  void reshapesWithoutABrush() throws Exception {
     // given Territory 1 at the top left, Territory 2 beside it
     final MapProject project = givenPictureMap();
     final List<Object> seen = new ArrayList<>();
+    final List<String> tools = new ArrayList<>();
 
     // when
     SwingUtilities.invokeAndWait(
@@ -502,17 +657,24 @@ final class TerritoriesEditorTest {
           final MapView map = givenMap(project);
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
           editor.showing();
-          final AbstractButton reshape =
-              find(
-                  map,
-                  AbstractButton.class,
-                  b -> "Reshape".equals(b.getAccessibleContext().getAccessibleName()));
+          final AbstractButton reshape = tool(map, "Reshape");
           seen.add(reshape.isEnabled());
           editor.show("Territory 1");
           seen.add(reshape.isEnabled());
           reshape.doClick();
           seen.add(map.bannerText().orElseThrow());
-          editor.reshapeStroke(List.of(new Point(230, 10), new Point(230, 100)));
+          all(map)
+              .filter(c -> c instanceof JToggleButton && shownIn(map, c))
+              .forEach(
+                  c ->
+                      tools.add(
+                          c.getAccessibleContext().getAccessibleName()
+                              + (((JToggleButton) c).isSelected() ? " ✓" : "")));
+          seen.add(all(map).anyMatch(c -> c instanceof JSpinner && shownIn(map, c)));
+          editor.reshapeOutline(
+              List.of(
+                  new Point(190, -10), new Point(260, -10), new Point(260, 120),
+                  new Point(190, 120)));
           seen.add(
               all((Container) editor.page())
                   .anyMatch(
@@ -527,9 +689,16 @@ final class TerritoriesEditorTest {
 
     // then
     assertThat(seen.subList(0, 2)).as("off, then on with a territory").containsExactly(false, true);
-    assertThat(seen.get(2).toString()).as("the banner").startsWith("■ Territory 1 · paint over");
-    assertThat(seen.subList(3, 5)).as("summed up and previewed").containsExactly(true, true);
-    assertThat(seen.get(5)).as("the preview gone after Apply").isEqualTo(false);
+    assertThat(seen.get(2).toString())
+        .as("the banner says what it is for, and where a border is shifted")
+        .startsWith("■ Territory 1 · click or outline neighbours' land")
+        .contains("Borders › Move");
+    assertThat(tools)
+        .as("its two tools, the Bucket chosen; no Brush")
+        .containsExactly("Bucket ✓", "Polygon");
+    assertThat(seen.get(3)).as("and no Size field").isEqualTo(false);
+    assertThat(seen.subList(4, 6)).as("summed up and previewed").containsExactly(true, true);
+    assertThat(seen.get(6)).as("the preview gone after Apply").isEqualTo(false);
     assertThat(project.getFiles().territoryAt(230, 55)).as("taken").contains("Territory 1");
     project.undo();
     assertThat(project.getFiles().territoryAt(230, 55)).as("one undo").contains("Territory 2");
@@ -542,12 +711,15 @@ final class TerritoriesEditorTest {
     final MapProject project = givenPictureMap();
     project.edit(g -> MapXml.withProduction(g, "Territory 2", 3));
     final List<List<String>> asked = new ArrayList<>();
+    final List<String> told = new ArrayList<>();
 
     // when
     SwingUtilities.invokeAndWait(
         () -> {
           final MapView map = givenMap(project);
           final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          final JRootPane root = new JRootPane();
+          root.getContentPane().add(editor.page());
           editor.showing();
           editor.show("Territory 1");
           editor.startReshape();
@@ -558,10 +730,19 @@ final class TerritoriesEditorTest {
               };
           editor.reshapeBucket(new Point(300, 55));
           editor.applyReshape();
+          Toast.shown(root.getLayeredPane())
+              .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+              .ifPresent(told::add);
         });
 
     // then
     assertThat(asked).as("asked once, with its PUs").singleElement().asString().contains("3 PUs");
+    assertThat(told)
+        .as("the toast names no connection of the territory that is gone")
+        .singleElement()
+        .asString()
+        .startsWith("✓ Reshaped Territory 1")
+        .doesNotContain("Territory 2");
     assertThat(MapXml.territories(project.game())).as("merged").doesNotContain("Territory 2");
     assertThat(project.getFiles().territoryAt(300, 55)).as("its land").contains("Territory 1");
   }

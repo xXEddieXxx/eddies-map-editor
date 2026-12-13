@@ -4,6 +4,7 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Point;
+import java.awt.RadialGradientPaint;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
@@ -33,7 +34,9 @@ import javax.imageio.ImageIO;
 /**
  * The textures a territory can be filled with in the relief: premade ones, drawn here so they are
  * free to share, seamless and the same on every run, and the map's own pictures in its textures
- * folder. TripleA has no textures; the relief the editor makes has them baked in.
+ * folder. Most premade ones are strokes that let the owner's color through; {@link #COVERING} are
+ * opaque ground, eg for impassable land. TripleA has no textures; the relief the editor makes has
+ * them baked in.
  */
 final class Textures {
   static final String FOLDER = "textures";
@@ -47,7 +50,12 @@ final class Textures {
           "Mountains",
           "Desert",
           "Swamp",
-          "Snow");
+          "Snow",
+          "Rock",
+          "Ice",
+          "Sand");
+  /** The premade fills that cover the owner's color: ground, not strokes. */
+  static final List<String> COVERING = List.of("Rock", "Ice", "Sand");
   static final int SIZE = 256;
   // mountains are big marks: a bigger tile repeats less visibly
   private static final int MOUNTAINS_SIZE = 512;
@@ -242,10 +250,10 @@ final class Textures {
       return texels[number][ty * w + tx];
     }
 
-    /** The texel as the relief draws it, at {@link ReliefMaker#TEXTURE_ALPHA}, for the map. */
-    int shownTexel(final int x, final int y) {
+    /** The texel as the relief draws it, covering this much of what is below, for the map. */
+    int shownTexel(final int x, final int y, final float cover) {
       final int texel = texel(x, y);
-      return Math.round((texel >>> 24) * ReliefMaker.TEXTURE_ALPHA) << 24 | texel & 0xFFFFFF;
+      return Math.round((texel >>> 24) * cover) << 24 | texel & 0xFFFFFF;
     }
   }
 
@@ -257,7 +265,7 @@ final class Textures {
   /**
    * Draws the premade texture: small fine symbols as on old printed maps, eg trees, hatched peaks
    * or marsh signs, on a see-through ground, as they only hint at the terrain; the owner's color
-   * shows between them.
+   * shows between them. A covering fill has them on a ground of its own, mottled.
    */
   static BufferedImage make(final String name) {
     final Random random = new Random(name.hashCode());
@@ -281,6 +289,20 @@ final class Textures {
       }
       case "Swamp" -> scatter(g, random, 22, size, Textures::marsh);
       case "Snow" -> scatter(g, random, 19, size, Textures::flake);
+      case "Rock" -> {
+        ground(g, random, size, new Color(0x8F877D));
+        scatter(g, random, 20, size, Textures::crag);
+      }
+      case "Ice" -> {
+        ground(g, random, size, new Color(0xDDE9EF));
+        g.setColor(WATER_INK);
+        scatter(g, random, 30, size, Textures::crack);
+      }
+      case "Sand" -> {
+        ground(g, random, size, new Color(0xDCC591));
+        scatter(g, random, 9, size, Textures::grains);
+        scatter(g, random, 42, size, Textures::dune);
+      }
       default -> throw new IllegalArgumentException("No premade texture " + name);
     }
     g.dispose();
@@ -321,6 +343,62 @@ final class Textures {
 
   private static double jitter(final Random random) {
     return (random.nextDouble() - 0.5) * JITTER;
+  }
+
+  /** A covering fill's ground: the color all over, mottled with soft lighter and darker patches. */
+  private static void ground(
+      final Graphics2D g, final Random random, final int size, final Color color) {
+    final Color ink = g.getColor();
+    g.setColor(color);
+    g.fillRect(0, 0, size, size);
+    scatter(g, random, 24, size, Textures::patch);
+    g.setColor(ink);
+  }
+
+  /** A lighter or darker patch, fading out to its rim. */
+  private static void patch(final Graphics2D g, final Random r) {
+    final int tone = r.nextBoolean() ? 255 : 0;
+    final float radius = 16 + r.nextInt(14);
+    g.scale(1, 0.7);
+    g.setPaint(
+        new RadialGradientPaint(
+            0,
+            0,
+            radius,
+            new float[] {0, 1},
+            new Color[] {new Color(tone, tone, tone, 30), new Color(tone, tone, tone, 0)}));
+    g.fill(new Ellipse2D.Double(-radius, -radius, 2 * radius, 2 * radius));
+  }
+
+  /** A rock's broken edge: two or three short strokes at an angle, shade below the first. */
+  private static void crag(final Graphics2D g, final Random r) {
+    final int w = 4 + r.nextInt(4);
+    final int h = 2 + r.nextInt(3);
+    final Path2D edge = new Path2D.Double();
+    edge.moveTo(-w, h);
+    edge.lineTo(-1, -h);
+    edge.lineTo(w, r.nextInt(3) - 1);
+    if (r.nextBoolean()) {
+      edge.lineTo(w - 2, h + 2);
+    }
+    g.draw(edge);
+    g.setColor(HATCH);
+    g.draw(new Line2D.Double(-w + 2, h + 1, 0, -h + 2));
+  }
+
+  /** A crack in the ice: a bent line, now and then with a branch. */
+  private static void crack(final Graphics2D g, final Random r) {
+    final int w = 7 + r.nextInt(6);
+    final int bend = r.nextInt(7) - 3;
+    final Path2D crack = new Path2D.Double();
+    crack.moveTo(-w, r.nextInt(5) - 2);
+    crack.lineTo(-2, bend);
+    crack.lineTo(w, r.nextInt(9) - 4);
+    if (r.nextInt(3) == 0) {
+      crack.moveTo(-2, bend);
+      crack.lineTo(1, bend + 6);
+    }
+    g.draw(crack);
   }
 
   /** A short wave mark, like a tilde. */

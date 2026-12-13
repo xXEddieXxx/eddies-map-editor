@@ -6,6 +6,8 @@ import java.awt.FlowLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.concurrent.ExecutionException;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -16,12 +18,18 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingWorker;
+import javax.swing.Timer;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Resize map: by how much the whole map gets bigger or smaller, with the size that gives, and why
  * not when {@link MapFiles#whyNotResized} refuses it. A map whose units.scale is not 1 is offered
  * the size at which units drawn at their pictures' size fill as much of the map as they do now.
+ * A map with territories is asked how many units of which size a territory should hold, and told
+ * how many have that room and the size that gives it to most ({@link RoomForUnits}).
  */
+@Slf4j
 final class ResizeDialog {
   static final String TEXT =
       "Make the whole map bigger or smaller\n"
@@ -34,9 +42,14 @@ final class ResizeDialog {
           + MapFiles.HELD_PICTURE_FLOOR / 1_000_000
           + " million pixels.";
   private static final int MIN_PERCENT = 25;
-  private static final int MAX_PERCENT = 400;
-  private static final int STEP = 5;
+  static final int MAX_PERCENT = 400;
+  static final int STEP = 5;
   private static final List<Integer> USUAL = List.of(50, 75, 150, 200);
+  // the units a territory should hold: map makers plan 9 to 16
+  private static final int UNITS = 12;
+  private static final int MAX_UNIT_SIDE = 999;
+  private static final int MOST_NAMED = 20;
+  private static final String COUNTING = "Counting the room…";
 
   /** What was asked: the factor, eg 1.5 for 150 %, and whether units.scale is set to 1 with it. */
   record Request(double factor, boolean unitsFullSize) {}
@@ -49,16 +62,29 @@ final class ResizeDialog {
   private final JLabel result = new JLabel(" ");
   private final JLabel note = Theme.newSecondaryLabel(" ");
   private final JCheckBox fullSize = new JCheckBox();
+  private final JSpinner units = new JSpinner(new SpinnerNumberModel(UNITS, 1, 99, 1));
+  private final JSpinner unitWidth;
+  private final JSpinner unitHeight;
+  private final JPanel roomRow = newRow();
+  private final JLabel room = Theme.newSecondaryLabel(COUNTING);
+  private final JButton useRoom = new JButton();
+  // the size that gives most territories the room, once counted and if one does
+  private OptionalInt roomSize = OptionalInt.empty();
+  private String roomHelp = "";
+  // the room is counted a moment after the last change, not at every step of a spinner
+  private final Timer pause = new Timer(300, e -> countRoom());
+  // the count asked for last: the answer to an earlier one is not shown
+  private int asked;
 
   ResizeDialog(final MapFiles files) {
     this.files = files;
     content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
     content.setOpaque(false);
     final Dimension size = files.size();
-    final JPanel choice = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
-    choice.setOpaque(false);
-    // no gap before the first, so it lines up with the lines around it
-    choice.setBorder(BorderFactory.createEmptyBorder(0, -Theme.GAP_S, 0, 0));
+    final Dimension unit = files.unitSize();
+    unitWidth = newUnitSide(unit.width, "Unit width in pixels");
+    unitHeight = newUnitSide(unit.height, "Unit height in pixels");
+    final JPanel choice = newRow();
     for (final int value : USUAL) {
       final JButton button = new JButton(value + " %");
       Theme.setSecondaryButtonStyle(button);
@@ -82,6 +108,11 @@ final class ResizeDialog {
     parts.add(choice);
     parts.add(result);
     parts.add(note);
+    if (!files.polygons().isEmpty()) {
+      parts.add(newRoomFields());
+      parts.add(roomRow);
+      countRoom();
+    }
     final Optional<Integer> suggested = percentForFullSizeUnits();
     fullSize.setOpaque(false);
     fullSize.setVisible(suggested.isPresent());
@@ -110,6 +141,136 @@ final class ResizeDialog {
       content.add(Box.createVerticalStrut(Theme.GAP_S));
     }
     show();
+  }
+
+  private static JPanel newRow() {
+    final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
+    row.setOpaque(false);
+    // no gap before the first, so it lines up with the lines around it
+    row.setBorder(BorderFactory.createEmptyBorder(0, -Theme.GAP_S, 0, 0));
+    return row;
+  }
+
+  private static JSpinner newUnitSide(final int pixels, final String name) {
+    final JSpinner side =
+        new JSpinner(
+            new SpinnerNumberModel(Math.clamp(pixels, 1, MAX_UNIT_SIDE), 1, MAX_UNIT_SIDE, 1));
+    side.getAccessibleContext().setAccessibleName(name);
+    return side;
+  }
+
+  /** "Room for [12] units of [48] × [48] px", the size as the game draws the map's units now. */
+  private JPanel newRoomFields() {
+    final JPanel fields = newRow();
+    final JLabel label = new JLabel("Room for");
+    label.setLabelFor(units);
+    units.getAccessibleContext().setAccessibleName("Units a territory should hold");
+    units.setToolTipText("How many units a territory should hold, typically 9 to 16");
+    pause.setRepeats(false);
+    Theme.setTertiaryButtonStyle(useRoom);
+    useRoom.addActionListener(e -> roomSize.ifPresent(percent::setValue));
+    fields.add(label);
+    fields.add(units);
+    fields.add(new JLabel("units of"));
+    fields.add(unitWidth);
+    fields.add(new JLabel("×"));
+    fields.add(unitHeight);
+    fields.add(new JLabel("px"));
+    for (final JSpinner field : List.of(units, unitWidth, unitHeight)) {
+      field.addChangeListener(e -> pause.restart());
+    }
+    return fields;
+  }
+
+  /**
+   * Counts the room in the background, as a big map takes a while; the line says so meanwhile,
+   * and an answer is shown only if nothing else was asked since.
+   */
+  private void countRoom() {
+    pause.stop();
+    final int count = (Integer) units.getValue();
+    final Dimension unit =
+        new Dimension((Integer) unitWidth.getValue(), (Integer) unitHeight.getValue());
+    final int mine = ++asked;
+    showRoom(Optional.empty());
+    new SwingWorker<RoomForUnits.Answer, Void>() {
+      @Override
+      protected RoomForUnits.Answer doInBackground() {
+        return RoomForUnits.of(files, count, unit);
+      }
+
+      @Override
+      protected void done() {
+        if (mine != asked) {
+          return;
+        }
+        try {
+          showRoom(Optional.of(get()));
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+        } catch (final ExecutionException e) {
+          log.warn("Could not count the room for units", e);
+          room.setText("The room could not be counted.");
+        }
+      }
+    }.execute();
+  }
+
+  /** The answer in one line, a button that takes its size, and a "?" naming who has no room. */
+  private void showRoom(final Optional<RoomForUnits.Answer> answer) {
+    room.setText(answer.map(ResizeDialog::roomLine).orElse(COUNTING));
+    roomSize = answer.map(RoomForUnits.Answer::percent).orElse(OptionalInt.empty());
+    useRoom.setVisible(roomSize.isPresent());
+    roomSize.ifPresent(
+        size -> {
+          useRoom.setText("Use " + size + " %");
+          useRoom.setToolTipText("Sets the size to " + size + " %");
+        });
+    roomHelp =
+        "A territory has room when Places › Lay out unit places finds that many places wholly"
+            + " inside it; sea zones count too. Units keep their size, so a bigger map gives"
+            + " them more room: at the size named, "
+            + RoomForUnits.SHARE
+            + " % of the territories have it. The rest are the small ones, whose units overflow."
+            + answer.map(ResizeDialog::withoutRoom).orElse("");
+    roomRow.removeAll();
+    roomRow.add(room);
+    roomRow.add(useRoom);
+    // made anew, as a bubble's text is set once
+    roomRow.add(Help.button("Room for units", roomHelp));
+    // as high as with the button, so the lines below stay where they are
+    roomRow.add(Box.createVerticalStrut(new JButton("Use").getPreferredSize().height));
+    roomRow.revalidate();
+    roomRow.repaint();
+  }
+
+  private static String roomLine(final RoomForUnits.Answer answer) {
+    final int all = answer.territories();
+    final int with = all - answer.without().size();
+    final String now =
+        (with == all ? "All " + all : with + " of " + all)
+            + (all == 1 ? " territory has room" : " territories have room");
+    if (answer.isEnough()) {
+      return now;
+    }
+    return now
+        + " · "
+        + (answer.percent().isPresent()
+            ? answer.percent().getAsInt() + " % gives "
+            : "no size up to " + MAX_PERCENT + " % gives ")
+        + RoomForUnits.SHARE
+        + " % of them room";
+  }
+
+  /** The first territories without room by name, then how many more. */
+  private static String withoutRoom(final RoomForUnits.Answer answer) {
+    final List<String> without = answer.without();
+    if (without.isEmpty()) {
+      return "";
+    }
+    return " Without room now: "
+        + String.join(", ", without.subList(0, Math.min(without.size(), MOST_NAMED)))
+        + (without.size() > MOST_NAMED ? " and " + (without.size() - MOST_NAMED) + " more." : ".");
   }
 
   /** Asks by how much; empty when cancelled. */
@@ -144,6 +305,29 @@ final class ResizeDialog {
   /** What the dialog says about the size chosen, for tests. */
   String resultText() {
     return result.getText();
+  }
+
+  /** The line about the room for units, for tests; "Counting the room…" until it is counted. */
+  String roomText() {
+    return room.getText();
+  }
+
+  /** The units a territory should hold and their size, eg for a test; counted at once. */
+  void setUnits(final int count, final Dimension unit) {
+    units.setValue(count);
+    unitWidth.setValue(unit.width);
+    unitHeight.setValue(unit.height);
+    countRoom();
+  }
+
+  /** What the room's "?" says, for tests. */
+  String roomHelp() {
+    return roomHelp;
+  }
+
+  /** Presses the room's "Use … %", for tests. */
+  void useRoomSize() {
+    useRoom.doClick();
   }
 
   /** Whether each usual size's button can be pressed, in {@link #USUAL}'s order, for tests. */

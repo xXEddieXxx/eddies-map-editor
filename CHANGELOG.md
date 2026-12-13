@@ -3,7 +3,52 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.1
+## 0.3.2
+
+From map makers' feedback on 0.3.0; each change under its GitHub issue.
+
+### Added
+
+- **Enlarge a part** (#99, #100). In Draw's steps 1 and 2, *Enlarge a part…*: click an island
+  or drag a frame around a part of the map, set **Scale %** (50 to 300), *Both*, *Across* or
+  *Down*, and Apply. The part gets bigger or smaller, the map around it gives way, and the
+  lines keep their width, however often you enlarge. A step that would lose a territory or a
+  name, or cut a territory in two, is taken back.
+- **A base map from an SVG file** (#101). *A base map…* takes an SVG as well as GeoJSON: each
+  closed shape becomes a region with its border and its name, from the file's labels, titles
+  or ids, or *Each shape* apart. Groups and transforms of Inkscape files are read; shapes
+  without a fill are left out and counted.
+- **Room for units in Resize map** (#102). *Room for 12 units of 48 × 48 px* says how many
+  territories have that room and which size gives it to 90 % of them; **Use** puts that size
+  in, and "?" names the territories without room.
+- **Rough lines and arcs** (#104). A Line or Polygon clicked point by point runs *Straight*,
+  *Rough*, *Rougher*, *Roughest* or, for a Line, as an *Arc*, chosen in the pill over the map:
+  in Draw, for rivers, and in Territories' Borders.
+- **Textures that leave the owner's color a band** (#106). *Create relief…* and Draw's Relief
+  card have **Free band px**, a band along every border without texture, and **Textures cover
+  %**. Three fills that cover, for impassable land: Rock, Ice and Sand.
+
+### Changed
+
+- **Move a border in Territories.** *Borders* has Draw's **Move**: drag near a border and it
+  is pushed under a circle, keeping its shape; the territories follow at once, with their
+  owners, units, places and connections. Where a push makes two territories meet, or parts
+  two that met, their connection is made or removed and the message says so. A push that
+  would lose a territory, cut one in two or leave one without its center is refused and says
+  which; a narrow lake or strait is not pushed as a border.
+- **Reshape gives land away, without a brush.** *Reshape* keeps **Bucket** and **Polygon**: a
+  territory takes a neighbour's area or the part you outline. Its round brush, which left
+  round bulges for borders, is gone; to shift a border use Borders › Move.
+
+### Fixed
+
+- **Reshape leaves no bits of the old border** inside the territory, also along a jagged
+  line, and no hook where the new line meets the old one.
+- **Reshape takes no sliver** of a neighbour the paint only grazed, beside a real take.
+- **Lay out unit places on an island in a sea zone.** The island got only places that stuck
+  out of it; it now gets the places that fit inside.
+
+## 0.3.1 · 2026-12-12
 
 Territories catches up with Draw.
 

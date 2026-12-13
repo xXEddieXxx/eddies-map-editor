@@ -411,6 +411,36 @@ final class MapCanvasTest {
         .isEqualTo(picks.get(1).points().getLast());
   }
 
+  @DisplayName("Picking a frame: a click gives its point, a drag the rectangle between its corners")
+  @Test
+  void picksByClickAndFrame() throws Exception {
+    // given
+    final List<MapCanvas.Pick> picks = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenCanvas();
+          canvas.pickFrame(picks::add);
+          click(canvas, new Point(50, 50), 1);
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_PRESSED, new Point(10, 10)));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_DRAGGED, new Point(40, 20)));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_DRAGGED, new Point(60, 40)));
+          canvas.dispatchEvent(mouse(canvas, MouseEvent.MOUSE_RELEASED, new Point(60, 40)));
+        });
+
+    // then
+    assertThat(picks).as("one pick each").hasSize(2);
+    assertThat(picks.get(0).isClick()).as("the click's point").isTrue();
+    assertThat(picks.get(1).points())
+        .as("the drag's frame: its four corners, closed")
+        .hasSize(5)
+        .startsWith(picks.get(1).points().getLast());
+    assertThat(picks.get(1).points().get(2).x - picks.get(1).points().get(0).x)
+        .as("from corner to corner, in the map's pixels at zoom 0.5")
+        .isEqualTo(100);
+  }
+
   /** A click whose hand shakes a pixel or two, so AWT would send no MOUSE_CLICKED. */
   private static void click(final MapCanvas canvas, final Point at, final int count) {
     for (final int id : new int[] {MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED}) {
@@ -790,6 +820,145 @@ final class MapCanvasTest {
     assertThat(ends(overTheTop))
         .as("top and bottom too, where the map wraps that way")
         .containsExactly(List.of(500, 50, 500, 0), List.of(500, 350, 500, 400));
+  }
+
+  @DisplayName("Textures show on the map as the relief makes them: its band free, its cover")
+  @Test
+  void texturesShowBandAndCover() throws Exception {
+    final List<Boolean> seen = new ArrayList<>();
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // given a land territory with a fill that covers, at the canvas' zoom of 50 %
+          final MapProject project = MapProject.newEmpty();
+          final BufferedImage picture = MapPictureTest.givenPicture();
+          project.loadPicture(picture, MapPicture.detect(picture));
+          final MapCanvas canvas = new MapCanvas(project);
+          canvas.setSize(400, 300);
+          final Rectangle land =
+              project.getFiles().polygons().get("Territory 4").getFirst().getBounds();
+          final Point edge = new Point((land.x + 8) / 2, (land.y + 30) / 2);
+          // off its middle, where its name is
+          final Point inside = new Point((land.x + 40) / 2, (land.y + 30) / 2);
+          canvas.showTextures();
+          final BufferedImage plain = shown(canvas);
+
+          // when
+          project.editFiles(files -> files.withTexture("Territory 4", Optional.of("Rock")));
+          final BufferedImage asBefore = shown(canvas);
+          project.setMapProperty(ReliefMaker.Look.KEY, "50,band=12,cover=100");
+          final BufferedImage banded = shown(canvas);
+
+          // then
+          seen.add(asBefore.getRGB(edge.x, edge.y) != plain.getRGB(edge.x, edge.y));
+          seen.add(banded.getRGB(edge.x, edge.y) == plain.getRGB(edge.x, edge.y));
+          seen.add(banded.getRGB(inside.x, inside.y) != plain.getRGB(inside.x, inside.y));
+          seen.add(banded.getRGB(inside.x, inside.y) != asBefore.getRGB(inside.x, inside.y));
+        });
+
+    assertThat(seen)
+        .as(
+            "without a band the texture reaches the border; with one the border shows as without"
+                + " a texture, further in it has it, and covers more at 100 % than at 90 %")
+        .containsExactly(true, true, true, true);
+  }
+
+  @DisplayName("Painted terrain shows on the map as the relief makes it: its band free on land")
+  @Test
+  void terrainShowsBand() throws Exception {
+    final List<Boolean> seen = new ArrayList<>();
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // given territories, as after Done, and rock, which covers, painted over all the map
+          final MapProject project = MapProject.newEmpty();
+          final BufferedImage picture = MapPictureTest.givenPicture();
+          project.loadPicture(picture, MapPicture.detect(picture));
+          final MapCanvas canvas = new MapCanvas(project);
+          canvas.setSize(400, 300);
+          final Rectangle land =
+              project.getFiles().polygons().get("Territory 4").getFirst().getBounds();
+          final Rectangle sea =
+              project.getFiles().polygons().get("Sea Zone 1").getFirst().getBounds();
+          final Point edge = new Point((land.x + 8) / 2, (land.y + 30) / 2);
+          final Point inside = new Point((land.x + 40) / 2, (land.y + 30) / 2);
+          final Point offCoast = new Point((land.x + 40) / 2, (sea.y + 6) / 2);
+          canvas.showTextures();
+          final BufferedImage plain = shown(canvas);
+          final BufferedImage rock = MapFiles.newTerrain(picture.getWidth(), picture.getHeight());
+          for (int y = 0; y < rock.getHeight(); y++) {
+            for (int x = 0; x < rock.getWidth(); x++) {
+              rock.getRaster().setSample(x, y, 0, 1);
+            }
+          }
+
+          // when
+          project.editFiles(
+              files ->
+                  files
+                      .withTerrain(Optional.of(rock))
+                      .withProperty(MapFiles.TERRAIN_NAME + "1", "Rock"));
+          final BufferedImage asBefore = shown(canvas);
+          project.setMapProperty(ReliefMaker.Look.KEY, "50,band=12,cover=100");
+          final BufferedImage banded = shown(canvas);
+
+          // then
+          seen.add(asBefore.getRGB(edge.x, edge.y) != plain.getRGB(edge.x, edge.y));
+          seen.add(banded.getRGB(edge.x, edge.y) == plain.getRGB(edge.x, edge.y));
+          seen.add(banded.getRGB(inside.x, inside.y) != plain.getRGB(inside.x, inside.y));
+          seen.add(banded.getRGB(offCoast.x, offCoast.y) != plain.getRGB(offCoast.x, offCoast.y));
+        });
+
+    assertThat(seen)
+        .as(
+            "without a band the terrain reaches the border; with one the border shows as without"
+                + " terrain, further in it has it, and so has the sea right off the coast")
+        .containsExactly(true, true, true, true);
+  }
+
+  @DisplayName("The band on the map is round at a territory's inner corner, as the relief's")
+  @Test
+  void bandIsRoundAtInnerCorners() throws Exception {
+    final List<Boolean> seen = new ArrayList<>();
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // given a land territory shaped as an L, its inner corner at 350, 150, textured; its
+          // name far from that corner
+          final MapProject project = MapProject.newEmpty();
+          final BufferedImage picture = MapPictureTest.givenPicture();
+          project.loadPicture(picture, MapPicture.detect(picture));
+          project.editFiles(
+              files ->
+                  files
+                      .withOutlines(
+                          "Territory 4",
+                          List.of(
+                              new Polygon(
+                                  new int[] {204, 396, 396, 350, 350, 204},
+                                  new int[] {114, 114, 216, 216, 150, 150},
+                                  6)))
+                      .withCenter("Territory 4", new Point(230, 132)));
+          final MapCanvas canvas = new MapCanvas(project);
+          canvas.setSize(400, 300);
+          canvas.showTextures();
+          project.setMapProperty(ReliefMaker.Look.KEY, "50,band=12,cover=100");
+          final BufferedImage plain = shown(canvas);
+
+          // when
+          project.editFiles(files -> files.withTexture("Territory 4", Optional.of("Rock")));
+          final BufferedImage banded = shown(canvas);
+
+          // then: 10 px from both borders that meet at the corner, 14 px from the corner
+          seen.add(banded.getRGB(360 / 2, 140 / 2) != plain.getRGB(360 / 2, 140 / 2));
+          seen.add(banded.getRGB(360 / 2, 120 / 2) == plain.getRGB(360 / 2, 120 / 2));
+        });
+
+    assertThat(seen)
+        .as(
+            "further from the inner corner than the band the texture shows, though nearer than"
+                + " the band to both borders' lines drawn on; in the band at a border it does not")
+        .containsExactly(true, true);
   }
 
   @DisplayName("In the Connections view the selected territory's lines and neighbours stand out")

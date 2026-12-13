@@ -54,10 +54,13 @@ chosen territory in place of the list.
 ??? task "Draw new borders"
 
     1. Press **Borders** above the map. The row then reads **Borders**, *edit the picture*, and
-       has Draw's seven border tools by glyph and name, the same as in [Draw](draw.md):
-       **Pen** (drag a line), **Line** (click points), **Rectangle**, **Ellipse**, **Polygon**,
+       has Draw's border tools by glyph and name, the same as in [Draw](draw.md):
+       **Pen** (drag a line), **Line** (click points; in the pill **Straight**, rough in three
+       grades or an **Arc**, as in Draw), **Rectangle**, **Ellipse**, **Polygon** (straight or
+       rough),
        **Shape** (a click draws a circle, triangle, square, hexagon or octagon; size, rotation and
-       Snap in the pill over the map) or **Eraser**. The relief is hidden so the lines show;
+       Snap in the pill over the map) or **Eraser**; **Move** after them shifts a border, see the
+       next task. The relief is hidden so the lines show;
        lines take the width and colour most of the picture's lines have.
     2. Draw across the picture. A line joins existing borders where it ends near them. The
        **Eraser** takes a line away where you drag, or a whole border with a click.
@@ -77,20 +80,47 @@ chosen territory in place of the list.
     !!! tip
         New territories are named by number; rename them in the list.
 
-??? task "Move a border: reshape a territory"
+??? task "Move a border"
+
+    1. Press **Borders** above the map, then **Move** (Move borders), after the Eraser. A fine
+       ring at the mouse shows how far around it borders move along: **Size** in the pill is its
+       width (150 px at first).
+    2. Drag a border, or a corner where three territories meet. The borders in the ring bend
+       along, most in its middle, and show as thin pink lines while you drag; **Esc** drops the
+       drag. A drag that starts by a border between two lands moves the land's borders, one by a
+       border between two sea zones the sea zones'. Coasts and the map's edge stay: a border
+       slides along them. Water between two lands, a strait or a lake, however narrow, is a
+       coast too and no border.
+    3. Let go: the lines are drawn anew there, as wide as before, and the territories follow at
+       once, as one step; there is nothing to make again. Each keeps its name, owner, PUs, units
+       and centre; a place the border passed is found again; two that now touch are connected,
+       two that no longer do are not, and a message names them, with **Undo**. Ctrl+Z takes the
+       push back.
+
+    A push that would make a territory or one of its parts too small, cut it in two or leave
+    its centre outside is not made, and a message says which territory; push less far. Nor is
+    one where a line you drew still waits for **Make territories**: make the territories or
+    undo the line first.
+
+??? task "Give a territory land of its neighbours: Reshape"
 
     1. Choose the territory, then press **Reshape** above the map (or **Reshape…** in its "On
        the map" section).
-    2. Paint it over its neighbours: **Brush** (drag, as wide as **Size**), **Bucket** (click a
-       neighbour's area to take all of it) or **Polygon** (click corners, double-click to close).
-       Only land of land and sea of sea is taken; the painted part shows in the territory's
+    2. Choose the land it gets: **Bucket** (click a neighbour's area to take all of it) or
+       **Polygon** (click corners, double-click to close).
+       Only land of land and sea of sea is taken; the chosen part shows in the territory's
        colour, and the panel says what it takes, for example *+ 1 area from Castile (about 20 %)*.
+       A neighbour your outline only grazes loses nothing.
     3. Press **Apply**. The borders move as one step: the old line between them goes from the
        picture and a new one is drawn where they now meet. The territory keeps its owner, units
        and places; a neighbour's places in the land it lost are found again; territories that now
-       touch it are connected. A neighbour taken whole becomes
-       part of it, after asking when it has something to lose. **Cancel** drops what you
-       painted; Ctrl+Z takes an Apply back.
+       touch it are connected, ones that no longer do are not, and the message names them. A
+       neighbour taken whole becomes part of it, after asking when it has something to lose.
+       **Cancel** drops what you chose; Ctrl+Z takes an Apply back.
+
+    !!! tip
+        To shift a border a little, use **Borders** › **Move**: Reshape is for whole pieces of
+        land.
 
 ??? task "Split or merge territories"
 
@@ -117,12 +147,16 @@ chosen territory in place of the list.
 
     - The row starts with the tool and what it does now, eg **Territories**, *select* or *paint
       owner*; while Borders or Reshape is on it reads **Borders**, *edit the picture* or
-      **Reshape**, *paint over neighbours*, and has that mode's tools.
+      **Reshape**, *take neighbours' land*, and has that mode's tools.
     - **Select** is the usual mode: a click on the map chooses the territory.
     - **Paint ▾**, with a paint roller, opens the brush menu: owner, capital, PUs, units,
-      passable, terrain effects, textures. While a brush is chosen, a click or drag paints, the
-      button says what, eg **Paint: Owner ▾**, and the pill says what is painted and has a field
-      for the value. See Paint in [Menus](menus.md). **Select** or Esc ends it.
+      passable, terrain effects, textures (most are thin strokes that let the owner's color
+      through; **Rock**, **Ice** and **Sand** cover it, eg for impassable land; with a texture
+      brush the map shows the textures, and terrain painted in Draw, as the relief makes them,
+      with its free band and cover, see [Map look](map-look.md)). While a brush is chosen, a
+      click or drag paints, the button says what, eg **Paint: Owner ▾**, and the pill says what
+      is painted and has a field for the value. See Paint in [Menus](menus.md). **Select** or
+      Esc ends it.
     - The pill over the map says what a mode does: a badge, eg **Paints owner**, **Edit mode**
       or **Edits the picture**, a sentence and the mode's fields. A brush has no button there.
       A mode that must be left has a small **×** (Stop), as Esc: Borders, merging, moving places,
@@ -139,9 +173,10 @@ chosen territory in place of the list.
       the map's picture or take them out, as in [Draw](draw.md). The relief is hidden meanwhile.
       Then **Make territories** finds the territories between the lines, keeping names, owners
       and units where a territory stays. Lines drawn are kept with the map until a save writes
-      the tiles they touched.
-    - **Reshape** paints the chosen territory over its neighbours with its Brush, Bucket or
-      Polygon; **Apply** in the pill moves the borders, **Cancel** drops the painting.
+      the tiles they touched. **Move** (Move borders), the last of them, shifts a border by a
+      drag, **Size** in the pill wide; the territories follow at once, without Make territories.
+    - **Reshape** gives the chosen territory land of its neighbours, chosen with its Bucket or
+      Polygon; **Apply** in the pill moves the borders, **Cancel** drops the choice.
       Off until a territory is chosen.
     - **Join**, as in [Draw](draw.md): click an island or territory, then the territory it
       belongs to. They become one territory. The territory clicked second keeps its owner,

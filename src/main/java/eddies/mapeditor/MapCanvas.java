@@ -64,6 +64,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.imageio.ImageIO;
@@ -257,6 +258,10 @@ final class MapCanvas extends JComponent {
   private boolean lassoing;
   // a line by points whose drag from no point yet is drawn freehand, eg a river
   private boolean freehandFirst;
+  // how a line by points is drawn between its points, eg rough or as an arc; none: as clicked
+  private transient Optional<UnaryOperator<List<Point>>> lineShape = Optional.empty();
+  // a line by points ends by itself with so many, eg an arc with its bend; 0: never
+  private int lineEndsWith;
   // a click or a dragged lasso picks an area, eg of Draw's reference picture
   private transient Optional<Consumer<Pick>> picking = Optional.empty();
   // a click draws the shape this gives around the point clicked, shown under the mouse till then
@@ -833,6 +838,18 @@ final class MapCanvas extends JComponent {
   }
 
   /**
+   * The line being set point by point, {@link #drawLineByPoints}, goes to its onLine as shape
+   * makes it of the points clicked, eg rough between them, and shows so while it is set; a line
+   * dragged goes as dragged.
+   *
+   * @param endsWith the line ends by itself with so many points, eg an arc with 3; 0 for never
+   */
+  void shapeLine(final UnaryOperator<List<Point>> shape, final int endsWith) {
+    lineShape = Optional.of(shape);
+    lineEndsWith = endsWith;
+  }
+
+  /**
    * Like {@link #drawLine(Consumer)}, but a drag from corner to corner gives the ellipse between
    * them as a closed line, its last point its first; Shift makes it round.
    */
@@ -879,6 +896,15 @@ final class MapCanvas extends JComponent {
    */
   void pickAreas(final Consumer<Pick> onPick) {
     drawLine(line -> {});
+    picking = Optional.of(onPick);
+  }
+
+  /**
+   * Like {@link #pickAreas(Consumer)}, but a drag gives the rectangle between its corners, shown
+   * while dragged, eg the frame of Draw's Enlarge.
+   */
+  void pickFrame(final Consumer<Pick> onPick) {
+    drawRectangle(line -> {});
     picking = Optional.of(onPick);
   }
 
@@ -1085,13 +1111,26 @@ final class MapCanvas extends JComponent {
     return hoveredBorder;
   }
 
-  /** The line set point by point goes to onLine, if it has two points. */
+  /** The line set point by point goes to onLine as its shape draws it, if it has two points. */
   private void finishLine() {
+    finishLine(lineShape.orElse(UnaryOperator.identity()));
+  }
+
+  private void finishLine(final UnaryOperator<List<Point>> shape) {
     final List<Point> drawn = closes ? closed(line) : List.copyOf(line);
     dropLine();
     if (drawn.size() >= (closes ? 4 : 2)) {
-      drawingLine.ifPresent(onLine -> onLine.accept(drawn));
+      drawingLine.ifPresent(onLine -> onLine.accept(shape.apply(drawn)));
     }
+  }
+
+  /** The line set by clicks, the pointer its next point, as its shape would draw it now. */
+  private List<Point> shapedSoFar() {
+    final List<Point> points = new ArrayList<>(line);
+    pointer.filter(to -> !to.equals(line.getLast())).ifPresent(points::add);
+    return lineShape
+        .orElseThrow()
+        .apply(closes && points.size() >= 3 ? closed(points) : List.copyOf(points));
   }
 
   // the point of the line within POINT_HIT screen px of the click, the last one set of several
@@ -1170,6 +1209,8 @@ final class MapCanvas extends JComponent {
     closes = false;
     lassoing = false;
     freehandFirst = false;
+    lineShape = Optional.empty();
+    lineEndsWith = 0;
     picking = Optional.empty();
     stamp = Optional.empty();
     eraserWidth = 0;
@@ -1505,7 +1546,9 @@ final class MapCanvas extends JComponent {
       return;
     }
     final Path2D path = new Path2D.Double();
-    final List<Point> drawnLine = outlined(line);
+    // a shaped line shows whole as it will be drawn, the part to the pointer too
+    final boolean shaped = byPoints && !lassoing && lineShape.isPresent();
+    final List<Point> drawnLine = shaped ? shapedSoFar() : outlined(line);
     path.moveTo(drawnLine.get(0).x * zoom, drawnLine.get(0).y * zoom);
     drawnLine.stream().skip(1).forEach(p -> path.lineTo(p.x * zoom, p.y * zoom));
     final Color tint =
@@ -1532,7 +1575,7 @@ final class MapCanvas extends JComponent {
       return;
     }
     paintDashed(g, path, tint);
-    loose.ifPresent(
+    loose.filter(to -> !shaped).ifPresent(
         to -> {
           final Line2D segment =
               new Line2D.Double(
@@ -1735,6 +1778,18 @@ final class MapCanvas extends JComponent {
   private Rectangle lastSegment() {
     final Rectangle segment = new Rectangle(onScreen(line.getLast()));
     pointer.ifPresent(p -> segment.add(onScreen(p)));
+    if (lineShape.isPresent()) {
+      // a shaped line moves with the pointer from where it leaves the line of the points set
+      final List<Point> set = lineShape.get().apply(List.copyOf(line));
+      final List<Point> all = shapedSoFar();
+      int same = 0;
+      while (same < Math.min(set.size(), all.size()) && set.get(same).equals(all.get(same))) {
+        same++;
+      }
+      final int from = Math.max(0, same - 1);
+      set.subList(from, set.size()).forEach(p -> segment.add(onScreen(p)));
+      all.subList(from, all.size()).forEach(p -> segment.add(onScreen(p)));
+    }
     segment.grow(LINE_REACH, LINE_REACH);
     return segment;
   }
@@ -2536,8 +2591,9 @@ final class MapCanvas extends JComponent {
   }
 
   /**
-   * The terrain painted in Draw, over the territories' textures as in the relief: only the
-   * square's part, a pixel per screen pixel, so no picture of the whole map is held.
+   * The terrain painted in Draw, over the territories' textures as in the relief, at its cover
+   * and without its band at the land's borders: only the square's part, a pixel per screen pixel,
+   * so no picture of the whole map is held.
    */
   private void paintTerrain(final Graphics2D g, final double screenScale) {
     final MapFiles files = project.getFiles();
@@ -2561,18 +2617,71 @@ final class MapCanvas extends JComponent {
     final int height = (int) Math.ceil(area.height / step);
     final BufferedImage shown = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
     final int[] out = ((DataBufferInt) shown.getRaster().getDataBuffer()).getData();
+    final float cover = reliefLook().cover() / 100f;
     boolean any = false;
     for (int y = 0; y < height; y++) {
       for (int x = 0; x < width; x++) {
         final int texel =
-            terrain.get().shownTexel(area.x + (int) (x * step), area.y + (int) (y * step));
+            terrain
+                .get()
+                .shownTexel(area.x + (int) (x * step), area.y + (int) (y * step), cover);
         out[y * width + x] = texel;
         any |= texel != 0;
       }
     }
     if (any) {
+      takeBandOut(shown, area);
       g.drawImage(shown, area.x, area.y, area.width, area.height, null);
     }
+  }
+
+  /**
+   * The relief's band at the land's borders taken out of the terrain shown for the area, as the
+   * relief leaves it free there: on the land and on its borders' own lines, not in the sea.
+   */
+  private void takeBandOut(final BufferedImage shown, final Rectangle area) {
+    final int band = reliefLook().band();
+    if (band == 0) {
+      return;
+    }
+    // a border outside the square has its band in it
+    final Rectangle around = new Rectangle(area);
+    around.grow(band, band);
+    final List<String> near = shownIn(around);
+    if (near.stream().allMatch(territory -> look(territory).water())) {
+      return;
+    }
+    final MapFiles files = project.getFiles();
+    final BufferedImage free =
+        new BufferedImage(shown.getWidth(), shown.getHeight(), BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D sheet = free.createGraphics();
+    sheet.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    sheet.scale(shown.getWidth() / (double) area.width, shown.getHeight() / (double) area.height);
+    sheet.translate(-area.x, -area.y);
+    sheet.setColor(Color.BLACK);
+    sheet.setStroke(bandStroke(band));
+    for (final String territory : near) {
+      if (!look(territory).water()) {
+        sheet.draw(filled.computeIfAbsent(territory, files::filled));
+      }
+    }
+    // the sea beside a coast keeps its terrain
+    sheet.setComposite(AlphaComposite.Clear);
+    for (final String territory : near) {
+      if (look(territory).water()) {
+        sheet.fill(filled.computeIfAbsent(territory, files::filled));
+      }
+    }
+    sheet.dispose();
+    final Graphics2D on = shown.createGraphics();
+    on.setComposite(AlphaComposite.DstOut);
+    on.drawImage(free, 0, 0, null);
+    on.dispose();
+  }
+
+  /** A line along a border that covers the band on both its sides, round as a distance is. */
+  private static BasicStroke bandStroke(final int band) {
+    return new BasicStroke(2 * band, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
   }
 
   /** What the terrain shown depends on: its raster, the textures' names and their offsets. */
@@ -2865,6 +2974,53 @@ final class MapCanvas extends JComponent {
     }
   }
 
+  /** The look textures show in: the one the map's relief was made in, the first one before. */
+  private ReliefMaker.Look reliefLook() {
+    return ReliefMaker.Look.of(project.getFiles().properties()).orElse(ReliefMaker.Look.FIRST);
+  }
+
+  /**
+   * The territory's texture as the relief draws it at its usual strength: covering as much, the
+   * band at a land's border left free.
+   */
+  private static void paintTexture(
+      final Graphics2D g,
+      final Shape area,
+      final Textures.Fill texture,
+      final int band,
+      final float cover) {
+    final Composite before = g.getComposite();
+    g.setComposite(AlphaComposite.SrcOver.derive(cover));
+    // only the territory's part of the square painted: a sheet of the whole square for each
+    // territory takes long on a map of many
+    final Rectangle part = g.getClipBounds().intersection(area.getBounds());
+    if (band == 0) {
+      g.setPaint(texture.paint());
+      g.fill(area);
+    } else if (!part.isEmpty()) {
+      // the texture alone on a clear sheet, the band then taken out of it
+      final AffineTransform onto = g.getTransform();
+      final Rectangle painted = onto.createTransformedShape(part).getBounds();
+      final BufferedImage alone =
+          new BufferedImage(painted.width, painted.height, BufferedImage.TYPE_INT_ARGB);
+      final Graphics2D sheet = alone.createGraphics();
+      sheet.translate(-painted.x, -painted.y);
+      sheet.transform(onto);
+      sheet.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      sheet.setPaint(texture.paint());
+      sheet.fill(area);
+      sheet.setComposite(AlphaComposite.DstOut);
+      sheet.setColor(Color.BLACK);
+      sheet.setStroke(bandStroke(band));
+      sheet.draw(area);
+      sheet.dispose();
+      g.setTransform(new AffineTransform());
+      g.drawImage(alone, painted.x, painted.y, null);
+      g.setTransform(onto);
+    }
+    g.setComposite(before);
+  }
+
   private void paintTerritory(
       final Graphics2D g,
       final String territory,
@@ -2894,12 +3050,8 @@ final class MapCanvas extends JComponent {
       }
       final Textures.Fill texture = textureFills.get(territory);
       if (texture != null) {
-        // as strong as the relief draws it at its usual strength
-        final Composite before = g.getComposite();
-        g.setComposite(AlphaComposite.SrcOver.derive(ReliefMaker.TEXTURE_ALPHA));
-        g.setPaint(texture.paint());
-        g.fill(area);
-        g.setComposite(before);
+        final ReliefMaker.Look relief = reliefLook();
+        paintTexture(g, area, texture, look.water() ? 0 : relief.band(), relief.cover() / 100f);
       }
     }
     final boolean isMarked = marked.contains(territory);
@@ -3568,7 +3720,8 @@ final class MapCanvas extends JComponent {
           line = new ArrayList<>();
           setPoint(onMap(e.getPoint()));
         } else if (line.size() >= (closes ? 3 : 2)) {
-          finishLine();
+          // a lasso goes as dragged
+          finishLine(UnaryOperator.identity());
         } else {
           dropLine();
         }
@@ -3589,6 +3742,9 @@ final class MapCanvas extends JComponent {
             finishLine();
           } else {
             setPoint(onMap(e.getPoint()));
+            if (line.size() == lineEndsWith) {
+              finishLine();
+            }
           }
         }
         setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
@@ -3601,6 +3757,8 @@ final class MapCanvas extends JComponent {
         if (picking.isPresent() && SwingUtilities.isLeftMouseButton(e)) {
           if (shortMove) {
             picking.get().accept(new Pick(List.of(onMap(e.getPoint())), e.isShiftDown()));
+          } else if (byRect && drawn.size() >= 2) {
+            picking.get().accept(new Pick(outlined(drawn), e.isShiftDown()));
           } else if (drawn.size() >= 3) {
             picking.get().accept(new Pick(closed(drawn), e.isShiftDown()));
           }

@@ -483,6 +483,27 @@ final class MapFilesTest {
         .noneMatch(p -> island.intersects(new Rectangle(p, files.unitSize())));
   }
 
+  @DisplayName("Laid out on an island in a sea, its places lie inside it: the sea takes no room")
+  @Test
+  void laysOutOnIslandInSea() {
+    // given: the sea's outline has no hole, so it lies over the island too
+    final Polygon island = square(200, 200, 200);
+    final MapFiles files = givenSquare().withOutlines("Island", List.of(island));
+
+    // when
+    final List<Point> places =
+        files.unitPlacesLaidOut(MapFiles.UnitLayout.GRID, 100, "Island").getFirst();
+
+    // then
+    assertThat(places)
+        .as("3 x 3 squares of 52 px without the center's, each wholly on the island")
+        .hasSize(8)
+        .allMatch(p -> island.contains(new Rectangle(p, files.unitSize())));
+    assertThat(files.unitPlacesInside(MapFiles.UnitLayout.GRID, 100, "Island"))
+        .as("its room")
+        .isEqualTo(8);
+  }
+
   @DisplayName("A territory's picture is its part of the map, see-through outside its outline")
   @Test
   void cutsTerritoryPicture() {

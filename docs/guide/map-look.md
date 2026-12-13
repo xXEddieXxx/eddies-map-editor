@@ -24,6 +24,11 @@ the territories, and a relief picture over it. Everything here goes into map.pro
 
     1. Press **Create relief…** in the section **Relief**.
     2. Choose the look: its **Strength**, **Waves along the coasts** and **Texture on the land**.
+       For the textures painted in Territories: **Free band px** keeps them that far off every
+       land border and coast, so the owner's color shows there (0 for none; a territory narrower
+       than two bands gets no texture), and **Textures cover %** says how much they hide the
+       owner's color (100 hides it; thin strokes hide little either way, the fills Rock, Ice and
+       Sand cover). The picture above shows each choice.
        It starts as the relief was made last; Draw's **Relief** card in step 4 changes it later.
     3. Press **Create relief**. The relief is made from the outlines: coasts, waves and raised
        land.
@@ -49,6 +54,11 @@ the territories, and a relief picture over it. Everything here goes into map.pro
 
     The picture, the borders and every place are resized with it; units keep their size, so a
     bigger map gives them more room.
+
+    How big is big enough? Under **Room for** say how many units a territory should hold
+    (typically 9 to 16) and how big a unit is drawn. The line below answers, eg *71 of 80
+    territories have room · 135 % gives 90 % of them room*; **Use 135 %** puts that size into
+    the field. The rest are the small ones, a Gibraltar or a Malta, whose units overflow.
 
     !!! tip
         Resize in whole steps such as 200 %: a map enlarged by an odd factor such as 120 % looks
@@ -93,7 +103,10 @@ the territories, and a relief picture over it. Everything here goes into map.pro
     **The lower part**
 
     - **Create relief…** makes a relief from the outlines: coasts, waves and raised land, in a look
-      you choose. The relief is kept in `reliefTiles`.
+      you choose: **Strength**, **Waves along the coasts**, **Texture on the land**, **Free band
+      px** (a band at the land's borders kept free of textures) and **Textures cover %**. The
+      relief is kept in `reliefTiles`, its look in map.properties as `relief.made`, which the
+      game does not read.
     - **Load picture…** takes a picture as big as the map as the relief; saving cuts it into
       reliefTiles. "Textures for the relief are painted in Territories ›" opens Territories, where
       Paint → Textures paints them.
@@ -118,6 +131,15 @@ the territories, and a relief picture over it. Everything here goes into map.pro
     - **50 %, 75 %, 150 %, 200 %** are the usual sizes; **or** a value from 25 to 400 % typed in the
       field. **New size** says the result in pixels. A size that cannot be done says why and keeps
       Resize map off.
+    - **Room for** [12] **units of** [48] × [48] **px**, on a map with territories: how many
+      units a territory should hold, and the size a unit is drawn at; it starts at the map's
+      units.width and height times units.scale, 48 × 48 without. The line below says how many
+      territories, sea zones too, have that room now, and the smallest size, in steps of 5 %,
+      at which 90 % of them have it; **Use … %** puts it into the field. It is counted in the
+      background and says *Counting the room…* meanwhile. A territory has room when Places ›
+      **Lay out unit places** would find that many places wholly inside it. The **?** names the
+      territories without room, the first 20. It is a suggestion: the size stays yours, and a
+      size that cannot be done is refused as any other.
     - **Draw units at their pictures' size** appears for a map whose units.scale is not 1: ticked,
       the resize sets units.scale to 1 and the suggested size keeps the units as big on the map as
       they are now.

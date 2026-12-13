@@ -33,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -1091,31 +1092,13 @@ record MapFiles(
     if (box.isEmpty()) {
       return Optional.empty();
     }
-    // whose each pixel is: the outlines drawn big to small, so the smallest one has the pixel
-    final BufferedImage owners =
-        new BufferedImage(box.width, box.height, BufferedImage.TYPE_INT_RGB);
-    final Graphics2D g = owners.createGraphics();
-    g.translate(-box.x, -box.y);
-    polygons.entrySet().stream()
-        .flatMap(e -> e.getValue().stream().map(outline -> Tuple.of(e.getKey(), outline)))
-        .filter(outline -> outline.getSecond().getBounds().intersects(box))
-        .sorted(
-            Comparator.comparingDouble(
-                (Tuple<String, Polygon> outline) -> {
-                  final Rectangle bounds = outline.getSecond().getBounds();
-                  return -(double) bounds.width * bounds.height;
-                }))
-        .forEach(
-            outline -> {
-              final String name = outline.getFirst();
-              g.setColor(new Color(name.equals(first) ? 1 : name.equals(second) ? 2 : 3));
-              g.fill(outline.getSecond());
-            });
-    g.dispose();
-    final int[] owner = owners.getRGB(0, 0, box.width, box.height, null, 0, box.width);
+    final int[] owner = numbersIn(box, 0);
+    final List<String> names = List.copyOf(polygons.keySet());
+    final int one = names.indexOf(first) + 1;
+    final int two = names.indexOf(second) + 1;
     final boolean[][] of = new boolean[4][owner.length];
     for (int p = 0; p < owner.length; p++) {
-      of[owner[p] & 3][p] = true;
+      of[owner[p] == 0 ? 0 : owner[p] == one ? 1 : owner[p] == two ? 2 : 3][p] = true;
     }
     final boolean[] nearFirst = MapPicture.dilated(of[1], box.width, reach);
     final boolean[] nearSecond = MapPicture.dilated(of[2], box.width, reach);
@@ -1142,6 +1125,162 @@ record MapFiles(
       any |= between[p];
     }
     return any ? Optional.of(new SharedBorder(first, second, box, between)) : Optional.empty();
+  }
+
+  /** As {@link #numbersIn(Rectangle, int, Predicate)}, every territory counting. */
+  int[] numbersIn(final Rectangle box, final int reach) {
+    return numbersIn(box, reach, name -> true);
+  }
+
+  /**
+   * Whose each pixel of the box is, row by row: the number of the territory there, its place in
+   * the outlines' order from 1, 0 for none that counts. The outlines are drawn big to small, so
+   * the smallest one has the pixel, as for {@link #territoryAt}. So that territories meet, a
+   * pixel of a line of the picture between two of them, each within the reach on opposite sides
+   * of it, is the nearer one's, also under a sea zone drawn around both; and a pixel of no line
+   * is that of the nearest within the reach, across or down, with no line on the way, as an
+   * outline lies a pixel or two from its line. Other ground stays no one's: beyond a coast's
+   * line, water between two lands, however narrow. Without a picture every pixel counts as a
+   * line's. The same whatever the box.
+   */
+  int[] numbersIn(final Rectangle box, final int reach, final Predicate<String> counts) {
+    // as far as a pixel of the box looks around, and one more behind what it finds
+    final int margin = reach + 1;
+    final Rectangle around = new Rectangle(box);
+    around.grow(margin, margin);
+    final BufferedImage owners =
+        new BufferedImage(around.width, around.height, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = owners.createGraphics();
+    g.translate(-around.x, -around.y);
+    final List<Tuple<Integer, Polygon>> outlines = new ArrayList<>();
+    final BitSet counting = new BitSet();
+    int number = 0;
+    for (final Map.Entry<String, List<Polygon>> territory : polygons.entrySet()) {
+      number++;
+      counting.set(number, counts.test(territory.getKey()));
+      for (final Polygon outline : territory.getValue()) {
+        if (outline.getBounds().intersects(around)) {
+          outlines.add(Tuple.of(number, outline));
+        }
+      }
+    }
+    outlines.sort(
+        Comparator.comparingDouble(
+            (Tuple<Integer, Polygon> outline) -> {
+              final Rectangle bounds = outline.getSecond().getBounds();
+              return -(double) bounds.width * bounds.height;
+            }));
+    for (final Tuple<Integer, Polygon> outline : outlines) {
+      g.setColor(new Color(outline.getFirst()));
+      g.fill(outline.getSecond());
+    }
+    g.dispose();
+    final int w = around.width;
+    final int[] owner = owners.getRGB(0, 0, w, around.height, null, 0, w);
+    final boolean[] line = reach == 0 ? new boolean[owner.length] : linesIn(around);
+    // ground of none that counts and no line: a way over it parts nothing
+    final boolean[] free = new boolean[owner.length];
+    for (int p = 0; p < owner.length; p++) {
+      owner[p] &= 0xFFFFFF;
+      if (!counting.get(owner[p])) {
+        owner[p] = 0;
+      }
+      free[p] = owner[p] == 0 && !line[p];
+    }
+    final int[] numbers = new int[box.width * box.height];
+    for (int y = 0; y < box.height; y++) {
+      for (int x = 0; x < box.width; x++) {
+        final int p = (y + margin) * w + x + margin;
+        numbers[y * box.width + x] =
+            owner[p] != 0
+                ? owner[p]
+                : line[p] ? between(owner, w, p, reach) : beside(owner, w, p, reach, line, free);
+      }
+    }
+    return numbers;
+  }
+
+  // the pixels of the picture's lines in the box, which may reach beyond the map; all without one
+  private boolean[] linesIn(final Rectangle box) {
+    final boolean[] line = new boolean[box.width * box.height];
+    if (picture.isEmpty()) {
+      Arrays.fill(line, true);
+      return line;
+    }
+    final Rectangle held = box.intersection(new Rectangle(size()));
+    if (held.isEmpty()) {
+      return line;
+    }
+    final boolean[] lines =
+        MapPicture.linesOf(picture.get().getSubimage(held.x, held.y, held.width, held.height));
+    for (int y = 0; y < held.height; y++) {
+      System.arraycopy(
+          lines,
+          y * held.width,
+          line,
+          (held.y - box.y + y) * box.width + held.x - box.x,
+          held.width);
+    }
+    return line;
+  }
+
+  /**
+   * The nearer of two different numbers on opposite sides of the pixel, each within the reach,
+   * where they lie nearest together; 0 without two.
+   */
+  private static int between(final int[] owner, final int width, final int p, final int reach) {
+    int nearer = 0;
+    int least = Integer.MAX_VALUE;
+    // across, down and the two diagonals
+    for (final int step : new int[] {1, width, width + 1, width - 1}) {
+      final int one = awayIn(owner, p, step, reach);
+      final int other = one == 0 ? 0 : awayIn(owner, p, -step, reach);
+      if (other != 0
+          && owner[p + one * step] != owner[p - other * step]
+          && one + other < least) {
+        least = one + other;
+        nearer = owner[one <= other ? p + one * step : p - other * step];
+      }
+    }
+    return nearer;
+  }
+
+  // the nearest number within the reach of the pixel, across or down, with only free pixels on
+  // the way, on no line itself and with more of it behind, as an outline may hold its line's
+  // pixels and one beyond; 0 for none. Not on a diagonal, which slips through a line one pixel
+  // wide.
+  private static int beside(
+      final int[] owner,
+      final int width,
+      final int p,
+      final int reach,
+      final boolean[] line,
+      final boolean[] free) {
+    int nearest = 0;
+    int least = Integer.MAX_VALUE;
+    for (final int step : new int[] {1, -1, width, -width}) {
+      for (int k = 1; k < least && k <= reach; k++) {
+        final int q = p + k * step;
+        if (owner[q] != 0 && !line[q] && owner[q + step] == owner[q] && !line[q + step]) {
+          least = k;
+          nearest = owner[q];
+        } else if (!free[q]) {
+          break;
+        }
+      }
+    }
+    return nearest;
+  }
+
+  // how many steps from the pixel the first one with a number lies, 0 for none within the reach;
+  // the raster has a margin wider than the reach, so no step leaves it
+  private static int awayIn(final int[] owner, final int p, final int step, final int reach) {
+    for (int k = 1; k <= reach; k++) {
+      if (owner[p + k * step] != 0) {
+        return k;
+      }
+    }
+    return 0;
   }
 
   /**
@@ -2168,6 +2307,39 @@ record MapFiles(
   }
 
   /**
+   * Only the outlines and centers as {@link #resized} would make them, with the properties and
+   * the new map.width and height, nothing else: enough to ask a layout what it would give the map
+   * at that size ({@link RoomForUnits}), with no picture resized for it.
+   */
+  MapFiles outlinesResized(final double factor) {
+    final Dimension size = size();
+    final int width = (int) Math.round(size.width * factor);
+    final int height = (int) Math.round(size.height * factor);
+    final double fx = width / (double) size.width;
+    final double fy = height / (double) size.height;
+    final Properties sized = copyOfProperties();
+    sized.setProperty(WIDTH, String.valueOf(width));
+    sized.setProperty(HEIGHT, String.valueOf(height));
+    return new MapFiles(
+        Optional.empty(),
+        outlinesAt(fx, fy),
+        centersAt(fx, fy),
+        sized,
+        Optional.empty(),
+        Map.of(),
+        Map.of(),
+        Optional.empty(),
+        Places.none(),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
+        List.of(),
+        List.of(),
+        Optional.empty());
+  }
+
+  /**
    * The picture at the new size: Draw's (a map with {@link #land}) in flat colors made smaller
    * keeps its lines ({@link #keepingLines}), as painting land or sea over a blend would leave it;
    * every other as {@link #scaled}.
@@ -2243,27 +2415,6 @@ record MapFiles(
                 (int) Math.round((point.x + drawn.width / 2.0) * fx - drawn.width / 2.0),
                 (int) Math.round((point.y + drawn.height / 2.0) * fy - drawn.height / 2.0));
     final Dimension none = new Dimension();
-    final Map<String, List<Polygon>> outlines = new LinkedHashMap<>();
-    polygons.forEach(
-        (territory, shapes) ->
-            outlines.put(
-                territory,
-                shapes.stream()
-                    .map(
-                        shape ->
-                            new Polygon(
-                                Arrays.stream(shape.xpoints)
-                                    .limit(shape.npoints)
-                                    .map(x -> (int) Math.round(x * fx))
-                                    .toArray(),
-                                Arrays.stream(shape.ypoints)
-                                    .limit(shape.npoints)
-                                    .map(y -> (int) Math.round(y * fy))
-                                    .toArray(),
-                                shape.npoints))
-                    .toList()));
-    final Map<String, Point> middles = new LinkedHashMap<>();
-    centers.forEach((territory, center) -> middles.put(territory, about.apply(center, none)));
     final Dimension unit = unitSize();
     final Map<String, Tuple<List<Point>, Boolean>> units = new LinkedHashMap<>();
     places
@@ -2338,8 +2489,8 @@ record MapFiles(
                     String.valueOf(Math.max(1, Math.round(points * fy)))));
     return new MapFiles(
         folder,
-        Collections.unmodifiableMap(outlines),
-        Collections.unmodifiableMap(middles),
+        outlinesAt(fx, fy),
+        centersAt(fx, fy),
         sized,
         scaledPicture,
         unitPictures,
@@ -2376,6 +2527,39 @@ record MapFiles(
             .map(p -> new Point((int) Math.round(p.x * fx), (int) Math.round(p.y * fy)))
             .toList(),
         pictureTiles);
+  }
+
+  private Map<String, List<Polygon>> outlinesAt(final double fx, final double fy) {
+    final Map<String, List<Polygon>> outlines = new LinkedHashMap<>();
+    polygons.forEach(
+        (territory, shapes) ->
+            outlines.put(
+                territory,
+                shapes.stream()
+                    .map(
+                        shape ->
+                            new Polygon(
+                                Arrays.stream(shape.xpoints)
+                                    .limit(shape.npoints)
+                                    .map(x -> (int) Math.round(x * fx))
+                                    .toArray(),
+                                Arrays.stream(shape.ypoints)
+                                    .limit(shape.npoints)
+                                    .map(y -> (int) Math.round(y * fy))
+                                    .toArray(),
+                                shape.npoints))
+                    .toList()));
+    return Collections.unmodifiableMap(outlines);
+  }
+
+  private Map<String, Point> centersAt(final double fx, final double fy) {
+    final Map<String, Point> middles = new LinkedHashMap<>();
+    centers.forEach(
+        (territory, center) ->
+            middles.put(
+                territory,
+                new Point((int) Math.round(center.x * fx), (int) Math.round(center.y * fy))));
+    return Collections.unmodifiableMap(middles);
   }
 
   /**
@@ -3288,12 +3472,13 @@ record MapFiles(
   /**
    * Where a unit fits in a territory: its square wholly inside the outlines and on no other
    * territory there, as a sea's outline has no holes and the islands in it are other
-   * territories' outlines. An answer is kept by the square's corner, as layouts around several
-   * centers ask for the same squares.
+   * territories' outlines; an outline around the territory, eg an island's sea zone, takes none
+   * of its room. An answer is kept by the square's corner, as layouts around several centers ask
+   * for the same squares.
    */
   private static final class Room {
     private final List<Polygon> outlines;
-    // the outlines of the other territories whose bounds meet the territory's
+    // the outlines of the other territories whose bounds meet the territory's, none around it
     private final List<Polygon> others;
     private final Dimension unit;
     private final Map<Point, Boolean> known = new HashMap<>();
@@ -3324,6 +3509,7 @@ record MapFiles(
             .filter(e -> !e.getKey().equals(territory))
             .flatMap(e -> e.getValue().stream())
             .filter(o -> o.getBounds().intersects(bounds))
+            .filter(o -> outlines.stream().noneMatch(own -> isInside(own, o)))
             .toList(),
         unitSize());
   }
@@ -3339,6 +3525,18 @@ record MapFiles(
   Tuple<List<Point>, Boolean> unitPlacesLaidOut(
       final UnitLayout layout, final int most, final String territory) {
     return unitPlacesLaidOut(layout, most, territory, middle(territory), roomOf(territory));
+  }
+
+  /**
+   * How many of the places {@link #unitPlacesLaidOut(UnitLayout, int, String)} gives the territory
+   * lie wholly inside it and on no other territory: the units it has room for, at most so many.
+   */
+  int unitPlacesInside(final UnitLayout layout, final int most, final String territory) {
+    final Room room = roomOf(territory);
+    return (int)
+        unitPlacesLaidOut(layout, most, territory, middle(territory), room).getFirst().stream()
+            .filter(room::holds)
+            .count();
   }
 
   /** {@link #unitPlacesLaidOut(UnitLayout, int, String)} around this point as the center. */

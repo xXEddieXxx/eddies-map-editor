@@ -313,7 +313,10 @@ class Dialogs {
           ticks.repaint();
         };
     show.run();
-    final JScrollPane scroll = SwingComponents.newJScrollPane(ticks);
+    // at the top, so a few boxes keep their height where the list is given more, eg a base map's
+    final JPanel top = new JPanel(new BorderLayout());
+    top.add(ticks, BorderLayout.NORTH);
+    final JScrollPane scroll = SwingComponents.newJScrollPane(top);
     scroll.setPreferredSize(
         new Dimension(320, Math.min(420, ticks.getPreferredSize().height + 8)));
     final JPanel content = new JPanel(new BorderLayout(0, 6));

@@ -11,7 +11,10 @@ links the page that tells every button.
 
 - **Size.** How big is the map on screen? TripleA shows the picture at its own size: a
   territory should be at least about 80 × 80 px, so its units, name and flag fit. Count your
-  territories and pick the size from that, eg 150 territories on 4000 × 2500 px.
+  territories and pick the size from that, eg 150 territories on 4000 × 2500 px. Once the
+  territories are made, **Resize map…** in [Map look](map-look.md#resize-map) says how many
+  have room for, say, 12 units of your unit pictures' size, and the size that gives most of
+  them that room.
 - **Territories and sea zones.** List them, or sketch them on paper: which land, which sea
   zones, where the canals and straits are.
 - **Nations and alliances.** Who plays, who is neutral, who starts with what.
@@ -32,7 +35,9 @@ links the page that tells every button.
         - **A base map**: press **A base map…**, keep *Natural Earth countries (built in)* or
           choose a GeoJSON file of historical borders, pick the area (eg Europe) and the
           projection, tick the countries and press **Draw**: their land is painted, their borders
-          drawn as lines and each named; Done makes them territories. Draw a map's **Base map** does this at the start. See
+          drawn as lines and each named; Done makes them territories. An SVG file, eg of
+          counties or states, is taken the same way: its closed shapes are the regions, fitted
+          into the sheet whole. Draw a map's **Base map** does this at the start. See
           [Draw](draw.md).
         - **From the picture**: press **A picture to trace…**, click a country (Shift+click for more, or drag around an
           area), then **Take as: Both**. Lower **Tolerance** if a click takes the neighbours too. Countries taken one

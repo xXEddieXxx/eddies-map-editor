@@ -231,7 +231,8 @@ final class MapLookTest {
     // given
     final MapProject project = givenSavedMapWithRed();
     final MapFiles without = project.getFiles();
-    final MapFiles with = without.withProperty(ReliefMaker.Look.KEY, "70,texture");
+    final MapFiles with =
+        without.withProperty(ReliefMaker.Look.KEY, "70,texture,band=12,cover=100");
     final List<MapLookEditor.ReliefOptions> options = new ArrayList<>();
 
     // when
@@ -246,9 +247,10 @@ final class MapLookTest {
     assertThat(options.get(0).touches())
         .as("waves off, texture on")
         .containsExactly(ReliefMaker.Touch.TEXTURE);
-    assertThat(new ReliefMaker.Look(options.get(1).strength.getValue(), options.get(1).touches()))
-        .as("no look: the first")
-        .isEqualTo(ReliefMaker.Look.FIRST);
+    assertThat(options.get(0).look())
+        .as("its band and cover, so Create relief makes it as before")
+        .isEqualTo(new ReliefMaker.Look(70, Set.of(ReliefMaker.Touch.TEXTURE), 12, 100));
+    assertThat(options.get(1).look()).as("no look: the first").isEqualTo(ReliefMaker.Look.FIRST);
   }
 
   private MapProject givenSavedMapWithRed() throws Exception {

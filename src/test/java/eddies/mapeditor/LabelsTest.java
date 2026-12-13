@@ -283,8 +283,7 @@ final class LabelsTest {
         MAP,
         Map.of(),
         Set.of(),
-        50,
-        EnumSet.noneOf(ReliefMaker.Touch.class),
+        new ReliefMaker.Look(50, EnumSet.noneOf(ReliefMaker.Touch.class)),
         Map.of(),
         Optional.empty(),
         layer);

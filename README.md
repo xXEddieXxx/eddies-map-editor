@@ -77,7 +77,7 @@ and Play. A card beside the map says what to do, the next button is ringed, *Do 
 a lesson; it ends with what a playable game needs and what your map has of it.
 
 **Territories & map**
-- Find territories and sea zones in a picture; draw and erase borders with the same tools as Draw, reshape a territory by painting it over its neighbours, split and merge territories.
+- Find territories and sea zones in a picture; draw and erase borders with the same tools as Draw, move a border by dragging it (the territories follow at once), give a territory land of its neighbours (Reshape), split and merge territories.
 - Draw a new map: paint land and sea with a brush, the coasts come with it, part the land with
   shapes (hexagons, squares, …) clicked as borders or into cells around points, the sea into
   sea zones at a click, then Done makes the territories (later changes in Territories).
@@ -88,11 +88,14 @@ a lesson; it ends with what a playable game needs and what your map has of it.
   tools, so nothing switches by itself.
   While you draw borders, the editor finds each area they close as Done will; *Name
   territories* names one with a click in it, Enter going on to the next. *Move borders* drags
-  borders and corners, eg to make some cells of a grid bigger.
+  borders and corners, eg to make some cells of a grid bigger; *Enlarge a part…* makes an
+  island or a framed part of the map bigger or smaller, the map around it giving way. A line or polygon clicked point
+  by point runs straight, rough in three grades (a coast that looks like one) or as an arc.
   Trace a real map: a reference picture shows see-through over the sheet, moved and scaled
   on the map, and never goes into the map; click its countries to take them as land and
   borders. Or start from a base map: *A base map…* (also a choice of Draw a map) paints the
-  countries of an area (Natural Earth's built in, or any GeoJSON file) as land with their
+  countries of an area (Natural Earth's built in, any GeoJSON file, or the shapes of an SVG
+  file) as land with their
   borders as lines and their names, for Done to make territories of. Or copy territories from
   another TripleA map: *Another TripleA map…* brings their part of its picture, their borders
   and names.
@@ -100,7 +103,9 @@ a lesson; it ends with what a playable game needs and what your map has of it.
 - Neighbours, canals and terrain effects, with a check that finds missing connections.
 - Place units, names, flags and markers by dragging them, or right-click a territory to add or
   move a place; lay out unit places for the whole map at once.
-- Paint textures and create a relief; resize the whole map; update the small map.
+- Paint textures and create a relief, with a band at the borders kept free for the owner's
+  color and fills that cover it (Rock, Ice, Sand); resize the whole map, to the size that gives
+  the territories room for your units; update the small map.
 
 **Nations & units**
 - Nations with alliance, colour (shown as in the game), flag, starting PUs and their own rules.

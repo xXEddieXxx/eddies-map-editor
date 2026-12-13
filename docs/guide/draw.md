@@ -63,10 +63,20 @@ territory or undoing Done.
     In step 1, **A base map…** brings real countries into the sheet (Draw a map's **Base map**
     does the same at the start, see [Start a new map](new-map.md)):
 
-    - **Source**: *Natural Earth countries (built in)*, today's countries, or **GeoJSON file:**
-      **Choose…** a file of your own, eg historical borders. It must be a FeatureCollection of
-      polygons in longitude and latitude; **Names from** says which property names them (the
-      editor guesses NAME, name or ADMIN first).
+    - **Source**: *Natural Earth countries (built in)*, today's countries, or **GeoJSON or SVG
+      file:** **Choose…** a file of your own, eg historical borders. A GeoJSON file must be a
+      FeatureCollection of polygons in longitude and latitude; **Names from** says which
+      property names them (the editor guesses NAME, name or ADMIN first).
+    - An **SVG file**, eg a map of the UK's counties drawn in Inkscape: every closed, filled
+      shape (path, polygon, rect, circle, ellipse) is a region, where its own and its groups'
+      transforms put it, curves as short lines. **Names from** offers *inkscape:label*, *title*
+      and *id*; a shape without one takes its group's, shapes of one name are one region, eg a
+      country of several islands. Its last choice, *Each shape*, keeps every shape apart, as
+      *Shape 1*, *Shape 2*…; it is chosen for you when the names would make one region of all
+      the shapes, as in a file from Illustrator or Figma, whose shapes share a layer's name. An
+      SVG is flat: **Area** and **Projection** are off, the drawing is fitted into the sheet
+      whole. The line above the list says how many shapes were left out: those without a fill,
+      open lines and what does not read. *use*, CSS classes, text and pictures are not read.
     - **Area**: World, Europe, Asia, Africa, North America, South America, Oceania or Middle
       East, or type **West**, **East**, **South** and **North** in degrees.
     - **Projection**: Mercator keeps shapes but grows the far north and south; Miller grows
@@ -152,7 +162,10 @@ territory or undoing Done.
        double-click at the last: the land or sea is painted along them, as wide as Size.
        **Rectangle** and **Ellipse**: drag from corner to corner (Shift for a square or a
        circle). **Polygon**: click its corners and double-click at the last or press Enter
-       (Backspace takes back a corner, Esc the polygon), or drag around an area. **Shape**: click where the shape goes. The area inside becomes land or sea; one
+       (Backspace takes back a corner, Esc the polygon), or drag around an area. For a coast
+       that looks like one, choose **Rough**, **Rougher** or **Roughest** instead of
+       **Straight** in the pill over the map: the Polygon's outline and the Line then run rough
+       between the points you click, and the map shows the line so while you click. **Shape**: click where the shape goes. The area inside becomes land or sea; one
        outside the picture, or already all land or sea, is not filled, and a message says so.
        **Bucket**: click inside an area, eg a lake or a sea between border lines: all of it up
        to its lines and coast becomes land or sea, with coast lines; a line between two seas
@@ -179,11 +192,17 @@ territory or undoing Done.
        **Pen** chosen. Choose another tool if you like:
        - **Pen**: drag a line from border to border.
        - **Line**: click points, double-click or Enter at the last; Backspace takes back a
-         point, Esc the line.
+         point, Esc the line. In the pill over the map choose how it runs between the points:
+         **Straight**, **Rough**, **Rougher** or **Roughest** (a rough line is the same each
+         time for the same points and stays near the straight one, so it never crosses another
+         piece you clicked), or **Arc**, eg for a sea zone: click its start and its end, move
+         the mouse to bend it to one side, and click.
        - **Rectangle** or **Ellipse**: drag from corner to corner; Shift for a square or a
          circle.
        - **Polygon**: click its corners and double-click at the last, or press Enter, which
          closes it; Backspace takes back a corner, Esc the polygon. Or drag around an area.
+         With **Rough**, **Rougher** or **Roughest** chosen in the pill, its clicked sides are
+         rough; an area dragged around stays as dragged.
        - **Shape**: choose **Circle**, **Triangle**, **Square**, **Hexagon** or **Octagon**, its
          **Size** across its corners in pixels and its **Rotation °**, then click on the map. The
          shape's outline follows the mouse.
@@ -330,6 +349,37 @@ territory or undoing Done.
     and the next drag finish that check first. Right after a stroke the editor may still be
     finding the territories; your drag then waits for them.
 
+??? task "1 and 2: make an island or a part of the map bigger"
+
+    An island too small for its units, or a part of a continent with many small territories,
+    eg Europe on a world map:
+
+    1. Press **Enlarge a part…** in the panel of step 1 or 2.
+    2. Click an island: its frame is the part. Or drag a frame around any part of the map, eg
+       half a continent.
+    3. In the pill, set **Scale %**, 50 to 300: over 100 makes the part bigger, under 100
+       smaller. **Both** keeps its shape, **Across** makes it only wider or narrower, **Down**
+       only higher or lower. Pink lines over the map show the part at its new size: the frame
+       as it is (dashed), where its edge goes, and the outer dashed line up to which the map
+       around gives way.
+    4. Press **Apply**: it is one step, Ctrl+Z takes it back. **Cancel** drops the frame.
+
+    The part grows or shrinks about its middle. Around it the map gives way, most at the part
+    and not at all at the outer line, so nothing tears; beyond that line nothing changes. Land
+    and sea, the borders, the names, points, terrain and labels move along. The lines are drawn
+    anew in the picture's line color: unbroken and as wide as before, however much the part
+    grows and however often you enlarge it. All lines of the part get one width, the one most
+    of them have. A label, stamp or picture moves but keeps its size; the reference picture
+    stays.
+
+    Apply is off, and the pill says why, when the frame holds nothing, when the part with
+    the map that gives way around it would leave the map (choose a scale nearer 100 %, or a
+    part farther from the edge), or when the part holds a dark area that is no line, which
+    would be lost. Right after Apply the editor finds the territories anew, as Done will: if
+    one or a name would be lost, eg an island shrunk until it is too small, or one would be
+    cut in two, eg a narrow neck of land closed, the step is taken back and a message says
+    which. An island that was too small to be a territory may become one.
+
 ??? task "2 and 3: join an island to a territory"
 
     A base map and a copied map give each island its own territory, eg *Italy 2* for Sardinia.
@@ -390,6 +440,15 @@ territory or undoing Done.
     work once Create relief has made a relief here; else they are off, and the card says
     why.
 
+    **Free band px** and **Textures cover %** are for the textures, and work the same way. The
+    game fills a territory in its owner's color and draws the relief over it. With a free band
+    of eg 10, textures stay 10 pixels off every land border and coast, so the owner's color
+    shows there; a territory narrower than two bands gets no texture. The band comes with the
+    territories, so painted terrain shows it after Done. Textures cover % says how much a
+    texture hides the color below it: 100 hides it, the 90 it starts with lets a little through.
+    The premade textures are thin strokes that hide little either way; **Rock**, **Ice** and
+    **Sand** are ground that covers, eg for impassable land.
+
     Where the map shows the relief: steps 1 to 3 and step 4's tools, **Terrain** and **Labels &
     pictures**, show the picture they work on; step 5 shows the relief, and so does the card's
     tick **Show relief on the map**. A relief just made, or made anew in another look, sets the
@@ -406,7 +465,8 @@ territory or undoing Done.
        **Text**. Or press **+ Add stamp ▾** and choose a symbol, eg City, Port or Compass rose,
        then click where it goes. Or press **+ Add picture…**, choose a PNG, JPG or GIF, and click
        where it goes. Or press **+ Add river**, then drag the river on the map, or click its
-       points and double-click (or press Enter) to end it.
+       points and double-click (or press Enter) to end it; clicked, it runs **Straight**, rough
+       in three grades or as an **Arc** between the points, as chosen in the pill.
     3. Click a text, stamp, picture or river to choose it: it is outlined, and its fields show in the panel.
        Drag it to move it, or nudge it with the arrow keys while the mouse is over the map.
        **Delete** removes it.
@@ -475,6 +535,10 @@ territory or undoing Done.
       step 1 Rectangle, Ellipse,
       Polygon and Shape fill the area inside with land or sea, and their glyphs are filled in
       that color; in steps 2 and 3 they draw its outline, and their glyphs are outlines.
+    - **Straight ▾** in the pill over the map, with the Line and the Polygon: how the line
+      runs between the points clicked. **Straight**; **Rough**, **Rougher**, **Roughest**, eg
+      for a coast or a land border; **Arc**, the Line's alone, eg for a sea zone: start, end,
+      then a click where it bends.
     - **Terrain** and **Labels & pictures** above the map, step 4 only.
     - The texture menu above the map, named after its choice, eg **Forest ▾**: the texture a
       drag paints with Terrain, or **No terrain**;
@@ -490,11 +554,13 @@ territory or undoing Done.
       **Cell size** in the panel, 30 to 1000 pixels, is how far apart **Fill land** and **Fill
       sea** propose theirs; **Clear** takes every point away; **Draw these borders** in the pill
       draws the cells' borders and ends the points. With a preview of **Fill** or **Grid**, the
-      pill has **Apply** and **Cancel**.
+      pill has **Apply** and **Cancel**; with one of **Enlarge a part…** (steps 1 and 2, in the
+      panel) also **Scale %** and **Both**, **Across** or **Down**.
     - The pill over the top of the map says what happens: **Paints land**, **Paints sea**,
       **Draws borders**, **Erases borders**, **Moves borders**, **Joins territories**, **Names
       territories** (step 3: **Joins sea zones**, **Names sea zones**), **Places points**,
-      **Previews territories**, **Previews sea zones** or **Previews a grid**, on Terrain
+      **Previews territories**, **Previews sea zones** or **Previews a grid**, **Enlarges a
+      part** or **Previews the part**, on Terrain
       **Paints terrain**; beside it a
       sentence on what the chosen tool does, on more lines in a narrow window, never cut, then
       the tool's fields. It floats: the map does not move when it changes. Work that takes a
@@ -533,7 +599,8 @@ territory or undoing Done.
       fields stand.
     - **Relief** (step 4): **Show relief on the map** shows the map as the game draws it, instead
       of the picture step 4's tools work on (step 5 always shows it; steps 1 to 3 the picture).
-      **Waves along the coasts** and **Strength %** of the relief's coasts,
+      **Waves along the coasts** and **Strength %** of the relief's coasts, **Free band px**
+      (textures stay that far off the land's borders) and **Textures cover %**,
       as in Create relief; only with a relief made by it, else the card says why. **Create
       relief…** makes it.
     - **Copy labels from another map…**: the labels of another map's `draw/labels.txt`, with

@@ -82,8 +82,7 @@ final class ReliefMakerTest {
             new Rectangle(30, 50, 80, 40),
             givenPolygons(),
             Set.of("Sea"),
-            50,
-            EnumSet.allOf(Touch.class),
+            new ReliefMaker.Look(50, EnumSet.allOf(Touch.class)),
             Map.of(),
             Optional.empty(),
             Labels.Layer.NONE);
@@ -161,7 +160,13 @@ final class ReliefMakerTest {
     final Set<Touch> touches = EnumSet.allOf(Touch.class);
     final BufferedImage old =
         ReliefMaker.make(
-            map, before, Set.of("Sea"), 50, touches, Map.of(), Optional.empty(), Labels.Layer.NONE);
+            map,
+            before,
+            Set.of("Sea"),
+            new ReliefMaker.Look(50, touches),
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
 
     // when
     final BufferedImage remade =
@@ -178,7 +183,13 @@ final class ReliefMakerTest {
     // then
     final BufferedImage anew =
         ReliefMaker.make(
-            map, merged, Set.of("Sea"), 50, touches, Map.of(), Optional.empty(), Labels.Layer.NONE);
+            map,
+            merged,
+            Set.of("Sea"),
+            new ReliefMaker.Look(50, touches),
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
     assertThat(old.getRGB(90, 70))
         .as("the border's shading was there")
         .isNotEqualTo(anew.getRGB(90, 70));
@@ -211,8 +222,7 @@ final class ReliefMakerTest {
             MAP,
             givenPolygons(),
             Set.of("Sea"),
-            50,
-            EnumSet.noneOf(Touch.class),
+            new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class)),
             Map.of(),
             Textures.terrain(files),
             Labels.Layer.NONE);
@@ -229,6 +239,164 @@ final class ReliefMakerTest {
       }
     }
     assertThat(changedInside).as("the terrain shows where it was painted").isPositive();
+  }
+
+  @DisplayName("A band at the land's borders stays free of texture, in the sea it does not")
+  @Test
+  void bandFreeOfTexture() {
+    // given an opaque red texture on West and on the sea
+    final BufferedImage red = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+    red.setRGB(0, 0, 0xFF0000);
+    final Map<String, Textures.Fill> fills =
+        Map.of(
+            "West", new Textures.Fill(red, new Point()),
+            "Sea", new Textures.Fill(red, new Point()));
+    final Set<Touch> none = EnumSet.noneOf(Touch.class);
+
+    // when
+    final BufferedImage banded = givenRelief(new ReliefMaker.Look(50, none, 10, 90), fills);
+    final BufferedImage full = givenRelief(new ReliefMaker.Look(50, none), fills);
+    final BufferedImage plain = givenRelief(none);
+
+    // then
+    assertThat(full.getRGB(45, 70))
+        .as("without a band the texture runs up to the border")
+        .isNotEqualTo(plain.getRGB(45, 70));
+    for (final Point inBand :
+        List.of(new Point(45, 70), new Point(50, 70), new Point(65, 39), new Point(81, 70))) {
+      assertThat(banded.getRGB(inBand.x, inBand.y))
+          .as("up to 10 pixels from the coast or a land border, at %s", inBand)
+          .isEqualTo(plain.getRGB(inBand.x, inBand.y));
+    }
+    assertThat(banded.getRGB(65, 70))
+        .as("further in the texture is as without a band")
+        .isEqualTo(full.getRGB(65, 70));
+    assertThat(banded.getRGB(20, 70))
+        .as("the sea's texture runs up to the coast")
+        .isEqualTo(full.getRGB(20, 70));
+  }
+
+  @DisplayName("With a band, terrain painted across the line between two sea zones has no seam")
+  @Test
+  void bandLeavesNoSeamBetweenSeaZones() {
+    // given two sea zones with a line of a pixel between them at x 110, 20 pixels off West's
+    // coast, and rock, which covers, painted from the land across both
+    final Map<String, List<Polygon>> polygons =
+        Map.of(
+            "Near Sea", List.of(rectangle(0, 0, 110, 150)),
+            "Far Sea", List.of(rectangle(111, 0, 200, 150)),
+            "West", List.of(rectangle(40, 30, 90, 110)));
+    final Set<String> water = Set.of("Near Sea", "Far Sea");
+    final BufferedImage raster = MapFiles.newTerrain(MAP.width, MAP.height);
+    for (int y = 60; y < 80; y++) {
+      for (int x = 60; x < 130; x++) {
+        raster.getRaster().setSample(x, y, 0, 1);
+      }
+    }
+    final MapFiles files =
+        MapFiles.none()
+            .withTerrain(Optional.of(raster))
+            .withProperty(MapFiles.TERRAIN_NAME + "1", "Rock");
+    final ReliefMaker.Look look = new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class), 10, 100);
+
+    // when
+    final BufferedImage painted =
+        ReliefMaker.make(
+            MAP, polygons, water, look, Map.of(), Textures.terrain(files), Labels.Layer.NONE);
+
+    // then
+    final BufferedImage plain =
+        ReliefMaker.make(MAP, polygons, water, look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+    assertThat(alpha(painted, 109, 70)).as("the sea beside the line is covered").isEqualTo(255);
+    assertThat(alpha(painted, 110, 70))
+        .as("the line between the sea zones, further from land than the band, as the sea")
+        .isEqualTo(255);
+    assertThat(painted.getRGB(90, 70))
+        .as("the coast's own line stays free of terrain")
+        .isEqualTo(plain.getRGB(90, 70));
+    assertThat(painted.getRGB(85, 70))
+        .as("as does the band on the land beside it")
+        .isEqualTo(plain.getRGB(85, 70));
+  }
+
+  @DisplayName("A territory narrower than two bands gets no texture at all")
+  @Test
+  void narrowTerritoryKeepsOwnerColor() {
+    // given a strip 18 pixels wide between West and East's place, textured
+    final BufferedImage red = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+    red.setRGB(0, 0, 0xFF0000);
+    final Map<String, List<Polygon>> polygons =
+        Map.of(
+            "Sea", List.of(rectangle(0, 0, 200, 150)),
+            "West", List.of(rectangle(40, 30, 90, 110)),
+            "Strip", List.of(rectangle(90, 30, 108, 110)));
+    final ReliefMaker.Look look = new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class), 10, 100);
+
+    // when
+    final BufferedImage textured =
+        ReliefMaker.make(
+            MAP,
+            polygons,
+            Set.of("Sea"),
+            look,
+            Map.of("Strip", new Textures.Fill(red, new Point())),
+            Optional.empty(),
+            Labels.Layer.NONE);
+
+    // then
+    final BufferedImage plain =
+        ReliefMaker.make(
+            MAP, polygons, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+    for (int y = 0; y < MAP.height; y++) {
+      for (int x = 0; x < MAP.width; x++) {
+        assertThat(textured.getRGB(x, y)).as("pixel %d, %d", x, y).isEqualTo(plain.getRGB(x, y));
+      }
+    }
+  }
+
+  @DisplayName("Textures cover as much as the look says, 90 % unless it says")
+  @Test
+  void coverInPercent() {
+    // given an opaque red texture on West
+    final BufferedImage red = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+    red.setRGB(0, 0, 0xFF0000);
+    final Map<String, Textures.Fill> fills = Map.of("West", new Textures.Fill(red, new Point()));
+    final Set<Touch> none = EnumSet.noneOf(Touch.class);
+
+    // when
+    final BufferedImage all = givenRelief(new ReliefMaker.Look(50, none, 0, 100), fills);
+    final BufferedImage some = givenRelief(new ReliefMaker.Look(50, none, 0, 40), fills);
+    final BufferedImage asBefore = givenRelief(new ReliefMaker.Look(50, none), fills);
+
+    // then
+    assertThat(alpha(all, 65, 70)).as("100 % hides what is below").isEqualTo(255);
+    assertThat(alpha(some, 65, 70)).as("40 % of 255").isEqualTo(102);
+    assertThat(alpha(asBefore, 65, 70))
+        .as("a look without a cover: 90 %, as every relief before had it")
+        .isEqualTo(Math.round(0.9f * 255));
+  }
+
+  @DisplayName("A look of an older editor reads as it was made; band and cover read back")
+  @Test
+  void oldLookReadsAsBefore() {
+    // given
+    final Properties old = new Properties();
+    old.setProperty(ReliefMaker.Look.KEY, "50,waves,texture");
+    final ReliefMaker.Look banded =
+        new ReliefMaker.Look(70, EnumSet.of(Touch.TEXTURE), 12, 100);
+    final Properties now = new Properties();
+    now.setProperty(ReliefMaker.Look.KEY, banded.text());
+
+    // when
+    final ReliefMaker.Look read = ReliefMaker.Look.of(old).orElseThrow();
+
+    // then
+    assertThat(read)
+        .as("no band, textures covering 90 %")
+        .isEqualTo(new ReliefMaker.Look(50, EnumSet.allOf(Touch.class), 0, 90));
+    assertThat(read.text()).as("and is written as it was").isEqualTo("50,waves,texture");
+    assertThat(banded.text()).as("band and cover after the touches").endsWith(",band=12,cover=100");
+    assertThat(ReliefMaker.Look.of(now)).as("read back").contains(banded);
   }
 
   @DisplayName("How a relief was made reads back from its text; another text is none")
@@ -257,8 +425,7 @@ final class ReliefMakerTest {
         MAP,
         givenPolygons(),
         Set.of("Sea"),
-        50,
-        EnumSet.noneOf(Touch.class),
+        new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class)),
         Map.of("West", new Textures.Fill(texture, at)),
         Optional.empty(),
         Labels.Layer.NONE);
@@ -269,11 +436,16 @@ final class ReliefMakerTest {
         MAP,
         givenPolygons(),
         Set.of("Sea"),
-        50,
-        touches,
+        new ReliefMaker.Look(50, touches),
         Map.of(),
         Optional.empty(),
         Labels.Layer.NONE);
+  }
+
+  private static BufferedImage givenRelief(
+      final ReliefMaker.Look look, final Map<String, Textures.Fill> fills) {
+    return ReliefMaker.make(
+        MAP, givenPolygons(), Set.of("Sea"), look, fills, Optional.empty(), Labels.Layer.NONE);
   }
 
   /** Two land territories side by side, from x 40 to 90 and 90 to 140, in a sea. */

@@ -12,16 +12,21 @@ import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.geom.Area;
+import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Random;
 import java.util.Set;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -2020,7 +2025,8 @@ final class MapProjectTest {
     final MapFiles before = project.getFiles();
     final Game game = project.game();
     final Point rightCenter = before.centers().get(TOP_RIGHT);
-    final Area painted = new Area(new Rectangle(190, -10, 70, 130));
+    // down to their line with Territory 4, which loses nothing
+    final Area painted = new Area(new Rectangle(190, -10, 70, 120));
 
     // when Territory 1 is painted over the left 60 px of Territory 2
     final List<String> why =
@@ -2050,6 +2056,306 @@ final class MapProjectTest {
     project.undo();
     assertThat(project.getFiles()).as("one undo: the files as they were").isSameAs(before);
     assertThat(project.game()).as("and the game").isSameAs(game);
+  }
+
+  /**
+   * A 400 x 200 map of two lands parted by a border 2 px wide that runs at an angle in waves with
+   * small jags, as one drawn by hand: the outlines found run straight where they can, so they lie
+   * up to a few pixels from it.
+   */
+  static BufferedImage givenRaggedPicture(final long seed) {
+    final BufferedImage image = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = image.createGraphics();
+    g.setColor(new Color(235, 225, 200));
+    g.fillRect(0, 0, 400, 200);
+    g.setColor(Color.BLACK);
+    g.setStroke(new BasicStroke(2));
+    final Random random = new Random(seed);
+    final Path2D border = new Path2D.Double();
+    border.moveTo(150, -5);
+    for (int y = -4; y <= 205; y += 2) {
+      border.lineTo(150 + y / 3.0 + 14 * Math.sin(y / 9.0) + random.nextInt(9) - 4, y);
+    }
+    g.draw(border);
+    g.dispose();
+    return image;
+  }
+
+  // whether the pixel lies well inside the territory: it and the corners 4 px around it
+  private static boolean isDeepIn(
+      final MapFiles files, final String territory, final int x, final int y) {
+    return Stream.of(
+            new Point(x, y),
+            new Point(x - 4, y - 4),
+            new Point(x + 4, y - 4),
+            new Point(x - 4, y + 4),
+            new Point(x + 4, y + 4))
+        .allMatch(p -> files.territoryAt(p.x, p.y).equals(Optional.of(territory)));
+  }
+
+  @DisplayName("Reshape across a jagged border at an angle: no pixel of the old line stays inside"
+      + " the territory")
+  @Test
+  void reshapeLeavesNoOldLineInside() {
+    for (final long seed : List.of(2L, 4L, 6L)) {
+      // given two lands whose outlines lie up to a few pixels from their jagged line
+      final BufferedImage drawn = givenRaggedPicture(seed);
+      final MapProject project = MapProject.newEmpty();
+      project.loadPicture(drawn, MapPicture.detect(drawn));
+      final String left = project.getFiles().territoryAt(40, 100).orElseThrow();
+      final Polygon across =
+          new Polygon(new int[] {120, 260, 250, 130}, new int[] {40, 70, 150, 120}, 4);
+
+      // when the left one is given an area across the border, at an angle to it
+      final List<String> why =
+          project.reshapeTerritory(
+              left, new Area(across), Optional.of(MapPicture.lineStyle(drawn)), Long.MAX_VALUE);
+
+      // then
+      final MapFiles after = project.getFiles();
+      final BufferedImage picture = after.picture().orElseThrow();
+      final List<Point> stayed = new ArrayList<>();
+      for (int y = 0; y < 200; y++) {
+        for (int x = 0; x < 400; x++) {
+          if (across.contains(x, y)
+              && MapPicture.isBorder(drawn.getRGB(x, y))
+              && MapPicture.isBorder(picture.getRGB(x, y))
+              && isDeepIn(after, left, x, y)) {
+            stayed.add(new Point(x, y));
+          }
+        }
+      }
+      assertThat(why).as("reshaped, picture " + seed).isEmpty();
+      assertThat(after.territoryAt(240, 100)).as("the land taken, picture " + seed).contains(left);
+      assertThat(stayed).as("old line pixels inside the territory, picture " + seed).isEmpty();
+    }
+  }
+
+  @DisplayName("Reshape across a border with a thick spot: the spot goes with the line")
+  @Test
+  void reshapeLeavesNoThickSpot() {
+    // given two lands, their line 3 px wide down x 200 with a knot 13 px wide on it, which the
+    // outlines of both go around
+    final BufferedImage drawn = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = drawn.createGraphics();
+    g.setColor(new Color(235, 225, 200));
+    g.fillRect(0, 0, 400, 200);
+    g.setColor(Color.BLACK);
+    g.fillRect(199, 0, 3, 200);
+    g.fillOval(194, 94, 13, 13);
+    g.dispose();
+    final MapProject project = MapProject.newEmpty();
+    project.loadPicture(drawn, MapPicture.detect(drawn));
+    final String left = project.getFiles().territoryAt(40, 100).orElseThrow();
+
+    // when the left one is given the land across the knot
+    final List<String> why =
+        project.reshapeTerritory(
+            left, new Area(new Rectangle(150, 50, 110, 100)), Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    assertThat(why).as("reshaped").isEmpty();
+    assertThat(project.getFiles().territoryAt(200, 100)).as("the knot's place").contains(left);
+    for (int y = 90; y <= 110; y++) {
+      for (int x = 190; x <= 210; x++) {
+        assertThat(MapPicture.isBorder(picture.getRGB(x, y)))
+            .as("the knot of the old line at " + x + ", " + y)
+            .isFalse();
+      }
+    }
+  }
+
+  @DisplayName("Reshape with a slanted outline: the new line is whole, so the picture has as many"
+      + " areas as before, whatever four corners the outline has")
+  @Test
+  void reshapeDrawsTheNewLineWhole() {
+    // given a take whose edges run at an angle, then many with four corners by chance
+    final List<Polygon> outlines = new ArrayList<>();
+    outlines.add(new Polygon(new int[] {280, 380, 400, 290}, new int[] {30, 40, 120, 110}, 4));
+    final Random random = new Random(5);
+    for (int i = 0; i < 40; i++) {
+      final int x = 270 + random.nextInt(20);
+      final int y = 15 + random.nextInt(30);
+      outlines.add(
+          new Polygon(
+              new int[] {
+                x,
+                x + 60 + random.nextInt(80),
+                x + 70 + random.nextInt(80),
+                x - 5 + random.nextInt(15)
+              },
+              new int[] {
+                y,
+                y + random.nextInt(30) - 10,
+                y + 50 + random.nextInt(50),
+                y + 50 + random.nextInt(50)
+              },
+              4));
+    }
+    final List<String> broken = new ArrayList<>();
+    for (final Polygon outline : outlines) {
+      for (final int width : List.of(1, 2, 3)) {
+        final BufferedImage drawn = TerritoryPushTest.givenJaggedPicture();
+        final MapProject project = MapProject.newEmpty();
+        project.loadPicture(drawn, MapPicture.detect(drawn));
+        final int areas = MapPicture.detect(drawn).territories().size();
+        final String topLeft = project.getFiles().territoryAt(150, 75).orElseThrow();
+
+        // when the top left land takes it of the land beside it
+        final List<String> why =
+            project.reshapeTerritory(
+                topLeft,
+                new Area(outline),
+                Optional.of(new MapPicture.LineStyle(width, Color.BLACK)),
+                Long.MAX_VALUE);
+
+        // then
+        final int now =
+            MapPicture.detect(project.getFiles().picture().orElseThrow()).territories().size();
+        if (!why.isEmpty() || now != areas) {
+          broken.add(
+              "lines " + width + " px, corners " + Arrays.toString(outline.xpoints) + " "
+                  + Arrays.toString(outline.ypoints) + ": " + why + ", areas " + areas + " -> "
+                  + now);
+        }
+      }
+    }
+    assertThat(broken).as("takes after which two areas of the picture run together").isEmpty();
+  }
+
+  /** A 1200 x 800 map of four lands, parted by lines 3 px wide down x 600 and across y 400. */
+  private static MapProject givenBigQuarters() {
+    final BufferedImage picture = new BufferedImage(1200, 800, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = picture.createGraphics();
+    g.setColor(new Color(235, 225, 200));
+    g.fillRect(0, 0, 1200, 800);
+    g.setColor(Color.BLACK);
+    g.fillRect(599, 0, 3, 800);
+    g.fillRect(0, 399, 1200, 3);
+    g.dispose();
+    final MapProject project = MapProject.newEmpty();
+    project.loadPicture(picture, MapPicture.detect(picture));
+    return project;
+  }
+
+  @DisplayName("Reshape over two neighbours where one loses only a sliver takes nothing of that"
+      + " one; a small take alone stays possible")
+  @Test
+  void reshapeLeavesOutASliver() {
+    // given the top right land painted over the top left one, the paint grazing the land below
+    final MapProject project = givenBigQuarters();
+    final MapFiles before = project.getFiles();
+    final String topLeft = before.territoryAt(300, 200).orElseThrow();
+    final String topRight = before.territoryAt(900, 200).orElseThrow();
+    final String bottomRight = before.territoryAt(900, 600).orElseThrow();
+    // a strip 120 px along their border, some 8 px deep in the land below
+    final Area graze = new Area(new Rectangle(650, 380, 120, 30));
+    final Area painted = new Area(new Rectangle(500, 100, 110, 200));
+    painted.add(graze);
+
+    // when
+    final Map<String, Area> takes = project.reshapeTakes(topRight, painted);
+    final Map<String, Area> alone = project.reshapeTakes(topRight, graze);
+    final List<String> why =
+        project.reshapeTerritory(topRight, painted, Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    final MapFiles after = project.getFiles();
+    assertThat(alone.keySet())
+        .as("the graze alone is a take, a small fix made on purpose")
+        .containsExactly(bottomRight);
+    assertThat(OutlineCut.size(alone.get(bottomRight)))
+        .as("a graze by its depth, however long: bigger than a territory Make territories keeps")
+        .isGreaterThan(10 * 1200 * 800 / 20_000.0);
+    assertThat(takes.keySet())
+        .as("beside the real take it is none, so the panel does not list it")
+        .containsExactly(topLeft);
+    assertThat(why).as("reshaped").isEmpty();
+    assertThat(after.polygons().get(bottomRight))
+        .as("the land below keeps its outline")
+        .isEqualTo(before.polygons().get(bottomRight));
+    assertThat(MapPicture.isBorder(after.picture().orElseThrow().getRGB(700, 400)))
+        .as("and its line to the territory is whole")
+        .isTrue();
+    assertThat(after.territoryAt(550, 200)).as("the real take is the territory's").contains(topRight);
+  }
+
+  @DisplayName("Reshape over two neighbours: the old line between the two goes where the territory"
+      + " has both sides now")
+  @Test
+  void reshapeTakesTheLineBetweenTwoNeighbours() {
+    // given the top right land painted down over both lands below it
+    final MapProject project = givenBigQuarters();
+    final String topRight = project.getFiles().territoryAt(900, 200).orElseThrow();
+
+    // when
+    final List<String> why =
+        project.reshapeTerritory(
+            topRight, new Area(new Rectangle(500, 400, 200, 100)), Optional.of(BLACK_3),
+            Long.MAX_VALUE);
+
+    // then
+    final MapFiles after = project.getFiles();
+    final BufferedImage picture = after.picture().orElseThrow();
+    assertThat(why).as("reshaped").isEmpty();
+    for (final int x : List.of(550, 600, 650)) {
+      assertThat(after.territoryAt(x, 450)).as("its land at x " + x).contains(topRight);
+    }
+    for (int y = 410; y < 490; y += 10) {
+      for (int x = 598; x <= 602; x++) {
+        assertThat(MapPicture.isBorder(picture.getRGB(x, y)))
+            .as("the old line between the two neighbours at " + x + ", " + y)
+            .isFalse();
+      }
+    }
+    assertThat(MapPicture.isBorder(picture.getRGB(600, 520)))
+        .as("below what it took their line stays")
+        .isTrue();
+    assertThat(MapPicture.isBorder(picture.getRGB(600, 500))).as("a new line below").isTrue();
+  }
+
+  @DisplayName("Reshape: where the new line leaves the old border no end of the old line sticks"
+      + " out into the territory")
+  @Test
+  void reshapeLeavesNoSpur() {
+    // given Territory 1 at the top left, Territory 2 beside it, their line down x 199 to 201
+    final MapProject project = givenFourQuarters();
+
+    // when Territory 1 takes the top of Territory 2, down to y 60
+    project.reshapeTerritory(
+        TOP_LEFT, new Area(new Rectangle(190, -10, 70, 70)), Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    assertThat(MapPicture.isBorder(picture.getRGB(230, 60))).as("the new line across").isTrue();
+    assertThat(MapPicture.isBorder(picture.getRGB(200, 80)))
+        .as("below it the old border stays")
+        .isTrue();
+    for (int y = 50; y <= 56; y++) {
+      for (int x = 198; x <= 202; x++) {
+        assertThat(MapPicture.isBorder(picture.getRGB(x, y)))
+            .as("the old line above the new one at " + x + ", " + y)
+            .isFalse();
+      }
+    }
+  }
+
+  @DisplayName("Reshape leaves two that touch without a connection as they are, eg across a wall")
+  @Test
+  void reshapeKeepsAWall() {
+    // given Territory 1 and Territory 2 side by side, nothing going from one to the other
+    final MapProject project = givenFourQuarters();
+    project.edit(g -> MapXml.withoutConnection(g, TOP_LEFT, TOP_RIGHT));
+
+    // when
+    project.reshapeTerritory(
+        TOP_LEFT, new Area(new Rectangle(190, -10, 70, 70)), Optional.of(BLACK_3), Long.MAX_VALUE);
+
+    // then
+    assertThat(MapXml.neighbors(project.game(), TOP_LEFT))
+        .as("they touched before too: no connection made")
+        .doesNotContain(TOP_RIGHT);
   }
 
   @DisplayName("Reshape over all of a neighbour merges it into the territory")

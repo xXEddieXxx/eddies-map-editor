@@ -764,8 +764,9 @@ final class DrawEditorTest {
 
     // then
     assertThat(seen)
-        .as("the chosen step's sentence alone, then its controls: the four ways to countries and"
-            + " the sheet; Place points with its Fill, Grid; adding labels, the relief card and"
+        .as("the chosen step's sentence alone, then its controls: the four ways to countries,"
+            + " Enlarge and the sheet; Place points with its Fill, Grid (and Enlarge in step 2);"
+            + " adding labels, the relief card and"
             + " copying labels; the checklist with Create relief (no relief yet) and Done; below"
             + " the steps the reference's card with Load")
         .containsExactly(
@@ -775,11 +776,13 @@ final class DrawEditorTest {
                 "Another TripleA map…",
                 "A picture to trace…",
                 "Nothing: paint land yourself",
+                "Enlarge a part…",
                 "▸ Sheet: 300 × 200 px",
                 "Resize sheet…",
                 "Load…"),
             List.of("Draw the borders"),
-            List.of("Place points", "Fill land", "Grid", "Show on map", "Load…"),
+            List.of(
+                "Place points", "Fill land", "Grid", "Enlarge a part…", "Show on map", "Load…"),
             List.of("Divide the sea"),
             List.of("Place points", "Fill sea", "Grid", "Show on map", "Load…"),
             List.of("Terrain paints"),
@@ -4023,16 +4026,21 @@ final class DrawEditorTest {
     assertThat(remade.get(1)).as("where it was and where it is").isEqualTo(was.union(is));
   }
 
-  /** The chosen item's last spinner, not the relief card's strength below it. */
+  /** The chosen item's last spinner, not the relief card's numbers below it. */
   private static JSpinner spinner(final Component root) {
     return all(root)
         .filter(JSpinner.class::isInstance)
         .map(JSpinner.class::cast)
-        .filter(
-            s -> !"Coast strength in percent".equals(s.getAccessibleContext().getAccessibleName()))
+        .filter(s -> !RELIEF_NUMBERS.contains(s.getAccessibleContext().getAccessibleName()))
         .reduce((first, last) -> last)
         .orElseThrow();
   }
+
+  private static final List<String> RELIEF_NUMBERS =
+      List.of(
+          "Coast strength in percent",
+          "Band free of textures in pixels",
+          "Textures cover in percent");
 
   private static AbstractButton button(final Component root, final String text) {
     return all(root)
@@ -4229,6 +4237,48 @@ final class DrawEditorTest {
     assertThat(project.getFiles().relief()).as("and the relief").contains(before);
   }
 
+  @DisplayName("The relief card's band and cover take the relief made with them as one step")
+  @Test
+  void bandAndCoverAreOneStep() throws Exception {
+    // given a relief made here, by an editor that knew no band
+    final MapProject project = givenBlankSheet();
+    givenRelief(project, Optional.of("50,waves,texture"));
+    final List<Background> started = new ArrayList<>();
+    final List<Object> shown = new ArrayList<>();
+
+    // when both are set within the pause and the last one left
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor = givenCoastEditor(project, started);
+          shown.add(reliefNumber(editor.page(), 1).getValue());
+          shown.add(reliefNumber(editor.page(), 2).getValue());
+          reliefNumber(editor.page(), 1).setValue(10);
+          reliefNumber(editor.page(), 2).setValue(100);
+          leave(reliefNumber(editor.page(), 2));
+          started.getFirst().finish();
+        });
+
+    // then
+    assertThat(shown).as("an old look shows no band and 90 %").containsExactly(0, 90);
+    assertThat(started).as("one relief made for both").hasSize(1);
+    assertThat(look(project)).as("the look taken").isEqualTo("50,waves,texture,band=10,cover=100");
+    project.undo();
+    assertThat(look(project)).as("one undo takes it back").isEqualTo("50,waves,texture");
+  }
+
+  private static JSpinner reliefNumber(final Component root, final int number) {
+    return all(root)
+        .filter(JSpinner.class::isInstance)
+        .map(JSpinner.class::cast)
+        .filter(
+            s ->
+                RELIEF_NUMBERS
+                    .get(number)
+                    .equals(s.getAccessibleContext().getAccessibleName()))
+        .findFirst()
+        .orElseThrow();
+  }
+
   @DisplayName("A coast relief that ends after an undo changes nothing")
   @Test
   void coastReliefAfterUndoIsDropped() throws Exception {
@@ -4314,7 +4364,7 @@ final class DrawEditorTest {
     assertThat(shown.getFirst())
         .as("the dropped strength is told")
         .asString()
-        .contains("Strength not taken");
+        .contains("new look not taken");
     assertThat(shown.getLast()).as("the row shows the map's look").isEqualTo(50);
     assertThat(look(project)).as("the look as it was").isEqualTo("50,waves,texture");
   }

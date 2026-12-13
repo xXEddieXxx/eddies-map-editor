@@ -30,7 +30,7 @@ final class SvgIconTest {
   private static List<Point2D> givenPointsOf(final String d) {
     final List<Point2D> points = new ArrayList<>();
     final double[] at = new double[6];
-    for (final PathIterator i = SvgIcon.path(d).getPathIterator(null, 0.001);
+    for (final PathIterator i = SvgShapes.path(d).getPathIterator(null, 0.001);
         !i.isDone();
         i.next()) {
       if (i.currentSegment(at) != PathIterator.SEG_CLOSE) {
@@ -222,13 +222,13 @@ final class SvgIconTest {
   @DisplayName("A path the reader does not know is refused instead of drawn wrong")
   @Test
   void refusesWhatItDoesNotRead() {
-    assertThatThrownBy(() -> SvgIcon.path("M1 1X5 5"))
+    assertThatThrownBy(() -> SvgShapes.path("M1 1X5 5"))
         .as("a letter that is no command")
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> SvgIcon.path("M1 1L5"))
+    assertThatThrownBy(() -> SvgShapes.path("M1 1L5"))
         .as("a missing number")
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> SvgIcon.path("M0 0A5 5 0 2 1 10 0"))
+    assertThatThrownBy(() -> SvgShapes.path("M0 0A5 5 0 2 1 10 0"))
         .as("a flag that is neither 0 nor 1")
         .isInstanceOf(IllegalArgumentException.class);
   }
@@ -283,7 +283,7 @@ final class SvgIconTest {
 
   private static double[] lastSegmentOf(final String d) {
     final double[] at = new double[6];
-    for (final PathIterator i = SvgIcon.path(d).getPathIterator(null); !i.isDone(); i.next()) {
+    for (final PathIterator i = SvgShapes.path(d).getPathIterator(null); !i.isDone(); i.next()) {
       Arrays.fill(at, 0);
       i.currentSegment(at);
     }

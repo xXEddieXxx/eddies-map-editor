@@ -38,7 +38,8 @@ import java.util.zip.GZIPInputStream;
  * Real countries for Draw's *A base map…*: countries read from a GeoJSON
  * FeatureCollection of Polygons and MultiPolygons in longitude and latitude (Natural Earth's
  * built in, {@link #builtIn}), cut to an area of the world, projected and fitted into the map's
- * sheet; then what Draw paints of them: their land, and each as a territory of its own.
+ * sheet; then what Draw paints of them: their land, and each as a territory of its own. An SVG
+ * file's shapes are read as such features too ({@link SvgData}), fitted whole.
  */
 final class GeoData {
   /** Natural Earth's countries at 1:50m, stripped to name and shape; see the README beside it. */
@@ -231,12 +232,33 @@ final class GeoData {
   }
 
   /**
-   * The file's features, read only if Java's memory has room for its tree, about ten times the
-   * file; IOException when it does not read or is too big.
+   * A file read: its features, the properties that may name them as *Names from* offers them and
+   * the likeliest of them, and, for a flat drawing (an SVG), the area around it in its own
+   * coordinates, x as longitude and −y as latitude, which is fitted as it is (Equirectangular);
+   * none for a file in longitude and latitude.
+   *
+   * @param leftOut the shapes of an SVG that are no region: not filled, open or not read
+   */
+  record FileRead(
+      List<Feature> features,
+      List<String> nameKeys,
+      Optional<String> nameKey,
+      Optional<Extent> flat,
+      int leftOut) {
+    FileRead {
+      features = List.copyOf(features);
+      nameKeys = List.copyOf(nameKeys);
+    }
+  }
+
+  /**
+   * The file's features, a GeoJSON file's or, for a name ending in .svg, an SVG's shapes ({@link
+   * SvgData}), read only if Java's memory has room for its tree, about ten times the file;
+   * IOException when it does not read or is too big.
    *
    * @param freeBytes the bytes Java may still take, {@link MapFiles#freeMemory}
    */
-  static List<Feature> read(final Path file, final long freeBytes) throws IOException {
+  static FileRead read(final Path file, final long freeBytes) throws IOException {
     final long size = Files.size(file);
     if (size * TREE_PER_BYTE > freeBytes) {
       throw new IOException(
@@ -244,8 +266,17 @@ final class GeoData {
               + (size * TREE_PER_BYTE - freeBytes + 999_999) / 1_000_000
               + " MB are missing.");
     }
-    try (Reader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-      return features(parse(in));
+    try {
+      if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".svg")) {
+        try (InputStream in = Files.newInputStream(file)) {
+          return SvgData.parse(in);
+        }
+      }
+      try (Reader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+        final List<Feature> features = features(parse(in));
+        final List<String> keys = nameKeys(features);
+        return new FileRead(features, keys, guessName(keys), Optional.empty(), 0);
+      }
     } catch (final OutOfMemoryError e) {
       // the tree is garbage once thrown: the editor goes on
       throw new IOException("It is too big for the memory left.", e);

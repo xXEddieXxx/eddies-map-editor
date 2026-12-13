@@ -827,10 +827,19 @@ final class MapLookEditor implements Editor {
             .collect(Collectors.toUnmodifiableSet());
     final ReliefOptions options = new ReliefOptions(files, water);
     if (Dialogs.ask(page, "Create relief", options.form, "Create relief")) {
-      makeRelief(
-          files, game, new ReliefMaker.Look(options.strength.getValue(), options.touches()));
+      makeRelief(files, game, options.look());
     }
   }
+
+  // the relief's two settings for textures, here and in Draw's Relief card
+  static final String BAND = "Free band px";
+  static final String BAND_HELP =
+      "Textures stay this far off a land territory's border, so the owner's color shows there;"
+          + " 0 for none. A territory narrower than two bands gets no texture.";
+  static final String COVER = "Textures cover %";
+  static final String COVER_HELP =
+      "How much textures hide the owner's color below them: 100 hides it, 0 shows no texture."
+          + " Thin strokes hide little either way; the fills Rock, Ice and Sand cover.";
 
   /** How the relief should look, with a part of the map showing it. */
   static final class ReliefOptions {
@@ -838,6 +847,8 @@ final class MapLookEditor implements Editor {
     final JSlider strength = new JSlider(10, 100, 50);
     private final JCheckBox waves = new JCheckBox("Waves along the coasts", true);
     private final JCheckBox texture = new JCheckBox("Texture on the land", true);
+    private final JSpinner band;
+    private final JSpinner cover;
     private final JLabel preview = new JLabel();
     private final MapFiles files;
     private final Set<String> water;
@@ -854,6 +865,8 @@ final class MapLookEditor implements Editor {
       strength.setValue(look.strength());
       waves.setSelected(look.touches().contains(Touch.WAVES));
       texture.setSelected(look.touches().contains(Touch.TEXTURE));
+      band = Form.newNumber(look.band(), ReliefMaker.Look.WIDEST_BAND, b -> show());
+      cover = Form.newNumber(look.cover(), 100, c -> show());
       fills = Textures.fills(files);
       area = previewArea(files, water, fills.keySet());
       under = pictureOf(files, area);
@@ -893,7 +906,15 @@ final class MapLookEditor implements Editor {
               value));
       form.row(waves);
       form.row(texture);
+      form.number(BAND, BAND_HELP, band);
+      form.number(COVER, COVER_HELP, cover);
       form.end();
+    }
+
+    /** The look chosen. */
+    ReliefMaker.Look look() {
+      return new ReliefMaker.Look(
+          strength.getValue(), touches(), (Integer) band.getValue(), (Integer) cover.getValue());
     }
 
     Set<Touch> touches() {
@@ -916,8 +937,7 @@ final class MapLookEditor implements Editor {
               area,
               files.polygons(),
               water,
-              strength.getValue(),
-              touches(),
+              look(),
               fills,
               Textures.terrain(files),
               Labels.Layer.of(files)),
@@ -973,8 +993,7 @@ final class MapLookEditor implements Editor {
         files.polygons().keySet().stream()
             .filter(t -> MapXml.isWater(game, t))
             .collect(Collectors.toUnmodifiableSet()),
-        look.strength(),
-        look.touches(),
+        look,
         Textures.fills(files),
         Textures.terrain(files),
         Labels.Layer.of(files));

@@ -747,7 +747,7 @@ final class MapViewTest {
                   layOutAnew(painting);
                   withBrush.addAll(toolbarTexts(painting));
                   fits.add(cutNothing(painting));
-                  // and with Borders on, whose seven tools have the row to themselves
+                  // and with Borders on, whose eight tools have the row to themselves
                   toolbarButton(painting, "Borders").doClick();
                   layOutAnew(painting);
                   borders.addAll(toolbarTexts(painting));
@@ -790,8 +790,9 @@ final class MapViewTest {
             "View: Game ▾",
             "▾");
     assertThat(borders)
-        .as("Borders' seven tools by name, as in Draw; the views and picture menu make room")
-        .containsExactly("Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser");
+        .as("Borders' eight tools by name, as in Draw; the views and picture menu make room")
+        .containsExactly(
+            "Pen", "Line", "Rectangle", "Ellipse", "Polygon", "Shape", "Eraser", "Move");
   }
 
   @DisplayName("Shorter of room the tool's modes show only their glyphs too, nothing is cut")

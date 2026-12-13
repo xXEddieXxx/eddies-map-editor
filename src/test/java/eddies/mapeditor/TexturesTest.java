@@ -38,10 +38,31 @@ final class TexturesTest {
     }
   }
 
+  @DisplayName("A covering fill hides the owner's color: opaque everywhere, and not one color")
+  @Test
+  void coveringFillsAreOpaque() {
+    for (final String name : Textures.COVERING) {
+      // given
+      final BufferedImage texture = Textures.make(name);
+
+      // when
+      final int[] pixels = pixels(texture);
+
+      // then
+      assertThat(Textures.PREMADE).as(name + " is a premade texture").contains(name);
+      assertThat(java.util.Arrays.stream(pixels).allMatch(argb -> argb >>> 24 == 255))
+          .as(name + ": no pixel lets the color below through")
+          .isTrue();
+      assertThat(java.util.Arrays.stream(pixels).distinct().count())
+          .as(name + ": ground with marks, its colors")
+          .isGreaterThan(20);
+    }
+  }
+
   @DisplayName("A premade texture only hints: sparse strokes, at least 70 % see-through")
   @Test
   void premadeAreMostlySeeThrough() {
-    for (final String name : Textures.PREMADE) {
+    for (final String name : givenHints()) {
       // given
       final BufferedImage texture = Textures.make(name);
 
@@ -59,7 +80,7 @@ final class TexturesTest {
   @DisplayName("A premade texture's marks are small symbols: none over 20 px wide or high")
   @Test
   void premadeMarksAreSmall() {
-    for (final String name : Textures.PREMADE) {
+    for (final String name : givenHints()) {
       // given
       final BufferedImage texture = Textures.make(name);
 
@@ -110,6 +131,11 @@ final class TexturesTest {
     assertThat(names.subList(Textures.PREMADE.size(), names.size()))
         .as("then the pictures in textures, by name")
         .containsExactly("ash.png", "lava.png");
+  }
+
+  /** The premade textures of strokes, without the fills that cover. */
+  private static List<String> givenHints() {
+    return Textures.PREMADE.stream().filter(name -> !Textures.COVERING.contains(name)).toList();
   }
 
   /** How much two columns or rows differ, on average per pixel. */

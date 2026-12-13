@@ -14,30 +14,37 @@ import java.awt.image.DataBufferUShort;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 
 /**
- * Borders pushed by a drag, Draw's Move borders: each move of the mouse pushes what lies within the
+ * Borders pushed by a drag, Move borders: each move of the mouse pushes what lies within the
  * reach along with it, the middle most and the circle's edge not at all, so borders bend and never
- * fold ({@link Step}). The areas of the step's side ({@link DrawAreas}) are pushed, and where
- * picture lines parted two of them, the lines follow in the picture's style; the name points
- * are pushed by the same. Coast, land, the other side and
+ * fold ({@link Step}). The areas of one side ({@link Ground}: in Draw those of the step's side,
+ * {@link DrawAreas}; in Territories the map's territories that are land, or its sea zones) are
+ * pushed, and where picture lines parted two of them, the lines follow in the picture's style; the
+ * name points are pushed by the same. Coast, land, the other side and
  * lines that part nothing stay.
  *
  * @param box the part of the map that may change
  * @param changed the box's pixels whose area changed
+ * @param before per pixel of the box the number of the side's area there before, 0 for none
+ * @param after the same after the push
  * @param drawn the box's part of the picture with the lines moved; empty when none moved
  * @param hints the name points pushed
  */
 record BorderPush(
     Rectangle box,
     boolean[] changed,
+    int[] before,
+    int[] after,
     Optional<BufferedImage> drawn,
     List<NameHint> hints) {
   // a push moves at most so much of the reach: from 0.65 of it on the map would fold
@@ -55,6 +62,41 @@ record BorderPush(
   private static final int MUCH = 4;
   // rasters of the box while it is worked out, in bytes a pixel of it
   static final int BYTES_PER_PIXEL = 80;
+  // the most pixels of a part of the map looked at whole, to see whether an area is cut or two
+  // still lie side by side
+  static final long WIDE = 4_000_000;
+
+  /** The areas a push moves, of any part of the map: one side's, each with its number. */
+  @FunctionalInterface
+  interface Ground {
+    Part in(Rectangle box);
+
+    /** Draw's: the areas of the step's side as Done would find them. */
+    static Ground of(final DrawAreas areas, final BufferedImage land, final Surface surface) {
+      return box -> {
+        final boolean[] side = sideOf(land, box, surface);
+        final int[] named = numbersIn(areas.layer(), box, land.getWidth());
+        final int[] numbers = named.clone();
+        for (int p = 0; p < numbers.length; p++) {
+          if (numbers[p] != 0
+              && (!side[p] || areas.areas().get(numbers[p] - 1).shown().surface() != surface)) {
+            numbers[p] = 0;
+          }
+        }
+        return new Part(side, numbers, named);
+      };
+    }
+  }
+
+  /**
+   * A part of the ground, its pixels row by row.
+   *
+   * @param side the pixels of the side pushed
+   * @param numbers the number of the side's area at each, 0 for none
+   * @param named the same where a name point may lie: on the coast's line too, where an area of
+   *     the side reaches
+   */
+  record Part(boolean[] side, int[] numbers, int[] named) {}
 
   /** A push at the point by so much. */
   record Step(double x, double y, double dx, double dy) {}
@@ -171,7 +213,7 @@ record BorderPush(
   }
 
   /**
-   * The borders of the side pushed along the path.
+   * The borders of the side pushed along the path, in Draw.
    *
    * @param areas the areas of these files ({@link DrawAreas#isOf})
    * @param path the drag's points in the map's pixels, at least two
@@ -184,8 +226,30 @@ record BorderPush(
       final List<Point> path,
       final double reach,
       final MapPicture.LineStyle style) {
-    final BufferedImage picture = files.picture().orElseThrow();
-    final BufferedImage land = files.land().orElseThrow();
+    return of(
+        Ground.of(areas, files.land().orElseThrow(), surface),
+        surface,
+        files.picture().orElseThrow(),
+        files.nameHints(),
+        path,
+        reach,
+        style);
+  }
+
+  /**
+   * The borders of the ground's side pushed along the path, in the picture.
+   *
+   * @param surface the ground's side
+   * @param nameHints the name points, of which the side's are pushed along
+   */
+  static Result of(
+      final Ground ground,
+      final Surface surface,
+      final BufferedImage picture,
+      final List<NameHint> nameHints,
+      final List<Point> path,
+      final double reach,
+      final MapPicture.LineStyle style) {
     final Rectangle sheet = new Rectangle(picture.getWidth(), picture.getHeight());
     final List<Step> steps = Steps.of(path, reach).all();
     if (steps.isEmpty()) {
@@ -196,17 +260,10 @@ record BorderPush(
       return Result.not("drag on the map.");
     }
     final Box in = new Box(box, sheet);
-    // the side's pixels, and the number of the side's area at each, 0 for none
-    final boolean[] side = sideOf(land, box, surface);
-    final int[] before = numbersIn(areas.layer(), box, sheet.width);
-    // a name point may lie on the coast's line too, where an area of the side reaches
-    final int[] named = before.clone();
-    for (int p = 0; p < before.length; p++) {
-      if (before[p] != 0
-          && (!side[p] || areas.areas().get(before[p] - 1).shown().surface() != surface)) {
-        before[p] = 0;
-      }
-    }
+    final Part part = ground.in(box);
+    final boolean[] side = part.side();
+    final int[] before = part.numbers();
+    final int[] named = part.named();
     final int[] from = sources(in, side, before, steps, reach);
     final int[] after = new int[before.length];
     final boolean[] changed = new boolean[before.length];
@@ -219,12 +276,12 @@ record BorderPush(
     if (!any) {
       return Result.not("the coast holds the border there.");
     }
-    final BufferedImage part = partOf(picture, box);
+    final BufferedImage pictured = partOf(picture, box);
     final BufferedImage moved =
-        Lines.of(in, side, before, after, changed, part, style)
+        Lines.of(in, side, before, after, changed, pictured, style)
             .movedIn(partOf(picture, box));
     final List<NameHint> hints =
-        files.nameHints().stream()
+        nameHints.stream()
             .map(h -> h.surface() == surface ? pushedHint(h, in, named, after, steps, reach) : h)
             .toList();
     return new Result(
@@ -232,7 +289,9 @@ record BorderPush(
             new BorderPush(
                 box,
                 changed,
-                samePixels(part, moved) ? Optional.empty() : Optional.of(moved),
+                before,
+                after,
+                samePixels(pictured, moved) ? Optional.empty() : Optional.of(moved),
                 hints)),
         "");
   }
@@ -702,6 +761,99 @@ record BorderPush(
     return drawn.isPresent();
   }
 
+  /**
+   * The numbers that more of the picture's areas are mostly of than before the push, each area as
+   * big as one Make territories keeps: a territory cut in two, or pinched until its lines meet.
+   *
+   * @param picture the map's picture before the push
+   * @param ground the ground pushed
+   * @param boundsOf where all of a number's area lies
+   */
+  Set<Integer> cutIn(
+      final BufferedImage picture, final Ground ground, final IntFunction<Rectangle> boundsOf) {
+    final Rectangle sheet = new Rectangle(picture.getWidth(), picture.getHeight());
+    final boolean[] lines = MapPicture.linesOf(partOf(picture, box));
+    final boolean[] linesNow = drawn.map(MapPicture::linesOf).orElse(lines);
+    final int least = MapPicture.minArea(picture);
+    final Set<Integer> cut = moreIn(new Box(box, sheet), before, after, lines, linesNow, least);
+    // one that goes around something, eg a lake, may be one piece beyond the box: counted again
+    // with all of it
+    cut.removeIf(
+        number -> {
+          final Rectangle wide = box.union(boundsOf.apply(number)).intersection(sheet);
+          // shortcut: so big a part is not looked at, so a ring that big pinched is refused;
+          // count in tiles if that shows
+          if (wide.equals(box) || (long) wide.width * wide.height > WIDE) {
+            return false;
+          }
+          final int[] were = ground.in(wide).numbers();
+          final boolean[] linesWere = MapPicture.linesOf(partOf(picture, wide));
+          final int[] are = were.clone();
+          final boolean[] linesAre = linesWere.clone();
+          for (int y = 0; y < box.height; y++) {
+            final int to = (box.y - wide.y + y) * wide.width + box.x - wide.x;
+            System.arraycopy(after, y * box.width, are, to, box.width);
+            System.arraycopy(linesNow, y * box.width, linesAre, to, box.width);
+          }
+          return !moreIn(new Box(wide, sheet), were, are, linesWere, linesAre, least)
+              .contains(number);
+        });
+    return cut;
+  }
+
+  // the numbers that more of the areas between the lines are mostly of than before, and than one:
+  // an area that only grew to the least size is not cut
+  private static Set<Integer> moreIn(
+      final Box in,
+      final int[] were,
+      final int[] are,
+      final boolean[] linesWere,
+      final boolean[] linesAre,
+      final int least) {
+    final Map<Integer, Integer> before = pieces(in, were, linesWere, least);
+    final Set<Integer> more = new HashSet<>();
+    pieces(in, are, linesAre, least)
+        .forEach(
+            (number, count) -> {
+              if (count > Math.max(1, before.getOrDefault(number, 0))) {
+                more.add(number);
+              }
+            });
+    return more;
+  }
+
+  // how many of the picture's areas of at least the size are mostly each number's: by the lines,
+  // as an outline lies some pixels beside its line
+  // shortcut: an area the box holds less of is not counted, so a cut at the box's edge passes;
+  // count the areas of the whole picture if that shows
+  private static Map<Integer, Integer> pieces(
+      final Box in, final int[] areaAt, final boolean[] line, final int least) {
+    final boolean[] open = new boolean[areaAt.length];
+    for (int p = 0; p < open.length; p++) {
+      open[p] = !line[p];
+    }
+    final Pieces pieces = Pieces.of(in, open, new int[areaAt.length]);
+    final Map<Integer, Map<Integer, Integer>> numbers = new HashMap<>();
+    for (int p = 0; p < open.length; p++) {
+      if (open[p]) {
+        numbers
+            .computeIfAbsent(pieces.of()[p], piece -> new HashMap<>())
+            .merge(areaAt[p], 1, Integer::sum);
+      }
+    }
+    final Map<Integer, Integer> count = new HashMap<>();
+    numbers.forEach(
+        (piece, sizes) -> {
+          if (pieces.sizes().get(piece) >= least) {
+            count.merge(
+                Collections.max(sizes.entrySet(), Map.Entry.comparingByValue()).getKey(),
+                1,
+                Integer::sum);
+          }
+        });
+    return count;
+  }
+
   /** What the push changed, for the stroke Make territories looks at. */
   Area area() {
     return new PointCells.Borders(box.width, box.height, changed, changed)
@@ -714,11 +866,11 @@ record BorderPush(
     // borders are collected block by block as the drag reaches them
     private static final int BLOCK = 64;
 
-    private final DrawAreas areas;
-    private final BufferedImage land;
-    private final Surface surface;
+    private final Ground ground;
+    private final Rectangle sheet;
     private final double reach;
-    private final Set<Point> collected = new HashSet<>();
+    // per block reached its part of the ground, a pixel more to the right and below
+    private final Map<Point, Part> collected = new HashMap<>();
     private double[] xs = new double[1024];
     private double[] ys = new double[1024];
     private int count;
@@ -729,9 +881,18 @@ record BorderPush(
         final BufferedImage land,
         final Surface surface,
         final double reach) {
-      this.areas = areas;
-      this.land = land;
-      this.surface = surface;
+      this(
+          Ground.of(areas, land, surface),
+          new Rectangle(land.getWidth(), land.getHeight()),
+          reach);
+    }
+
+    /**
+     * @param sheet the map, in its pixels
+     */
+    Live(final Ground ground, final Rectangle sheet, final double reach) {
+      this.ground = ground;
+      this.sheet = sheet;
       this.reach = reach;
     }
 
@@ -752,13 +913,11 @@ record BorderPush(
       final double[] nowX = Arrays.copyOf(xs, count);
       final double[] nowY = Arrays.copyOf(ys, count);
       forward(steps.rest(), reach, nowX, nowY, count);
-      final Rectangle sheet = new Rectangle(land.getWidth(), land.getHeight());
       final Rectangle2D.Double dot = new Rectangle2D.Double();
       for (int i = 0; i < count; i++) {
         final int x = (int) Math.round(nowX[i]);
         final int y = (int) Math.round(nowY[i]);
-        if (sheet.contains(x, y)
-            && land.getRaster().getSample(x, y, 0) != 0 == (surface == Surface.LAND)) {
+        if (sheet.contains(x, y) && isOfSide(x, y)) {
           dot.setRect(nowX[i] - wide / 2, nowY[i] - wide / 2, wide, wide);
           g.fill(dot);
         }
@@ -776,40 +935,53 @@ record BorderPush(
       final int bottom = (int) Math.floor((step.y() + reach) / BLOCK);
       for (int by = (int) Math.floor((step.y() - reach) / BLOCK); by <= bottom; by++) {
         for (int bx = (int) Math.floor((step.x() - reach) / BLOCK); bx <= right; bx++) {
-          if (collected.add(new Point(bx, by))) {
-            collect(new Rectangle(bx * BLOCK, by * BLOCK, BLOCK, BLOCK));
+          final Point block = new Point(bx, by);
+          if (!collected.containsKey(block)) {
+            collected.put(block, collect(blockAt(block)));
           }
         }
       }
     }
 
-    private void collect(final Rectangle block) {
-      final BufferedImage numbers = areas.layer().pixels().orElseThrow();
-      final int w = numbers.getWidth();
-      final short[] data = ((DataBufferUShort) numbers.getRaster().getDataBuffer()).getData();
-      final Rectangle in = block.intersection(new Rectangle(w - 1, numbers.getHeight() - 1));
-      for (int y = in.y; y < in.y + in.height; y++) {
-        for (int x = in.x; x < in.x + in.width; x++) {
-          final int p = y * w + x;
-          final int own = data[p] & 0xFFFF;
-          if ((partsFrom(own, data[p + 1] & 0xFFFF) || partsFrom(own, data[p + w] & 0xFFFF))) {
+    // with the pixels beside it to the right and below, which part its last ones from the next
+    private Rectangle blockAt(final Point block) {
+      return new Rectangle(block.x * BLOCK, block.y * BLOCK, BLOCK + 1, BLOCK + 1)
+          .intersection(sheet);
+    }
+
+    private Part collect(final Rectangle in) {
+      if (in.isEmpty()) {
+        return new Part(new boolean[0], new int[0], new int[0]);
+      }
+      final Part part = ground.in(in);
+      final int[] numbers = part.numbers();
+      for (int y = 0; y < in.height - 1; y++) {
+        for (int x = 0; x < in.width - 1; x++) {
+          final int p = y * in.width + x;
+          if (partsFrom(numbers[p], numbers[p + 1])
+              || partsFrom(numbers[p], numbers[p + in.width])) {
             if (count == xs.length) {
               xs = Arrays.copyOf(xs, 2 * count);
               ys = Arrays.copyOf(ys, 2 * count);
             }
-            xs[count] = x;
-            ys[count++] = y;
+            xs[count] = in.x + x;
+            ys[count++] = in.y + y;
           }
         }
       }
+      return part;
     }
 
-    private boolean partsFrom(final int one, final int other) {
-      return one != other && one != 0 && other != 0 && isOfSide(one) && isOfSide(other);
+    private static boolean partsFrom(final int one, final int other) {
+      return one != other && one != 0 && other != 0;
     }
 
-    private boolean isOfSide(final int number) {
-      return areas.areas().get(number - 1).shown().surface() == surface;
+    // a point pushed lies in a block its push reached
+    private boolean isOfSide(final int x, final int y) {
+      final Point block = new Point(Math.floorDiv(x, BLOCK), Math.floorDiv(y, BLOCK));
+      final Part part = collected.get(block);
+      final Rectangle in = blockAt(block);
+      return part != null && part.side()[(y - in.y) * in.width + x - in.x];
     }
   }
 }

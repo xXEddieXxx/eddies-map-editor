@@ -55,40 +55,70 @@ final class ReliefMaker {
   private static final float SHADOW = 10;
   private static final float[] WAVES = {5, 9.5f, 15};
   private static final float[] WAVE_ALPHAS = {0.3f, 0.2f, 0.12f};
-  // a texture covers nearly all of the map below, as a painted one would; the map shows it so too
-  static final float TEXTURE_ALPHA = 0.9f;
   private static final int MAX_FILLS = 255;
 
   private ReliefMaker() {}
 
   /**
    * How a relief was made here, kept in map.properties (which the game does not read there) so a
-   * part of it can be made again; eg relief.made=50,waves,texture.
+   * part of it can be made again; eg relief.made=50,waves,texture or, with a band of 10 px at the
+   * land's borders kept free of textures, which cover all below, ...,texture,band=10,cover=100.
+   *
+   * @param band how far from a land territory's border textures stay off, in px, so the owner's
+   *     color shows there; 0 for none
+   * @param cover how much of the map below a texture covers where it is opaque, in percent
    */
-  record Look(int strength, Set<Touch> touches) {
+  record Look(int strength, Set<Touch> touches, int band, int cover) {
     static final String KEY = "relief.made";
+    // the distances the relief knows end there
+    static final int WIDEST_BAND = FAR / UNIT - 1;
+    // nearly all, as a painted texture would: the relief's before it was a choice
+    static final int COVER = 90;
     /** The look Create relief offers first: as meant, with waves and texture. */
     static final Look FIRST =
         new Look(50, Collections.unmodifiableSet(EnumSet.of(Touch.WAVES, Touch.TEXTURE)));
+
+    Look {
+      band = Math.clamp(band, 0, WIDEST_BAND);
+      cover = Math.clamp(cover, 0, 100);
+    }
+
+    /** A look without a band, its textures covering as they always did. */
+    Look(final int strength, final Set<Touch> touches) {
+      this(strength, touches, 0, COVER);
+    }
 
     /** The look the map's relief was made with; empty for one made elsewhere. */
     static Optional<Look> of(final Properties properties) {
       final String[] parts = properties.getProperty(KEY, "").split(",");
       try {
         final Set<Touch> touches = EnumSet.noneOf(Touch.class);
+        int band = 0;
+        int cover = COVER;
         for (int i = 1; i < parts.length; i++) {
-          touches.add(Touch.valueOf(parts[i].strip().toUpperCase(Locale.ROOT)));
+          final String part = parts[i].strip().toLowerCase(Locale.ROOT);
+          if (part.startsWith("band=")) {
+            band = Integer.parseInt(part.substring("band=".length()));
+          } else if (part.startsWith("cover=")) {
+            cover = Integer.parseInt(part.substring("cover=".length()));
+          } else {
+            touches.add(Touch.valueOf(part.toUpperCase(Locale.ROOT)));
+          }
         }
-        return Optional.of(new Look(Integer.parseInt(parts[0].strip()), touches));
+        return Optional.of(new Look(Integer.parseInt(parts[0].strip()), touches, band, cover));
       } catch (final IllegalArgumentException e) {
         return Optional.empty();
       }
     }
 
+    /** As map.properties keeps it; band and cover only when set, so an old look reads as it did. */
     String text() {
-      return Stream.concat(
+      return Stream.of(
               Stream.of(String.valueOf(strength)),
-              touches.stream().map(t -> t.name().toLowerCase(Locale.ROOT)))
+              touches.stream().map(t -> t.name().toLowerCase(Locale.ROOT)),
+              Stream.of("band=" + band).filter(b -> band != 0),
+              Stream.of("cover=" + cover).filter(c -> cover != COVER))
+          .flatMap(s -> s)
           .collect(Collectors.joining(","));
     }
   }
@@ -112,8 +142,7 @@ final class ReliefMaker {
     final int reach = FAR / UNIT + 1;
     final Rectangle patch = grown(region, reach).intersection(map);
     final Rectangle area = grown(patch, reach).intersection(map);
-    final BufferedImage made =
-        make(area, polygons, water, look.strength(), look.touches(), fills, terrain, labels);
+    final BufferedImage made = make(area, polygons, water, look, fills, terrain, labels);
     final BufferedImage copy =
         new BufferedImage(
             relief.getColorModel(), relief.copyData(null), relief.isAlphaPremultiplied(), null);
@@ -138,7 +167,7 @@ final class ReliefMaker {
   /**
    * The relief of the area of the map; for the whole map the area is its size.
    *
-   * @param strength how strong the relief is drawn, 50 as meant, up to 100
+   * @param look how strong the relief is drawn, 50 as meant, up to 100, and what it has
    * @param fills the textured territories' fills, by territory
    * @param terrain the terrain painted in Draw, over the fills
    * @param labels the labels and pictures of Draw, over all the rest
@@ -147,11 +176,11 @@ final class ReliefMaker {
       final Rectangle area,
       final Map<String, List<Polygon>> polygons,
       final Set<String> water,
-      final int strength,
-      final Set<Touch> touches,
+      final Look look,
       final Map<String, Textures.Fill> fills,
       final Optional<Textures.Terrain> terrain,
       final Labels.Layer labels) {
+    final Set<Touch> touches = look.touches();
     final int width = area.width;
     final int height = area.height;
     final byte[] kind = kinds(area, polygons, water);
@@ -176,7 +205,8 @@ final class ReliefMaker {
     final byte[] toBorder = distancesFromOther(kind, width, height);
     final BufferedImage relief = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
     final int[] out = ((DataBufferInt) relief.getRaster().getDataBuffer()).getData();
-    final float scale = strength / 50f;
+    final float scale = look.strength() / 50f;
+    final float cover = look.cover() / 100f;
     IntStream.range(0, height)
         .parallel()
         .forEach(
@@ -184,6 +214,8 @@ final class ReliefMaker {
               for (int x = 0; x < width; x++) {
                 final int i = y * width + x;
                 final Pixel pixel = new Pixel(scale);
+                final float shows =
+                    cover * inside(look.band(), kind[i], toBorder[i] & 0xFF, toLand[i] & 0xFF);
                 final int f = fillOf.length == 0 ? 0 : fillOf[i] & 0xFF;
                 if (f > 0) {
                   final Textures.Fill fill = distinct.get(f - 1);
@@ -193,11 +225,11 @@ final class ReliefMaker {
                   final int ty = Math.floorMod(y + area.y - fill.offset().y, h);
                   final int texel = texels[f - 1][ty * w + tx];
                   // a see-through texture pixel leaves the relief as it is
-                  pixel.overColor(texel, TEXTURE_ALPHA * (texel >>> 24) / 255f);
+                  pixel.overColor(texel, shows * (texel >>> 24) / 255f);
                 }
                 if (terrain.isPresent()) {
                   final int texel = terrain.get().texel(x + area.x, y + area.y);
-                  pixel.overColor(texel, TEXTURE_ALPHA * (texel >>> 24) / 255f);
+                  pixel.overColor(texel, shows * (texel >>> 24) / 255f);
                 }
                 shade(pixel, i, x, y, width, height, kind, toWater, toLand, toBorder);
                 if (touches.contains(Touch.WAVES) && kind[i] == WATER) {
@@ -239,6 +271,23 @@ final class ReliefMaker {
         .forEach(g::drawPolygon);
     g.dispose();
     return ((DataBufferByte) kinds.getRaster().getDataBuffer()).getData();
+  }
+
+  /**
+   * How much of a texture shows at a pixel: none in the band at a land territory's border, so a
+   * territory narrower than two bands has none at all; all of it further in and in the sea. Where
+   * no territory is, eg on the line between two sea zones or under terrain painted before Done,
+   * none nearer to land than the band and all of it further out.
+   */
+  private static float inside(
+      final int band, final byte kind, final int toBorder, final int toLand) {
+    if (band == 0 || kind == WATER) {
+      return 1;
+    }
+    // a border's own line, and a gap between outlines, is as far in as it is from the land: none
+    // on a land border, all on the line between two sea zones out at sea, which is no seam then
+    final float edge = (kind == LAND ? toBorder : toLand) / (float) UNIT;
+    return Math.clamp(edge - band, 0, 1);
   }
 
   /** Which fill each pixel has, its index counted from 1; 0 for none. */

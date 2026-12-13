@@ -50,7 +50,7 @@ final class MapPicture {
   private static final int DARK = 64;
   // a pixel this much darker than a pixel on both sides within LINE_REACH is part of a thin line
   private static final int LINE_CONTRAST = 40;
-  private static final int LINE_REACH = 3;
+  static final int LINE_REACH = 3;
   // across, down and both diagonals
   private static final int[] LINE_DX = {1, 0, 1, 1};
   private static final int[] LINE_DY = {0, 1, 1, -1};
@@ -194,7 +194,7 @@ final class MapPicture {
         .orElse(new LineStyle(2, Color.BLACK));
   }
 
-  private static boolean isOpaqueDark(final int argb) {
+  static boolean isOpaqueDark(final int argb) {
     return isBorder(argb) && (argb >>> 24) >= 128;
   }
 
@@ -912,9 +912,11 @@ final class MapPicture {
 
   /**
    * A copy of the part of the picture with a territory's borders moved, as Reshape gives it land
-   * of its neighbours: the lines that were between them where it is now on both sides go (as
-   * {@link #withoutLines(BufferedImage, Rectangle, boolean[])}), and lines in the style are drawn
-   * where it now meets them; coasts and borders with others stay. Empty for no change.
+   * of its neighbours: the lines that were between them, or between two neighbours, where it is
+   * now on both sides go (as {@link #withoutLines(BufferedImage, Rectangle, boolean[])}), with
+   * the jags of a line that reach farther into one of them, and lines in the style are drawn
+   * where it now meets them, an old line ending in the new one; coasts and borders with others
+   * stay. Empty for no change.
    *
    * @param at where the part starts in the picture
    * @param box what may change, in the picture's pixels
@@ -945,43 +947,72 @@ final class MapPicture {
     final int[] now = owners(after, involved, lyingOver, at, within);
     final int wide = Math.max(1, style.width());
     final int reach = wide + 1;
-    final boolean[] wasOwn = new boolean[old.length];
-    final boolean[] wasOthers = new boolean[old.length];
     final boolean[] changed = new boolean[old.length];
     final boolean[] notOwn = new boolean[old.length];
     final boolean[] own = new boolean[old.length];
     final boolean[] others = new boolean[old.length];
+    final boolean[] third = new boolean[old.length];
     for (int p = 0; p < old.length; p++) {
-      wasOwn[p] = old[p] == 1;
-      wasOthers[p] = old[p] > 1 && old[p] <= involved;
       changed[p] = old[p] != now[p];
       own[p] = now[p] == 1;
       notOwn[p] = !own[p];
       others[p] = now[p] > 1 && now[p] <= involved;
+      third[p] = now[p] > involved;
     }
-    // the old lines between them, now inside the territory, a line's reach from anything else
-    // the old line lay between their outlines, which may be a pixel or so apart
-    final boolean[] nearWasOwn = dilated(wasOwn, w, reach);
-    final boolean[] nearWasOthers = dilated(wasOthers, w, reach);
-    final boolean[] nearOld = new boolean[old.length];
-    for (int p = 0; p < old.length; p++) {
-      nearOld[p] = nearWasOwn[p] && nearWasOthers[p];
-    }
+    // the old lines lay between the outlines of two of them, the territory and a neighbour or two
+    // neighbours it took land of, which may be a pixel or so apart: within a line's reach of both
+    final boolean[] nearOld = betweenTwo(old, involved, w, reach);
+    // they go where they are inside the territory now: a line's reach from anything else, and by
+    // what changed up to where the new line is drawn, so no end of an old line sticks out of it;
+    // there too a line's reach from a territory that is none of them, eg the coast, whose line
+    // stays whole
     final boolean[] nearElse = dilated(notOwn, w, reach);
+    final boolean[] atEdge = dilated(notOwn, w, (wide + 1) / 2);
+    final boolean[] nearThird = dilated(third, w, reach);
     // only by what changed, as the box's edge does not see what lies beyond it
     final boolean[] nearChanged = dilated(changed, w, 2 * reach);
+    final boolean[] nearChange = dilated(changed, w, wide + 2);
+    final boolean[] inside = new boolean[old.length];
     final boolean[] among = new boolean[old.length];
-    boolean any = false;
+    final int[] queue = new int[old.length];
+    int queued = 0;
     for (int p = 0; p < among.length; p++) {
-      among[p] = nearOld[p] && !nearElse[p] && nearChanged[p];
-      any |= among[p];
+      inside[p] =
+          !nearElse[p] && nearChanged[p]
+              || own[p] && !atEdge[p] && !nearThird[p] && nearChange[p];
+      among[p] = nearOld[p] && inside[p];
+      if (among[p]) {
+        queue[queued++] = p;
+      }
+    }
+    // a jag of the old line may reach farther into one of them than a line's reach from the
+    // other: the line is followed from there, as far as it lies about the two
+    final boolean[] aboutOld = betweenTwo(old, involved, w, 2 * reach + 2);
+    for (int next = 0; next < queued; next++) {
+      final int x = queue[next] % w;
+      final int y = queue[next] / w;
+      for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+          final int q = (y + dy) * w + x + dx;
+          if (x + dx >= 0
+              && x + dx < w
+              && q >= 0
+              && q < among.length
+              && !among[q]
+              && inside[q]
+              && aboutOld[q]
+              && isBorderAt(part, within.x + x + dx, within.y + y + dy)) {
+            among[q] = true;
+            queue[queued++] = q;
+          }
+        }
+      }
     }
     BufferedImage result = part;
-    if (any) {
+    if (queued > 0) {
       result = withoutLines(part, within, among).orElse(part);
     }
     // the new line where it meets them, the wider half on its side
-    final boolean[] nearChange = dilated(changed, w, wide + 2);
     final boolean[] nearOthers = dilated(others, w, (wide + 1) / 2);
     final boolean[] nearOwn = dilated(own, w, wide / 2);
     final int rgb = style.color().getRGB();
@@ -998,6 +1029,27 @@ final class MapPicture {
       }
     }
     return result == part ? Optional.empty() : Optional.of(result);
+  }
+
+  /** The pixels within the reach of two of the involved areas, numbered from 1, at once. */
+  private static boolean[] betweenTwo(
+      final int[] owner, final int involved, final int width, final int reach) {
+    final int[] near = new int[owner.length];
+    for (int i = 1; i <= involved; i++) {
+      final boolean[] area = new boolean[owner.length];
+      for (int p = 0; p < owner.length; p++) {
+        area[p] = owner[p] == i;
+      }
+      final boolean[] nearArea = dilated(area, width, reach);
+      for (int p = 0; p < owner.length; p++) {
+        near[p] += nearArea[p] ? 1 : 0;
+      }
+    }
+    final boolean[] between = new boolean[owner.length];
+    for (int p = 0; p < owner.length; p++) {
+      between[p] = near[p] >= 2;
+    }
+    return between;
   }
 
   /**

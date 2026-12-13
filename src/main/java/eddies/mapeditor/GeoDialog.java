@@ -47,7 +47,8 @@ import javax.swing.Timer;
 /**
  * Draw's *A base map…*: where the borders come from (Natural Earth's countries built
  * in, or a GeoJSON file and which property names them), the area of the world, the projection, the
- * countries in the area to draw, previewed on the sheet's shape, and what to draw of them.
+ * countries in the area to draw, previewed on the sheet's shape, and what to draw of them. An SVG
+ * file is flat: its shapes are fitted into the sheet whole, the area and the projection off.
  */
 final class GeoDialog {
   private static final int PREVIEW_WIDTH = 360;
@@ -58,7 +59,7 @@ final class GeoDialog {
   private final Supplier<Optional<Path>> chooseFile;
   private final JPanel content = new JPanel();
   private final JRadioButton builtIn = new JRadioButton("Natural Earth countries (built in)");
-  private final JRadioButton fromFile = new JRadioButton("GeoJSON file:");
+  private final JRadioButton fromFile = new JRadioButton("GeoJSON or SVG file:");
   private final JLabel fileName = Theme.newSecondaryLabel("none chosen");
   private final JComboBox<String> nameKey = new JComboBox<>();
   private final JComboBox<Preset> preset = new JComboBox<>(Preset.values());
@@ -74,7 +75,7 @@ final class GeoDialog {
   private final Preview preview = new Preview();
   private final JButton choose = new JButton("Choose…");
   private final JProgressBar reading = new JProgressBar();
-  private Optional<List<GeoData.Feature>> file = Optional.empty();
+  private Optional<GeoData.FileRead> file = Optional.empty();
   // the source's countries, and those with a part in the area, cut to it
   private List<Country> all = GeoData.builtIn();
   private List<Country> inArea = List.of();
@@ -90,7 +91,7 @@ final class GeoDialog {
 
   /**
    * @param sheet the map's size, whose shape the area is fitted into
-   * @param chooseFile asks for a GeoJSON file
+   * @param chooseFile asks for a GeoJSON or SVG file
    */
   GeoDialog(
       final Component parent,
@@ -107,7 +108,9 @@ final class GeoDialog {
     builtIn.setSelected(true);
     builtIn.addActionListener(e -> useBuiltIn());
     fromFile.addActionListener(e -> useFile());
-    choose.setToolTipText("A GeoJSON FeatureCollection of polygons in longitude and latitude");
+    choose.setToolTipText(
+        "A GeoJSON FeatureCollection of polygons in longitude and latitude, or an SVG file, whose"
+            + " closed, filled shapes are fitted into the map whole");
     choose.addActionListener(e -> chooseAndRead());
     nameKey.setToolTipText("The property that holds each shape's name");
     nameKey.setEnabled(false);
@@ -266,12 +269,25 @@ final class GeoDialog {
     return parts;
   }
 
+  /** The area around a flat drawing, while an SVG file is the source. */
+  private Optional<Extent> flat() {
+    return all == GeoData.builtIn() ? Optional.empty() : file.flatMap(GeoData.FileRead::flat);
+  }
+
   private Extent extent() {
-    return new Extent(value(west), value(east), value(south), value(north));
+    return flat()
+        .orElseGet(() -> new Extent(value(west), value(east), value(south), value(north)));
+  }
+
+  // a flat drawing goes onto the sheet as it is
+  private Projection projectionUsed() {
+    return flat().isPresent()
+        ? Projection.EQUIRECTANGULAR
+        : (Projection) projection.getSelectedItem();
   }
 
   private Fit fit() {
-    return Fit.of(extent(), (Projection) projection.getSelectedItem(), sheet);
+    return Fit.of(extent(), projectionUsed(), sheet);
   }
 
   private void useBuiltIn() {
@@ -289,8 +305,8 @@ final class GeoDialog {
   }
 
   /**
-   * A GeoJSON file chosen and read in the background, refused when Java's memory has no room for
-   * it; its name property guessed. Not read, the source stays.
+   * A GeoJSON or SVG file chosen and read in the background, refused when Java's memory has no
+   * room for it; its name property guessed. Not read, the source stays.
    */
   private void chooseAndRead() {
     final Optional<Path> chosen = chooseFile.get();
@@ -303,9 +319,9 @@ final class GeoDialog {
     final long free = MapFiles.freeMemory();
     choose.setEnabled(false);
     reading.setVisible(true);
-    new SwingWorker<List<GeoData.Feature>, Void>() {
+    new SwingWorker<GeoData.FileRead, Void>() {
       @Override
-      protected List<GeoData.Feature> doInBackground() throws IOException {
+      protected GeoData.FileRead doInBackground() throws IOException {
         return GeoData.read(chosen.get(), free);
       }
 
@@ -314,7 +330,7 @@ final class GeoDialog {
         choose.setEnabled(true);
         reading.setVisible(false);
         try {
-          final List<GeoData.Feature> read = get();
+          final GeoData.FileRead read = get();
           // switched back to the built-in countries meanwhile: the file is not taken
           if (fromFile.isSelected()) {
             take(chosen.get(), read);
@@ -334,14 +350,14 @@ final class GeoDialog {
     }.execute();
   }
 
-  private void take(final Path chosen, final List<GeoData.Feature> features) {
-    final List<String> keys = GeoData.nameKeys(features);
-    file = Optional.of(features);
+  /** The file read as the source, eg for a test. */
+  void take(final Path chosen, final GeoData.FileRead read) {
+    file = Optional.of(read);
     fileName.setText(GeoData.plain(chosen.getFileName().toString()));
     setting = true;
     nameKey.removeAllItems();
-    keys.forEach(nameKey::addItem);
-    GeoData.guessName(keys).ifPresent(nameKey::setSelectedItem);
+    read.nameKeys().forEach(nameKey::addItem);
+    read.nameKey().ifPresent(nameKey::setSelectedItem);
     setting = false;
     fromFile.setSelected(true);
     readCountries();
@@ -353,13 +369,17 @@ final class GeoDialog {
         read ->
             all =
                 GeoData.countries(
-                    read, Optional.ofNullable((String) nameKey.getSelectedItem()).orElse("")));
+                    read.features(),
+                    Optional.ofNullable((String) nameKey.getSelectedItem()).orElse("")));
     refresh();
   }
 
   /** The countries in the area listed again, the preview drawn again. */
   private void refresh() {
     pause.stop();
+    for (final JComponent field : List.of(preset, west, east, south, north, projection)) {
+      field.setEnabled(flat().isEmpty());
+    }
     final Extent extent = extent();
     inArea = extent.isValid() ? GeoData.in(all, extent) : List.of();
     showCountries();
@@ -406,10 +426,20 @@ final class GeoDialog {
   }
 
   private void countTicked() {
+    final int leftOut =
+        file.filter(read -> flat().isPresent()).map(GeoData.FileRead::leftOut).orElse(0);
     countLine.setText(
-        extent().isValid()
-            ? ticked().size() + " of " + inArea.size() + " countries in the area"
-            : "West must be less than east, south less than north");
+        !extent().isValid()
+            ? "West must be less than east, south less than north"
+            : flat().isEmpty()
+                ? ticked().size() + " of " + inArea.size() + " countries in the area"
+                : ticked().size()
+                    + " of "
+                    + inArea.size()
+                    + " shapes"
+                    + (leftOut > 0 ? " · " + leftOut + " left out" : ""));
+    countLine.setToolTipText(
+        leftOut > 0 ? "Left out: shapes without a fill, open lines and what does not read" : null);
     preview.repaint();
     changed.run();
   }
@@ -461,7 +491,7 @@ final class GeoDialog {
           size,
           inArea,
           extent().isValid()
-              ? Optional.of(Fit.of(extent(), (Projection) projection.getSelectedItem(), size))
+              ? Optional.of(Fit.of(extent(), projectionUsed(), size))
               : Optional.empty(),
           unticked::contains);
     }

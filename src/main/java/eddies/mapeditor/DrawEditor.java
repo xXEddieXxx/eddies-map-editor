@@ -209,6 +209,30 @@ final class DrawEditor implements Editor {
   private Optional<Point> joining = Optional.empty();
   // in the pill after Join's first click on an area that is joined: parts it again
   private final JButton ownTerritory = new JButton("Own territory");
+  // Enlarge in the panel of steps 1 and 2, as the tools' row is full with ten at 1280 px: an
+  // island or a framed part made bigger or smaller
+  private final JButton enlargeButton = new JButton("Enlarge a part…");
+  // the frame clicked or dragged, until Apply or Cancel, and whether it holds no land and no line
+  private Optional<Rectangle> enlargeFrame = Optional.empty();
+  private boolean enlargeEmpty;
+  private final JLabel enlargeScaleLabel = Theme.newSecondaryLabel("Scale %");
+  private final JSpinner enlargeScale = new JSpinner(new SpinnerNumberModel(150, 50, 300, 10));
+  private final JComboBox<Enlarge.Way> enlargeWay = new JComboBox<>(Enlarge.Way.values());
+  private final JButton enlargeApply = new JButton("Apply");
+
+  /** What Apply would make of the files, and their areas, which the check after it needs. */
+  record Enlarged(MapFiles files, Enlarge request, Enlarge.Result made, DrawAreas before) {}
+
+  // made in the background, one at a time; shown and applied only while the map and the choice
+  // are still those it was made of
+  private Optional<Enlarged> enlarged = Optional.empty();
+  private boolean enlarging;
+  // not final, as tests run it at once
+  BiConsumer<Callable<Enlarged>, Consumer<Optional<Enlarged>>> enlargeInBackground =
+      DrawEditor::inBackground;
+  // the strokes that enlarged, with how: their check says so, and takes a territory that comes
+  // new where the land or sea was too small to be one
+  private final Map<MapProject.Stroke, Enlarge> enlargements = new WeakHashMap<>();
   // the territories listed before the list scrolls
   private static final int LISTED_ROWS = 8;
   // how much of the toolbar's tone its grey words have: the rest is the text's color
@@ -270,6 +294,10 @@ final class DrawEditor implements Editor {
   private final JCheckBox waves = new JCheckBox("Waves along the coasts");
   private final JSpinner strength =
       Form.newNumber(Look.FIRST.strength(), 10, 100, s -> this.strengthPause.restart());
+  // the band at the land's borders kept free of textures, and how much textures cover
+  private final JSpinner band =
+      Form.newNumber(0, Look.WIDEST_BAND, b -> this.strengthPause.restart());
+  private final JSpinner cover = Form.newNumber(Look.COVER, 100, c -> this.strengthPause.restart());
   // while the coast row shows the map's look, which is no change of it
   private boolean showingCoast;
   // while the relief is made in the look chosen; one at a time
@@ -1389,6 +1417,10 @@ final class DrawEditor implements Editor {
       if (namesOnMap()) {
         paintNames(g, region, scale);
       }
+      if (mode == Mode.ENLARGE) {
+        enlargeRequest()
+            .ifPresent(request -> request.paint(g, enlargedNow().map(Enlarged::made)));
+      }
     }
 
     private void highlight(final Graphics2D g, final int number, final double scale) {
@@ -1920,7 +1952,7 @@ final class DrawEditor implements Editor {
   private void followAreas() {
     showAreas();
     final MapFiles files = project.getFiles();
-    if (!showsAreas()
+    if (!(showsAreas() || checking.isPresent())
         || closed
         || !hasMap
         || findingAreas
@@ -2085,15 +2117,18 @@ final class DrawEditor implements Editor {
       return;
     }
     endCheck();
-    final Optional<String> lost = now.isEmpty() ? Optional.of("") : lost(check.before(), now.get());
     checked = lastStroke();
+    final Optional<Enlarge> enlargedBy = Optional.ofNullable(enlargements.get(checked));
+    final boolean enlargement = enlargedBy.isPresent();
+    final Optional<String> lost =
+        now.isEmpty() ? Optional.of("") : lost(check.before(), now.get(), enlargedBy);
     if (lost.isPresent()) {
       areas = Optional.of(check.before());
       project.takeBack(check.step());
       tell.accept(
-          "! Not moved: "
+          (enlargement ? "! Not enlarged: " : "! Not moved: ")
               + (lost.get().isEmpty() ? "the territories could not be found anew." : lost.get())
-              + " Push less far.");
+              + (enlargement ? " Choose a scale nearer 100 %." : " Push less far."));
     }
   }
 
@@ -2101,7 +2136,10 @@ final class DrawEditor implements Editor {
   private void startCheck() {
     final Object step = project.currentStep();
     checking = Optional.of(new Checking(step, pushes.get(lastStroke())));
-    map.showProgress("Checking the moved borders…");
+    map.showProgress(
+        enlargements.containsKey(lastStroke())
+            ? "Checking the enlarged part…"
+            : "Checking the moved borders…");
     checkPush();
   }
 
@@ -2149,20 +2187,45 @@ final class DrawEditor implements Editor {
     map.endProgress();
   }
 
-  /** Why Done would no longer find the territories of before: one lost, cut in two or gone. */
-  private static Optional<String> lost(final DrawAreas before, final DrawAreas now) {
+  /**
+   * Why Done would no longer find the territories of before: one lost, cut in two or gone. A part
+   * enlarged may gain one where none was, as the land or sea there was too small to be one, eg an
+   * islet, with the name set in it: where the new area's middle was before, there was no area or
+   * that of the other side around it. A part of a territory cut off was that territory's.
+   */
+  private static Optional<String> lost(
+      final DrawAreas before, final DrawAreas now, final Optional<Enlarge> enlarged) {
+    final List<DrawAreas.Area> gained =
+        enlarged
+            .map(
+                by ->
+                    now.areas().stream()
+                        .filter(
+                            a ->
+                                before
+                                    .at(by.source(a.at()))
+                                    .filter(was -> was.shown().surface() == a.shown().surface())
+                                    .isEmpty())
+                        .toList())
+            .orElse(List.of());
     final Map<String, Long> names = names(before);
     names(now).forEach((name, count) -> names.merge(name, -count, Long::sum));
+    gained.stream()
+        .filter(a -> !a.numbered())
+        .forEach(a -> names.merge(a.shown().name(), 1L, Long::sum));
     final Optional<String> missing =
         names.entrySet().stream().filter(e -> e.getValue() > 0).map(Map.Entry::getKey).findFirst();
     if (missing.isPresent()) {
       return Optional.of(missing.get() + " would be lost.");
     }
     for (final Surface side : Surface.values()) {
-      if (now.count(side) > before.count(side)) {
+      final long kept =
+          now.count(side)
+              - gained.stream().filter(a -> a.shown().surface() == side && a.listed()).count();
+      if (kept > before.count(side)) {
         return Optional.of("a territory would be cut in two.");
       }
-      if (now.count(side) < before.count(side)) {
+      if (kept < before.count(side)) {
         return Optional.of("a territory would get too small.");
       }
     }
@@ -2176,6 +2239,254 @@ final class DrawEditor implements Editor {
     return areas.areas().stream()
         .filter(a -> !a.numbered())
         .collect(Collectors.groupingBy(a -> a.shown().name(), HashMap::new, Collectors.counting()));
+  }
+
+  private void buildEnlarge() {
+    enlargeButton.setToolTipText(
+        "Click an island or drag a frame around a part of the map, then choose how big it gets."
+            + " The map around it gives way.");
+    enlargeButton.addActionListener(e -> chooseEnlarge());
+    ((JSpinner.DefaultEditor) enlargeScale.getEditor()).getTextField().setColumns(3);
+    enlargeScale.setToolTipText("How big the part gets, in % of its size; under 100 smaller");
+    enlargeScale.getAccessibleContext().setAccessibleName("Scale in percent");
+    enlargeScale.addChangeListener(e -> enlargeChosen());
+    enlargeWay.setToolTipText(
+        "Both keeps the part's shape; Across makes it only wider or narrower, Down only higher"
+            + " or lower");
+    enlargeWay.getAccessibleContext().setAccessibleName("Which way the part is scaled");
+    enlargeWay.addActionListener(e -> enlargeChosen());
+    Theme.setPrimaryButtonStyle(enlargeApply);
+    enlargeApply.setToolTipText("Draws the part at its new size into the map, as one step");
+    enlargeApply.addActionListener(e -> applyEnlarged());
+  }
+
+  /**
+   * Enlarge: a click on an island or a frame dragged around a part of the map, in steps 1 and 2,
+   * then how big it gets in the pill ({@link Enlarge}); nothing is in the map until Apply.
+   */
+  void chooseEnlarge() {
+    commit();
+    dropProposal();
+    mode = Mode.ENLARGE;
+    enlargeFrame = Optional.empty();
+    enlarged = Optional.empty();
+    showing();
+  }
+
+  /** Chooses how big the part gets, in %, and which way, eg for a test. */
+  void chooseEnlargeScale(final int percent, final Enlarge.Way way) {
+    enlargeScale.setValue(percent);
+    enlargeWay.setSelectedItem(way);
+  }
+
+  // the preview follows the scale and the way at once
+  private void enlargeChosen() {
+    if (mode == Mode.ENLARGE && hasMap) {
+      paint();
+    }
+  }
+
+  /** Whether Enlarge holds a part or its preview, eg for a test. */
+  boolean holdsEnlargement() {
+    return enlargeFrame.isPresent() || enlarged.isPresent();
+  }
+
+  /** Cancel: the frame is gone and the map as it was; Enlarge stays chosen. */
+  void cancelEnlarge() {
+    enlargeFrame = Optional.empty();
+    enlarged = Optional.empty();
+    paint();
+  }
+
+  /**
+   * Enlarge's click or drag on the map: the bounds of the island clicked, or the frame dragged,
+   * is the part the pill's scale then enlarges.
+   */
+  void enlargePicked(final MapCanvas.Pick pick) {
+    commit();
+    whenHeld(
+        () -> {
+          final MapFiles files = project.getFiles();
+          if (files.land().isEmpty()) {
+            tell.accept("! " + noPicture.orElse("The map's picture is not ready yet: try again."));
+            return;
+          }
+          final Rectangle dragged = new Rectangle(pick.points().getFirst());
+          pick.points().forEach(dragged::add);
+          final List<Rectangle> frame = new ArrayList<>();
+          map.whileWaiting(
+              () ->
+                  (pick.isClick()
+                          ? Enlarge.islandAt(files.land().get(), pick.points().getFirst())
+                          : Optional.of(dragged.intersection(new Rectangle(files.size())))
+                              .filter(f -> f.width > 1 && f.height > 1))
+                      .ifPresent(frame::add));
+          if (frame.isEmpty()) {
+            tell.accept("! Click an island, or drag a frame around a part of the map.");
+            return;
+          }
+          enlargeFrame = Optional.of(frame.getFirst());
+          enlargeEmpty = Enlarge.holdsNothing(files, frame.getFirst());
+          paint();
+        });
+  }
+
+  private Optional<Enlarge> enlargeRequest() {
+    return enlargeFrame.map(
+        frame ->
+            Enlarge.of(
+                frame,
+                (Integer) enlargeScale.getValue() / 100.0,
+                (Enlarge.Way) enlargeWay.getSelectedItem()));
+  }
+
+  // what Apply would make, while the map and the choice are those it was made of
+  private Optional<Enlarged> enlargedNow() {
+    return enlarged.filter(
+        made ->
+            made.files() == project.getFiles()
+                && enlargeRequest().filter(made.request()::equals).isPresent());
+  }
+
+  /**
+   * The map set to Enlarge: a click or a frame dragged picks the part; with one, the pill has the
+   * scale, the way, Apply and Cancel, and says why it cannot be applied: nothing in the frame, or
+   * the part and its ring would leave the map.
+   */
+  private void armEnlarge() {
+    showNameHints();
+    map.pickFrame(this::enlargePicked);
+    map.hideRelief();
+    final Optional<String> whyNot =
+        enlargeRequest()
+            .flatMap(
+                request ->
+                    enlargeEmpty
+                        ? Optional.of("Nothing in the frame: drag it around land or lines.")
+                        : request.whyNot(project.getFiles().size()));
+    if (enlargeFrame.isPresent() && whyNot.isEmpty()) {
+      previewEnlarged();
+    }
+    // known only once the preview is worked out
+    final Optional<String> whyNotNow =
+        whyNot.or(
+            () ->
+                enlargedNow()
+                    .filter(made -> !made.made().keepsLines())
+                    .map(
+                        made ->
+                            "A dark area in this part is no line and would be lost: choose"
+                                + " another part."));
+    if (enlargeFrame.isEmpty()) {
+      map.showPill(
+          "Enlarges a part",
+          step.color(),
+          "Click an island, or drag a frame around a part of the map, eg half a continent.",
+          new JLabel());
+      return;
+    }
+    final boolean ready = whyNotNow.isEmpty() && enlargedNow().isPresent();
+    enlargeApply.setEnabled(ready);
+    map.showPill(
+        "Previews the part",
+        step.color(),
+        whyNotNow.orElse(
+            ready
+                ? "The lines show the part at its new size."
+                : "Working out the preview…"),
+        fields(enlargeScaleLabel, enlargeScale, enlargeWay, enlargeApply),
+        "Cancel",
+        this::cancelEnlarge);
+    map.repaint();
+  }
+
+  /**
+   * What Apply would make, worked out in the background for the map and the choice as they are,
+   * one at a time, with the map's areas if they are not found yet, for the check after Apply.
+   */
+  private void previewEnlarged() {
+    final MapFiles files = project.getFiles();
+    final Enlarge request = enlargeRequest().orElseThrow();
+    if (enlarging || files.land().isEmpty() || enlargedNow().isPresent()) {
+      return;
+    }
+    final Rectangle ring = request.ring();
+    final Dimension sheet = files.size();
+    // the part's rasters, the picture's copy when it is not drawn into in place, and the search
+    final long needed =
+        (long) Enlarge.BYTES_PER_PIXEL * ring.width * ring.height
+            + (files.drawsInPlace() ? 0 : 4L * sheet.width * sheet.height);
+    final Optional<DrawAreas> known = areas;
+    // the map's areas as they are: those shown, else those the preview before this looked for
+    final Optional<DrawAreas> before =
+        known
+            .filter(a -> a.isOf(files))
+            .or(() -> enlarged.filter(made -> made.files() == files).map(Enlarged::before));
+    final Optional<String> noRoom =
+        MapFiles.refusedAfterCollecting(
+            free ->
+                free < needed
+                    ? Optional.of(
+                        "not enough memory for a part this big. Choose a smaller part or a scale"
+                            + " nearer 100 %.")
+                    : before.isPresent()
+                        ? Optional.empty()
+                        // for the check after Apply, of the whole map: no other part helps
+                        : MapFiles.whyNoRoomForAreas(sheet, free)
+                            .map(why -> "there is not enough memory to find the territories."),
+            freeMemory);
+    if (noRoom.isPresent()) {
+      enlargeFrame = Optional.empty();
+      tell.accept("! Not enlarged: " + noRoom.get());
+      return;
+    }
+    enlarging = true;
+    final MapPicture.LineStyle style = lineStyle(files.picture().orElseThrow());
+    enlargeInBackground.accept(
+        () ->
+            new Enlarged(
+                files,
+                request,
+                request.of(files, style),
+                before.isPresent() ? before.get() : DrawAreas.of(project, files, known)),
+        made -> {
+          enlarging = false;
+          enlarged = made;
+          if (made.isEmpty()) {
+            // not tried again at once: it would fail alike
+            enlargeFrame = Optional.empty();
+            tell.accept("! The preview could not be made: choose the part again.");
+          }
+          if (!closed && hasMap && mode == Mode.ENLARGE) {
+            paint();
+          }
+        });
+  }
+
+  /**
+   * Apply: the part as previewed into the map, one step, then checked as a push of Move borders
+   * is, by the territories found anew ({@link #checkPush}): none and no name of before may be
+   * lost, else the step is taken back and said why.
+   */
+  void applyEnlarged() {
+    // what is typed is taken first, which may change the map the preview was made of
+    commit();
+    final Optional<Enlarged> ready = enlargedNow().filter(made -> made.made().keepsLines());
+    if (ready.isEmpty()) {
+      paint();
+      return;
+    }
+    enlargeFrame = Optional.empty();
+    enlarged = Optional.empty();
+    map.whileWaiting(() -> project.enlarge(ready.get().made()));
+    final MapProject.Stroke stroke = project.drawnStrokes().getLast();
+    pushes.put(stroke, ready.get().before());
+    enlargements.put(stroke, ready.get().request());
+    remakeIn(ready.get().made().box());
+    startCheck();
+    // step 1 shows no areas: they are looked for while the check waits for them
+    followAreas();
+    paint();
   }
 
   /** The drag that waited for the areas, once they are found or will not be. */
@@ -2470,6 +2781,7 @@ final class DrawEditor implements Editor {
         final Dimension sheet = project.getFiles().size();
         page.row(Theme.newCapsLabel("Start from"))
             .row(tiles)
+            .row(enlargeRow())
             .more(
                 "draw.sheet",
                 "Sheet: " + sheet.width + " × " + sheet.height + " px",
@@ -2515,6 +2827,9 @@ final class DrawEditor implements Editor {
           grid.add(chosen.options(), BorderLayout.CENTER);
         }
         page.row(waysToDivide()).row(points).row(grid);
+        if (chosenStep == Step.TERRITORIES) {
+          page.row(enlargeRow());
+        }
         fillTerritories(side);
       }
       case LOOK -> {
@@ -2528,6 +2843,14 @@ final class DrawEditor implements Editor {
       }
       case DONE -> fillDone();
     }
+  }
+
+  // made anew per page, around the one button
+  private JComponent enlargeRow() {
+    final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    row.setOpaque(false);
+    row.add(enlargeButton);
+    return row;
   }
 
   private static JButton tile(final String text, final String line, final Runnable action) {
@@ -2627,10 +2950,11 @@ final class DrawEditor implements Editor {
             () ->
                 MapMakerWindow.chooseFileToOpen(
                     page,
-                    "Choose a GeoJSON file",
+                    "Choose a GeoJSON or SVG file",
                     MapFolder.chooserStart(project.getFolder(), "draw"),
                     "geojson",
-                    "json"));
+                    "json",
+                    "svg"));
     final Dialogs.Pane pane =
         Dialogs.newPane(
             "Real countries, cut to an area and fitted into the map.",
@@ -3988,6 +4312,10 @@ final class DrawEditor implements Editor {
     followAreas();
     checkPush();
     checkRedonePush();
+    if (mode == Mode.ENLARGE && hasMap && enlargeFrame.isPresent() && enlargedNow().isEmpty()) {
+      // the map changed under the preview, eg an undo: made anew
+      paint();
+    }
     followReferencePicture();
     pointsChanged();
     showSteps();
@@ -4071,14 +4399,48 @@ final class DrawEditor implements Editor {
                 + SearchList.escape(RELIEF_RULE)
                 + "</div></html>");
     rule.setForeground(Theme.getSecondaryTextColor());
-    final JPanel strengthRow = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
-    strengthRow.setOpaque(false);
-    final JLabel label = new JLabel("Strength %");
-    label.setLabelFor(strength);
-    strengthRow.add(label);
-    strength.getAccessibleContext().setAccessibleName("Coast strength in percent");
-    final JFormattedTextField typed =
-        ((JSpinner.DefaultEditor) strength.getEditor()).getTextField();
+    final JComponent strengthRow =
+        numberRow(new JLabel("Strength %"), strength, "Coast strength in percent");
+    final JComponent bandRow =
+        numberRow(new JLabel(MapLookEditor.BAND), band, "Band free of textures in pixels");
+    bandRow.add(Help.button(MapLookEditor.BAND, MapLookEditor.BAND_HELP));
+    final JComponent coverRow =
+        numberRow(new JLabel(MapLookEditor.COVER), cover, "Textures cover in percent");
+    coverRow.add(Help.button(MapLookEditor.COVER, MapLookEditor.COVER_HELP));
+    strengthPause.setRepeats(false);
+    final JButton create = new JButton("Create relief…");
+    create.setToolTipText("Makes the relief anew, its look chosen in a dialog");
+    create.addActionListener(e -> createRelief.run());
+    final JPanel createRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    createRow.setOpaque(false);
+    createRow.add(create);
+    coastWhy.setVisible(false);
+    for (final JComponent each :
+        List.of(
+            title,
+            reliefLine,
+            showRelief,
+            rule,
+            waves,
+            strengthRow,
+            bandRow,
+            coverRow,
+            coastWhy,
+            createRow)) {
+      each.setAlignmentX(Component.LEFT_ALIGNMENT);
+      reliefCard.add(each);
+      reliefCard.add(Box.createVerticalStrut(Theme.GAP_XS));
+    }
+  }
+
+  /** A number of the relief's look with its label; taken after the pause or when left. */
+  private JComponent numberRow(final JLabel label, final JSpinner number, final String name) {
+    final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+    row.setOpaque(false);
+    label.setLabelFor(number);
+    row.add(label);
+    number.getAccessibleContext().setAccessibleName(name);
+    final JFormattedTextField typed = ((JSpinner.DefaultEditor) number.getEditor()).getTextField();
     // each number typed counts after the pause, not each digit
     ((DefaultFormatter) typed.getFormatter()).setCommitsOnValidEdit(true);
     typed.addFocusListener(
@@ -4088,21 +4450,8 @@ final class DrawEditor implements Editor {
             takeStrength();
           }
         });
-    strengthPause.setRepeats(false);
-    strengthRow.add(strength);
-    final JButton create = new JButton("Create relief…");
-    create.setToolTipText("Makes the relief anew, its look chosen in a dialog");
-    create.addActionListener(e -> createRelief.run());
-    final JPanel createRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-    createRow.setOpaque(false);
-    createRow.add(create);
-    coastWhy.setVisible(false);
-    for (final JComponent each :
-        List.of(title, reliefLine, showRelief, rule, waves, strengthRow, coastWhy, createRow)) {
-      each.setAlignmentX(Component.LEFT_ALIGNMENT);
-      reliefCard.add(each);
-      reliefCard.add(Box.createVerticalStrut(Theme.GAP_XS));
-    }
+    row.add(number);
+    return row;
   }
 
   /** The strength typed or stepped to, now rather than after the pause. */
@@ -4125,6 +4474,8 @@ final class DrawEditor implements Editor {
     // a strength still in its pause stays, to be taken after it
     if (!strengthPause.isRunning()) {
       strength.setValue(Math.clamp(look.strength(), 10, 100));
+      band.setValue(look.band());
+      cover.setValue(look.cover());
       strengthPause.stop();
     }
     showingCoast = false;
@@ -4132,6 +4483,10 @@ final class DrawEditor implements Editor {
     waves.setEnabled(why.isEmpty());
     waves.setToolTipText(why.orElse("Wave lines in the sea along the coasts"));
     strength.setEnabled(why.isEmpty());
+    band.setEnabled(why.isEmpty());
+    band.setToolTipText(why.orElse("A band at the land's borders kept free of textures"));
+    cover.setEnabled(why.isEmpty());
+    cover.setToolTipText(why.orElse("How much textures hide the owner's color"));
     // in words, not only in a tool tip of a control that is off
     coastWhy.setText(
         "<html><div style='width:"
@@ -4179,7 +4534,12 @@ final class DrawEditor implements Editor {
     } else {
       touches.remove(Touch.WAVES);
     }
-    final Look to = new Look((Integer) strength.getValue(), touches);
+    final Look to =
+        new Look(
+            (Integer) strength.getValue(),
+            touches,
+            (Integer) band.getValue(),
+            (Integer) cover.getValue());
     if (to.equals(now)) {
       return;
     }
@@ -4492,6 +4852,7 @@ final class DrawEditor implements Editor {
       toolButtons.put(chosen, button);
       tools.add(button);
     }
+    buildEnlarge();
     joinTool.addActionListener(e -> chooseJoin());
     toolGroup.add(joinTool);
     tools.add(joinTool);
@@ -4544,10 +4905,14 @@ final class DrawEditor implements Editor {
 
   // what the chosen paint and tool have to set: Size for a brush, the shape for Shape
   private JComponent toolFields() {
-    if (paint != Paint.BORDER && (tool == Tool.BRUSH || tool == Tool.LINE)) {
+    if (paint != Paint.BORDER && tool == Tool.BRUSH) {
       return fields(sizeLabel, size);
     }
+    if (paint != Paint.BORDER && tool == Tool.LINE) {
+      return fields(sizeLabel, size, borders.lineShape);
+    }
     return switch (tool) {
+      case LINE, POLYGON -> fields(borders.lineShape);
       case ERASER -> fields(sizeLabel, borders.eraserSize);
       case MOVE -> fields(sizeLabel, moveSize);
       case SHAPE -> fields(borders.shapeTools);
@@ -4714,11 +5079,11 @@ final class DrawEditor implements Editor {
 
   @Override
   public void commit() {
-    // the window commits before undo and redo: a strength still in its pause would make a relief
-    // of the map as it was, so it is dropped, the row showing the map's look again; said, as
-    // typed input is never dropped silently
+    // the window commits before undo and redo: a strength, band or cover still in its pause would
+    // make a relief of the map as it was, so it is dropped, the row showing the map's look again;
+    // said, as typed input is never dropped silently
     if (strengthPause.isRunning()) {
-      Dialogs.toast(page, "! Strength not taken: choose it again");
+      Dialogs.toast(page, "! The relief's new look not taken: choose it again");
     }
     strengthPause.stop();
     showCoast();
@@ -4737,6 +5102,11 @@ final class DrawEditor implements Editor {
    * held to paint into; else why it cannot paint.
    */
   private void paint() {
+    if (mode != Mode.ENLARGE) {
+      // Enlarge was left, eg for a tool: nothing holds its part's rasters and the map of then
+      enlargeFrame = Optional.empty();
+      enlarged = Optional.empty();
+    }
     showChoices();
     followRelief();
     followAreas();
@@ -4805,6 +5175,7 @@ final class DrawEditor implements Editor {
       map.editOverlay();
       if (adding.orElse(null) instanceof Labels.River) {
         map.drawLineFreehandOrByPoints(this::riverDrawn);
+        borders.shapeLines(Tool.LINE);
       }
       // the relief would show the labels a second time, where they were
       map.hideRelief();
@@ -4817,7 +5188,11 @@ final class DrawEditor implements Editor {
                         case Labels.Stamp t -> "Click where the stamp goes.";
                         case Labels.Picture t -> "Click where the picture goes.";
                         case Labels.River t ->
-                            "Drag the river, or click its points and double-click to end.";
+                            borders
+                                .arcHowTo(Tool.LINE)
+                                .orElse(
+                                    "Drag the river, or click its points and double-click to"
+                                        + " end.");
                       })
               .orElse(
                   items().isEmpty()
@@ -4825,7 +5200,12 @@ final class DrawEditor implements Editor {
                       : "Click a label, stamp, picture or river to choose it, drag to move it.");
       if (adding.isPresent()) {
         // one to place is a mode to leave: × or Esc keeps the labels as they are
-        map.showPill("Places labels", step.color(), placing, new JLabel(), this::stopAdding);
+        map.showPill(
+            "Places labels",
+            step.color(),
+            placing,
+            adding.get() instanceof Labels.River ? fields(borders.lineShape) : new JLabel(),
+            this::stopAdding);
       } else {
         map.showPill("Places labels", step.color(), placing, new JLabel());
       }
@@ -4899,6 +5279,10 @@ final class DrawEditor implements Editor {
       return;
     }
     findLand();
+    if (mode == Mode.ENLARGE) {
+      armEnlarge();
+      return;
+    }
     if (mode == Mode.POINTS) {
       map.showOverlay(pointsOverlay);
       map.editOverlay();
@@ -4961,10 +5345,16 @@ final class DrawEditor implements Editor {
       switch (tool) {
         case BRUSH -> map.brushLine(this::painted, (Integer) size.getValue(), paint.color());
         case BUCKET -> map.stampShape(List::of, at -> filled(at.getFirst()));
-        case LINE -> map.drawLineByPoints(this::drawn);
+        case LINE -> {
+          map.drawLineByPoints(this::drawn);
+          borders.shapeLines(tool);
+        }
         case RECTANGLE -> map.drawRectangle(this::outlined);
         case ELLIPSE -> map.drawCircle(this::outlined);
-        case POLYGON -> map.drawPolygon(this::outlined);
+        case POLYGON -> {
+          map.drawPolygon(this::outlined);
+          borders.shapeLines(tool);
+        }
         case SHAPE -> map.stampShape(this::shapeAt, this::stamped);
         // only on borders
         case ERASER, MOVE -> borders.arm(tool, lineStyle(picture.get()));
@@ -4975,7 +5365,7 @@ final class DrawEditor implements Editor {
     map.showPill(
         badge(paint, tool),
         paint == Paint.BORDER ? step.color() : paint.color(),
-        howTo(step, paint, tool, borders.shapePhrase()),
+        borders.arcHowTo(tool).orElseGet(() -> howTo(step, paint, tool, borders.shapePhrase())),
         toolFields());
   }
 
@@ -5070,16 +5460,17 @@ final class DrawEditor implements Editor {
     final boolean painting = mode == Mode.PAINT && !step.tools().isEmpty();
     // Names and Join are tools of steps 2 and 3: the others stay, to go back to
     final boolean naming = mode == Mode.NAMES || mode == Mode.JOIN;
-    paintButtons.forEach((each, button) -> button.setVisible(painting && step.paints(each)));
-    paintGap.setVisible(painting && step == Step.LAND_AND_SEA);
+    // with Enlarge the step's tools stay, as with Place points: choosing one leaves it
+    final boolean enlarges = mode == Mode.ENLARGE;
+    paintButtons.forEach(
+        (each, button) -> button.setVisible((painting || enlarges) && step.paints(each)));
+    paintGap.setVisible((painting || enlarges) && step == Step.LAND_AND_SEA);
     // with Place points too, where choosing one leaves it
     final boolean pointing = mode == Mode.POINTS;
+    final boolean tooled = painting || naming || pointing || enlarges;
     toolButtons.forEach(
-        (each, button) ->
-            button.setVisible((painting || naming || pointing) && step.tools().contains(each)));
-    final boolean dividing =
-        (painting || naming || pointing)
-            && (step == Step.TERRITORIES || step == Step.SEA_ZONES);
+        (each, button) -> button.setVisible(tooled && step.tools().contains(each)));
+    final boolean dividing = tooled && (step == Step.TERRITORIES || step == Step.SEA_ZONES);
     namesTool.setVisible(dividing);
     joinTool.setVisible(dividing);
     joinTool.setToolTipText(
@@ -5095,7 +5486,7 @@ final class DrawEditor implements Editor {
       toolButtons.get(tool).setSelected(true);
     } else if (naming) {
       (mode == Mode.JOIN ? joinTool : namesTool).setSelected(true);
-    } else if (pointing) {
+    } else if (pointing || enlarges) {
       toolGroup.clearSelection();
     }
     final boolean looking = step == Step.LOOK && (mode == Mode.TERRAIN || mode == Mode.LABELS);
@@ -6092,6 +6483,8 @@ final class DrawEditor implements Editor {
     NAMES,
     // an area made part of another's territory by two clicks
     JOIN,
+    // an island or a framed part of the map made bigger or smaller
+    ENLARGE,
     TERRAIN,
     LABELS,
     // the reference picture moved and scaled on the map

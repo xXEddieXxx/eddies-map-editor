@@ -44,6 +44,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import javax.swing.AbstractAction;
@@ -1680,6 +1681,11 @@ final class MapView extends JPanel {
     canvas.drawLineFreehandOrByPoints(onLine);
   }
 
+  /** The line being set by clicks is drawn as shape makes it, {@link MapCanvas#shapeLine}. */
+  void shapeLine(final UnaryOperator<List<Point>> shape, final int endsWith) {
+    canvas.shapeLine(shape, endsWith);
+  }
+
   /** An ellipse dragged from corner to corner goes to onLine, {@link MapCanvas#drawCircle}. */
   void drawCircle(final Consumer<List<Point>> onLine) {
     canvas.drawCircle(onLine);
@@ -1709,6 +1715,11 @@ final class MapView extends JPanel {
   /** A click or a lasso goes to onPick, {@link MapCanvas#pickAreas}. */
   void pickAreas(final Consumer<MapCanvas.Pick> onPick) {
     canvas.pickAreas(onPick);
+  }
+
+  /** A click or a frame dragged goes to onPick, {@link MapCanvas#pickFrame}. */
+  void pickFrame(final Consumer<MapCanvas.Pick> onPick) {
+    canvas.pickFrame(onPick);
   }
 
   /** A click gives the shape around it to onLine, {@link MapCanvas#stampShape}. */

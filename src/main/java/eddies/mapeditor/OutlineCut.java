@@ -89,6 +89,57 @@ class OutlineCut {
 
   /** The area's outer rings as whole-pixel polygons, without holes and slivers. */
   static List<Polygon> parts(final Area area) {
+    return outerRings(area).stream()
+        .filter(r -> Math.abs(signedArea(r)) >= SLIVER)
+        .map(OutlineCut::rounded)
+        .filter(p -> p.npoints >= 3)
+        .toList();
+  }
+
+  /** The area with its holes filled, as {@link #parts} has it, but to the pixel's part. */
+  static Area filled(final Area area) {
+    final Path2D whole = new Path2D.Double();
+    for (final double[] ring : outerRings(area)) {
+      whole.moveTo(ring[0], ring[1]);
+      for (int i = 2; i < ring.length; i += 2) {
+        whole.lineTo(ring[i], ring[i + 1]);
+      }
+      whole.closePath();
+    }
+    return new Area(whole);
+  }
+
+  /**
+   * How deep the area is on average, in pixels: its size by half the length of its edge, which is
+   * a strip's width however long it is, and half the side of a square.
+   */
+  static double depth(final Area area) {
+    double edge = 0;
+    for (final double[] ring : rings(area)) {
+      for (int i = 0; i < ring.length; i += 2) {
+        final int next = (i + 2) % ring.length;
+        edge += Math.hypot(ring[next] - ring[i], ring[next + 1] - ring[i + 1]);
+      }
+    }
+    return edge == 0 ? 0 : 2 * size(area) / edge;
+  }
+
+  // the rings that turn as the biggest one does: the others are holes
+  private static List<double[]> outerRings(final Area area) {
+    final List<double[]> rings = rings(area);
+    final double outer =
+        Math.signum(
+            rings.stream()
+                .map(OutlineCut::signedArea)
+                .max(Comparator.comparingDouble(Math::abs))
+                .orElse(0.0));
+    return rings.stream()
+        .filter(r -> r.length >= 6 && Math.signum(signedArea(r)) == outer)
+        .toList();
+  }
+
+  // each ring's corners, x and y in turn
+  private static List<double[]> rings(final Area area) {
     final List<double[]> rings = new ArrayList<>();
     final List<Double> ring = new ArrayList<>();
     final double[] at = new double[6];
@@ -105,17 +156,7 @@ class OutlineCut {
         ring.add(at[1]);
       }
     }
-    final double outer =
-        Math.signum(
-            rings.stream()
-                .map(OutlineCut::signedArea)
-                .max(Comparator.comparingDouble(Math::abs))
-                .orElse(0.0));
-    return rings.stream()
-        .filter(r -> Math.signum(signedArea(r)) == outer && Math.abs(signedArea(r)) >= SLIVER)
-        .map(OutlineCut::rounded)
-        .filter(p -> p.npoints >= 3)
-        .toList();
+    return rings;
   }
 
   private static double signedArea(final double[] xy) {
