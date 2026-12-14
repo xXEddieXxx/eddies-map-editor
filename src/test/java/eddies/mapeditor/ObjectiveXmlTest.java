@@ -103,6 +103,34 @@ final class ObjectiveXmlTest {
   }
 
   @Test
+  @DisplayName("Other PUs change the number before PU in the text, not other numbers")
+  void renumbersText() {
+    // given
+    final String bold = "<b>10 PUS</b> If Entente controls 10 of 110 territories.";
+    final String spaced = "<b> 5 PUS </b> If the USA have a ship in sea zone 5.";
+    final String tagged = "+2 <font color=\"red\">pu</font> each";
+    final String other = "Hold 3 Punjab and 3 Pursuit planes";
+
+    // when
+    final String boldNow = ObjectiveXml.textWithPus(bold, 10, 5);
+    final String spacedNow = ObjectiveXml.textWithPus(spaced, 5, 12);
+    final String taggedNow = ObjectiveXml.textWithPus(tagged, 2, 3);
+    final String otherNow = ObjectiveXml.textWithPus(other, 3, 4);
+
+    // then
+    assertThat(boldNow)
+        .as("only the 10 before PUS changes")
+        .isEqualTo("<b>5 PUS</b> If Entente controls 10 of 110 territories.");
+    assertThat(spacedNow)
+        .as("spaces around, the sea zone 5 stays")
+        .isEqualTo("<b> 12 PUS </b> If the USA have a ship in sea zone 5.");
+    assertThat(taggedNow)
+        .as("a tag with attributes between number and pu")
+        .isEqualTo("+3 <font color=\"red\">pu</font> each");
+    assertThat(otherNow).as("words that only start with pu stay").isEqualTo(other);
+  }
+
+  @Test
   @DisplayName("Uses are set and taken out again; unchanged, the attachment is the same object")
   void setsAndClearsUses() {
     // given

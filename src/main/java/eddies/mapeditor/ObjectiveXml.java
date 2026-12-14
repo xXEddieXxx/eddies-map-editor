@@ -113,6 +113,17 @@ class ObjectiveXml {
     }
   }
 
+  /**
+   * The text with the old PUs written before "PU" changed to the new ones, eg "<b>10 PUS</b> If"
+   * to "<b>5 PUS</b> If", as makers write the number into it by hand; else the text as it is.
+   */
+  static String textWithPus(final String text, final int old, final int pus) {
+    // tags may stand between number and PU; "PU" must be the whole word, not "Punjab"
+    return text.replaceAll(
+        "(?<![\\d.])" + old + "(?=\\s*(?:</?\\w+[^>]*>\\s*)*(?i:PUs?)(?!\\p{L}))",
+        String.valueOf(pus));
+  }
+
   /** Whether a check counts "each", so the game pays the PUs once per territory that counts. */
   static boolean paysEach(final Attachment objective) {
     return AttachmentsXml.options(objective).stream()

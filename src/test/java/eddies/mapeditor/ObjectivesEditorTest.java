@@ -117,6 +117,41 @@ final class ObjectivesEditorTest {
   }
 
   @Test
+  @DisplayName("Other PUs change the number in its text too, in the field and in the same step")
+  void changesPusInText() {
+    // given
+    final MapProject project = givenG40();
+    project.setText(Kind.OBJECTIVES, TRADE_KEY, "<b>5 PUs</b> Trade");
+    final ObjectivesEditor editor = new ObjectivesEditor(project);
+    editor.show(TRADE);
+    final JSpinner pus =
+        givenAll(editor.page(), JSpinner.class)
+            .filter(s -> Integer.valueOf(5).equals(s.getValue()))
+            .findFirst()
+            .orElseThrow();
+    final JTextArea text =
+        givenAll(editor.page(), JTextArea.class)
+            .filter(JTextArea::isEditable)
+            .findFirst()
+            .orElseThrow();
+
+    // when
+    pus.setValue(8);
+    editor.commit();
+
+    // then
+    assertThat(project.texts().value(Kind.OBJECTIVES, TRADE_KEY))
+        .as("the text the players read says the new PUs, also after the field was taken")
+        .contains("<b>8 PUs</b> Trade");
+    assertThat(text.getText()).as("and the field shows it").isEqualTo("<b>8 PUs</b> Trade");
+    project.undo();
+    assertThat(project.texts().value(Kind.OBJECTIVES, TRADE_KEY))
+        .as("one undo brings the old text back")
+        .contains("<b>5 PUs</b> Trade");
+    assertThat(ObjectiveXml.value(givenTrade(project.game()))).as("with the old PUs").isEqualTo(5);
+  }
+
+  @Test
   @DisplayName("A typed text is kept before a save, under the key and in a group the game reads")
   void keepsTypedText() {
     // given

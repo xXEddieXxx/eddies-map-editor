@@ -71,6 +71,8 @@ final class ObjectivesEditor implements Editor {
   private final JLabel noChecks = Theme.newSecondaryLabel("No checks yet: it pays every round.");
   private final JLabel checkProblem = Theme.newStatusLabel(Status.PROBLEM, "");
   private final List<Runnable> pendingTexts = new ArrayList<>();
+  // the chosen one's text field, set again by a PU change
+  private Optional<JTextArea> textArea = Optional.empty();
   private Listing listing;
   private @Nullable String selected;
   private @Nullable Checks checks;
@@ -553,6 +555,37 @@ final class ObjectivesEditor implements Editor {
             });
   }
 
+  /** Other PUs, and the same number in its text, so the players do not read the old one. */
+  private void writePus(final int pus) {
+    chosen()
+        .ifPresent(
+            now -> {
+              final Game game = project.game();
+              final Optional<String> text = text(now);
+              final int old = ObjectiveXml.value(now.attachment());
+              final Optional<String> renumbered =
+                  text.map(t -> ObjectiveXml.textWithPus(t, old, pus))
+                      .filter(t -> !t.equals(text.get()));
+              editHere(
+                  () ->
+                      project.edit(
+                          g ->
+                              AttachmentsXml.withAttachment(
+                                  g,
+                                  now.index(),
+                                  ObjectiveXml.with(
+                                      now.attachment(), ObjectiveXml.VALUE, String.valueOf(pus))),
+                          texts ->
+                              renumbered
+                                  .map(
+                                      t ->
+                                          texts.withObjectiveText(
+                                              game, now.nation(), now.name(), t))
+                                  .orElse(texts)));
+              renumbered.ifPresent(t -> textArea.ifPresent(a -> a.setText(t)));
+            });
+  }
+
   /** A step after which the fields are not built again, only the title and the card. */
   private void editHere(final Runnable edit) {
     editingHere = true;
@@ -565,6 +598,7 @@ final class ObjectivesEditor implements Editor {
 
   private void showInspector() {
     pendingTexts.clear();
+    textArea = Optional.empty();
     inspector.clear();
     checks = null;
     if (selected != null && listing().others().contains(selected)) {
@@ -599,7 +633,7 @@ final class ObjectivesEditor implements Editor {
                 ObjectiveXml.value(attachment),
                 -999,
                 999,
-                pus -> write(a -> ObjectiveXml.with(a, ObjectiveXml.VALUE, String.valueOf(pus)))));
+                this::writePus));
     showText(objective);
 
     final Checks shown = TriggerAssistant.checksOf(project, attachment, this::checksChanged);
@@ -751,6 +785,7 @@ final class ObjectivesEditor implements Editor {
       return;
     }
     final JTextArea area = new JTextArea(text(objective).orElse(""), 3, 20);
+    textArea = Optional.of(area);
     area.setLineWrap(true);
     area.setWrapStyleWord(true);
     area.getAccessibleContext().setAccessibleName("Text the players read");
