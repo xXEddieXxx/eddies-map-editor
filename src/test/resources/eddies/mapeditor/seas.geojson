@@ -1,0 +1,7 @@
+{"type": "FeatureCollection", "features": [
+{"type": "Feature", "properties": {"name": "North Sea", "featurecla": "sea"}, "geometry": {"type": "Polygon", "coordinates": [[[0, 11], [20, 11], [20, 15], [0, 15], [0, 11]]]}},
+{"type": "Feature", "properties": {"name": "BAY OF THE SMALL", "featurecla": "bay"}, "geometry": {"type": "Polygon", "coordinates": [[[-4, 2], [-2, 2], [-2, 4], [-4, 4], [-4, 2]]]}},
+{"type": "Feature", "properties": {"name": "Inland Sea", "featurecla": "sea"}, "geometry": {"type": "Polygon", "coordinates": [[[2, 2], [8, 2], [8, 8], [2, 8], [2, 2]]]}},
+{"type": "Feature", "properties": {"name": null, "featurecla": "generic"}, "geometry": {"type": "Polygon", "coordinates": [[[21, -4], [24, -4], [24, -2], [21, -2], [21, -4]]]}},
+{"type": "Feature", "properties": {"name": "Far Sea", "featurecla": "sea"}, "geometry": {"type": "Polygon", "coordinates": [[[100, 0], [110, 0], [110, 10], [100, 10], [100, 0]]]}}
+]}
