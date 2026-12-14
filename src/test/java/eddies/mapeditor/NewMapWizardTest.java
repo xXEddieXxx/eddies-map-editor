@@ -643,6 +643,7 @@ final class NewMapWizardTest {
   @DisplayName("Base map: a year chosen just before another start or closing is not loaded")
   @Test
   void baseMapYearNotLoadedForAnotherStart() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the dialog's frame needs a screen");
     // given two wizards, each with a year just chosen, one in a dialog
     final NewMapWizard toBlank = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
     final NewMapWizard toClose = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
