@@ -192,6 +192,79 @@ final class TurnOrderEditorTest {
     assertThat(givenIndex(project.game(), "germansPolitics")).as("one undo for the band").isEqualTo(first);
   }
 
+  @DisplayName("A moved band moves its nation in the player list too, which the game's setup shows")
+  @Test
+  void movesNationInPlayerList(@TempDir final Path folder) {
+    // given
+    final MapProject project = givenG40Project(folder);
+    final TurnOrderEditor editor = new TurnOrderEditor(project);
+    final JTable table = givenAll(editor.page(), JTable.class).findFirst().orElseThrow();
+    final List<String> before = MapXml.nations(project.game());
+    table.changeSelection(givenHeaders(table).indexOf("▸ Germans (9)"), 1, false, false);
+
+    // when
+    givenAll(editor.page(), JButton.class)
+        .filter(b -> "▼".equals(b.getText()))
+        .findFirst()
+        .orElseThrow()
+        .doClick();
+    final List<String> moved = MapXml.nations(project.game());
+    project.undo();
+
+    // then
+    assertThat(moved)
+        .as("Germans now after Russians, the others in their places, also those without a turn")
+        .containsExactly(
+            "Russians",
+            "Germans",
+            "Japanese",
+            "British",
+            "UK_Pacific",
+            "ANZAC",
+            "Italians",
+            "Americans",
+            "Chinese",
+            "French",
+            "Dutch",
+            "Neutral_Axis",
+            "Neutral_Allies",
+            "Neutral_True");
+    assertThat(MapXml.nations(project.game()))
+        .as("one undo brings the list back")
+        .isEqualTo(before);
+  }
+
+  @DisplayName("A move that changes no nation's turn keeps a player list in its own order")
+  @Test
+  void keepsPlayerListOrder(@TempDir final Path folder) {
+    // given
+    final MapProject project = givenG40Project(folder);
+    project.edit(g -> RulesXml.withNationsInOrder(g, List.of("Russians", "Germans")));
+    final List<String> before = MapXml.nations(project.game());
+    final TurnOrderEditor editor = new TurnOrderEditor(project);
+    final JTable table = givenAll(editor.page(), JTable.class).findFirst().orElseThrow();
+    final List<String> headers = givenHeaders(table);
+    final String bids =
+        headers.stream().filter(h -> h.startsWith("▸ Bids")).findFirst().orElseThrow();
+    table.changeSelection(headers.indexOf(bids), 1, false, false);
+
+    // when
+    givenAll(editor.page(), JButton.class)
+        .filter(b -> "▼".equals(b.getText()))
+        .findFirst()
+        .orElseThrow()
+        .doClick();
+
+    // then
+    assertThat(RulesXml.steps(project.game()))
+        .as("the bids moved behind the Germans' turn")
+        .isNotEqualTo(RulesXml.steps(GameRulesXmlTest.givenG40()));
+    assertThat(MapXml.nations(project.game()))
+        .as("a list in its own order stays, Russians before Germans")
+        .isEqualTo(before)
+        .startsWith("Russians", "Germans");
+  }
+
   @DisplayName("With a band chosen ▼ moves all its steps behind the next band, as one undo step")
   @Test
   void movesWholeBand(@TempDir final Path folder) {

@@ -493,7 +493,7 @@ final class TurnOrderEditor implements Editor {
       final int from = selected;
       selected = to;
       revealing = true;
-      project.edit(g -> RulesXml.withStepMoved(g, from, to));
+      project.edit(g -> inTurnOrder(g, RulesXml.withStepMoved(g, from, to)));
     }
   }
 
@@ -512,7 +512,26 @@ final class TurnOrderEditor implements Editor {
     // before the band above it; or behind the band below, which moves up by this band's size
     final int to = by < 0 ? bands.get(at - 1).first() : band.first() + bands.get(at + 1).size();
     selectedBand = to;
-    project.edit(g -> RulesXml.withStepsMoved(g, band.first(), band.size(), to));
+    project.edit(g -> inTurnOrder(g, RulesXml.withStepsMoved(g, band.first(), band.size(), to)));
+  }
+
+  /**
+   * The moved game with its nations listed in the order of their turns, as the setup shows them;
+   * as it is when the move changed no nation's turn, so a list in another order stays.
+   */
+  private static Game inTurnOrder(final Game was, final Game moved) {
+    final List<String> turns = turns(moved);
+    return turns.equals(turns(was)) ? moved : RulesXml.withNationsInOrder(moved, turns);
+  }
+
+  private static List<String> turns(final Game game) {
+    final List<String> nations = MapXml.nations(game);
+    return rows(game).stream()
+        .filter(r -> r.step().isEmpty())
+        .map(Row::band)
+        .filter(nations::contains)
+        .distinct()
+        .toList();
   }
 
   private void selectRow() {

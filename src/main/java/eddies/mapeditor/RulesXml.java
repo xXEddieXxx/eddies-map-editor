@@ -142,6 +142,32 @@ class RulesXml {
     return withSteps(game, steps);
   }
 
+  /**
+   * The game with the nations of turns listed in that order, as the game's setup lists them;
+   * the other nations keep their places.
+   */
+  static Game withNationsInOrder(final Game game, final List<String> turns) {
+    final List<Player> players =
+        Optional.ofNullable(game.getPlayerList()).map(PlayerList::getPlayers).orElse(List.of());
+    final List<Player> taking =
+        turns.stream()
+            .distinct()
+            .flatMap(n -> players.stream().filter(p -> n.equals(p.getName())))
+            .toList();
+    final List<Player> ordered = new ArrayList<>(players);
+    int next = 0;
+    for (int i = 0; i < ordered.size(); i++) {
+      if (taking.contains(ordered.get(i))) {
+        ordered.set(i, taking.get(next++));
+      }
+    }
+    return ordered.equals(players)
+        ? game
+        : game.toBuilder()
+            .playerList(game.getPlayerList().toBuilder().players(ordered).build())
+            .build();
+  }
+
   /** The game with the step at the index replaced, eg by one with another nation. */
   static Game withStep(final Game game, final int index, final Step step) {
     final List<Step> steps = new ArrayList<>(steps(game));

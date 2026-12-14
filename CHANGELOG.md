@@ -3,6 +3,16 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
+## 0.3.5
+
+### Fixed
+
+- **An objective's text follows its PUs.** Changing *PUs each round* in Objectives now changes
+  the number before "PUs" in its text too, eg `<b>10 PUS</b>` to `<b>5 PUS</b>`, so the
+  game's Objectives tab no longer shows the old number.
+- **The game's setup lists the nations in their new turn order.** Moving a nation's turn in
+  Turn order now moves it in the player list too; nations without a turn keep their places.
+
 ## 0.3.4
 
 ### Added

@@ -535,4 +535,36 @@ final class RulesXmlTest {
         .as("nothing to take out: the same game")
         .isSameAs(g40);
   }
+
+  @Test
+  @DisplayName("Nations in turn order take the places of those nations; the others keep theirs")
+  void ordersNations() {
+    // given
+    final Game g40 = GameRulesXmlTest.givenG40();
+
+    // when
+    final List<String> swapped =
+        MapXml.nations(RulesXml.withNationsInOrder(g40, List.of("Italians", "Germans")));
+    final Game same = RulesXml.withNationsInOrder(g40, List.of("Germans", "Russians", "Bids"));
+
+    // then
+    assertThat(swapped)
+        .as("Italians in Germans' place and back, the nations between where they were")
+        .containsExactly(
+            "Italians",
+            "Russians",
+            "Japanese",
+            "British",
+            "UK_Pacific",
+            "ANZAC",
+            "Germans",
+            "Americans",
+            "Chinese",
+            "French",
+            "Dutch",
+            "Neutral_Axis",
+            "Neutral_Allies",
+            "Neutral_True");
+    assertThat(same).as("in that order already, the same game").isSameAs(g40);
+  }
 }
