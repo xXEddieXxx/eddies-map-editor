@@ -442,6 +442,7 @@ final class SvgDataTest {
         .as("laid onto each other's lines as a file's")
         .isEqualTo(GeoData.Source.FILE);
     assertThat(request.fit().projection()).as("flat").isEqualTo(Projection.EQUIRECTANGULAR);
+    assertThat(request.seaNames()).as("a flat picture has no seas of the world").isEmpty();
     assertThat(GeoData.drawing(request.countries(), request.fit()).countries())
         .as("every shape on the sheet")
         .hasSize(3)

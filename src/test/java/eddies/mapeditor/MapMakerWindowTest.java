@@ -68,6 +68,49 @@ final class MapMakerWindowTest {
         .containsExactly("not checked", "", "checking…", "");
   }
 
+  @DisplayName("Beside the save state: a resize or a relief in the background, before Check's note")
+  @Test
+  void busyNoteBesideTheSaveState() {
+    // given
+    final MapProject resizing = MapProject.newEmpty();
+    resizing.setResizing(true);
+    final MapProject making = MapProject.newEmpty();
+    making.setMakingRelief(true);
+
+    // when
+    final List<Optional<String>> notes =
+        List.of(
+            MapMakerWindow.busyNote(MapProject.newEmpty()),
+            MapMakerWindow.busyNote(resizing),
+            MapMakerWindow.busyNote(making));
+
+    // then
+    assertThat(notes)
+        .as("in every tool, also those without the map or the tool that started it")
+        .containsExactly(
+            Optional.empty(), Optional.of("resizing the map…"), Optional.of("making the relief…"));
+  }
+
+  @DisplayName("The map's size beside its name, as the editor draws it; none before a picture")
+  @Test
+  void sizeBesideTheName() {
+    // given
+    final MapProject pictured = MapProject.newEmpty();
+    final BufferedImage picture = MapPictureTest.givenPicture();
+    pictured.loadPicture(picture, MapPicture.detect(picture));
+
+    // when
+    final List<Optional<String>> notes =
+        List.of(
+            MapMakerWindow.sizeNote(MapProject.newEmpty().getFiles()),
+            MapMakerWindow.sizeNote(pictured.getFiles()));
+
+    // then
+    assertThat(notes)
+        .as("width × height in pixels")
+        .containsExactly(Optional.empty(), Optional.of("400 × 300 px"));
+  }
+
   @DisplayName("One primary in the header: Save with changes, then Check, then Play")
   @Test
   void primaryIsWhatComesNext() {

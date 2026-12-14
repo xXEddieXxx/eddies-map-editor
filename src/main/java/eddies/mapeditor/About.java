@@ -138,7 +138,7 @@ final class About {
         text(
             "Free software under the <b>GNU General Public License, version 3</b>. It brings"
                 + " RSyntaxTextArea along (BSD 3-Clause licence); TripleA's own parts come with"
-                + " the TripleA it runs with. Country borders: Natural Earth, public domain;"
+                + " the TripleA it runs with. Country borders and seas: Natural Earth, public domain;"
                 + " the world in a year of history: historical-basemaps, GPL 3."
                 + " The drawing tools' icons: Lucide, ISC licence.",
             WIDTH - 2 * Theme.GAP_L));

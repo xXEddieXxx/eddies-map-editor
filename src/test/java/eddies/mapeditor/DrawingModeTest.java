@@ -310,13 +310,22 @@ final class DrawingModeTest {
     assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
     // given Draw a map's base map of Europe on a sheet 800 px wide, made
     final NewMapWizard wizard = NewMapWizard.toDraw(folder, made -> {});
+    // no net, so its seas are not loaded
+    wizard.baseMaps =
+        new BaseMaps(
+            folder.resolve("Base maps"),
+            url -> {
+              throw new java.io.IOException("no connection to the net");
+            },
+            1_000_000,
+            java.time.Duration.ofSeconds(10));
     wizard.countries.join();
     final AtomicReference<MapProject.NewMap> made = new AtomicReference<>();
     SwingUtilities.invokeAndWait(
         () -> {
           wizard.name.setText("Europe");
-          wizard.sheetWidth.setText("800");
           wizard.baseMap.doClick();
+          wizard.sheetWidth.setText("800");
         });
     made.set(wizard.making().call());
     final List<MapFiles.NameHint> before = made.get().project().getFiles().nameHints();
@@ -616,6 +625,42 @@ final class DrawingModeTest {
     assertThat(shown)
         .as("Draw stays for the links, also to Territories, and Alt+3 and Alt+2: Draw is alone")
         .containsExactly("Draw", "Draw", "Draw", "Draw");
+  }
+
+  @DisplayName(
+      "While drawing, the header shows the map's size beside its name, and a relief Draw's Create"
+          + " relief makes in the background, though Map look is not shown")
+  @Test
+  void headerShowsSizeAndReliefWhileDrawing() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the window needs a screen");
+    // given
+    final MapProject project = givenDrawnSheet("Sized");
+
+    // when
+    final List<String> before = new ArrayList<>();
+    final List<String> making = new ArrayList<>();
+    onWindow(
+        window -> {
+          window.showProject(project);
+          before.addAll(shownLabels(window));
+          project.setMakingRelief(true);
+          making.addAll(shownLabels(window));
+          project.setMakingRelief(false);
+        });
+
+    // then
+    assertThat(before)
+        .as("the size beside the name; a drawing is not checked yet")
+        .contains("300 × 200 px")
+        .noneMatch(text -> text.contains("not checked"));
+    assertThat(making).as("the relief is being made").contains(" · making the relief…");
+  }
+
+  private static List<String> shownLabels(final MapMakerWindow window) {
+    return labels(window.getContentPane())
+        .filter(l -> visibleUpTo(l, window.getContentPane()))
+        .map(JLabel::getText)
+        .toList();
   }
 
   /** As Draw a map makes it: a blank sheet, its draw/ folder made by drawing mode. */

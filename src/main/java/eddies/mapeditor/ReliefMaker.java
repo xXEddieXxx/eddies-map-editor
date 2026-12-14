@@ -260,14 +260,20 @@ final class ReliefMaker {
             area.width, area.height, BufferedImage.TYPE_BYTE_INDEXED, colors);
     final Graphics2D g = kinds.createGraphics();
     g.translate(-area.x, -area.y);
+    // without the territories inside, so a sea zone inside a land's outline, eg a lake, is water
+    // only those in the area: filled looks at every outline, too slow for all of a big map
+    final List<String> inArea =
+        polygons.keySet().stream().filter(t -> meets(polygons.get(t), area)).toList();
     g.setColor(new Color(255, 255, 255));
-    polygons.forEach((t, shapes) -> fillIf(g, shapes, water.contains(t)));
+    inArea.stream().filter(water::contains).forEach(t -> g.fill(MapFiles.filled(polygons, t)));
     g.setColor(new Color(128, 128, 128));
-    polygons.forEach((t, shapes) -> fillIf(g, shapes, !water.contains(t)));
+    inArea.stream()
+        .filter(t -> !water.contains(t))
+        .forEach(t -> g.fill(MapFiles.filled(polygons, t)));
     g.setColor(Color.BLACK);
-    polygons.entrySet().stream()
-        .filter(e -> !water.contains(e.getKey()))
-        .flatMap(e -> e.getValue().stream())
+    inArea.stream()
+        .filter(t -> !water.contains(t))
+        .flatMap(t -> polygons.get(t).stream())
         .forEach(g::drawPolygon);
     g.dispose();
     return ((DataBufferByte) kinds.getRaster().getDataBuffer()).getData();
@@ -312,24 +318,24 @@ final class ReliefMaker {
     g.translate(-area.x, -area.y);
     for (final String territory : textured) {
       final int fill = fillOf.applyAsInt(territory);
-      if (fill >= 0) {
+      if (fill >= 0 && meets(polygons.getOrDefault(territory, List.of()), area)) {
         g.setColor(new Color(fill + 1, 0, 0));
-        polygons.get(territory).forEach(g::fill);
+        g.fill(MapFiles.filled(polygons, territory));
       }
     }
     g.dispose();
     return ((DataBufferByte) index.getRaster().getDataBuffer()).getData();
   }
 
+  private static boolean meets(final List<Polygon> outlines, final Rectangle area) {
+    // a pixel wider, as an outline's line is drawn on the pixels of its right and lower edge
+    final Rectangle near = new Rectangle(area.x - 1, area.y - 1, area.width + 2, area.height + 2);
+    return outlines.stream().anyMatch(outline -> outline.getBounds().intersects(near));
+  }
+
   private static int[] pixels(final BufferedImage picture) {
     final int width = picture.getWidth();
     return picture.getRGB(0, 0, width, picture.getHeight(), null, 0, width);
-  }
-
-  private static void fillIf(final Graphics2D g, final List<Polygon> shapes, final boolean fill) {
-    if (fill) {
-      shapes.forEach(g::fill);
-    }
   }
 
   /** How far each pixel is from the nearest pixel of the kind. */

@@ -1161,6 +1161,46 @@ final class MapViewTest {
     return all(map).filter(kind::isInstance).map(kind::cast).findFirst().orElseThrow();
   }
 
+  @DisplayName(
+      "Zoomed out, the legend tells how many names the Game view leaves out; none at 100 % or in"
+          + " another view")
+  @Test
+  void legendTellsHiddenNames() throws Exception {
+    // given
+    final List<List<String>> told = new ArrayList<>();
+    final List<Integer> hidden = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap();
+          map.useFor(MapMode.GAME, new JPanel(), territory -> {});
+          map.setSize(1200, 900);
+          layOut(map);
+          final MapCanvas canvas = find(map, MapCanvas.class);
+          for (final double zoom : new double[] {0.1, 1}) {
+            canvas.zoomBy(zoom / canvas.getZoom());
+            told.add(hiddenTold(map));
+          }
+          canvas.zoomBy(0.1 / canvas.getZoom());
+          hidden.add(canvas.hiddenNames());
+          chooseView(map, MapMode.OWNERS);
+          told.add(hiddenTold(map));
+        });
+
+    // then
+    assertThat(told.get(0))
+        .as("at 10 % no name fits its territory: the legend says how many are hidden")
+        .containsExactly(hidden.getFirst() + " names hidden · zoom in");
+    assertThat(hidden.getFirst()).as("some are").isPositive();
+    assertThat(told.get(1)).as("at 100 % the game's own names all show").isEmpty();
+    assertThat(told.get(2)).as("the Owners view shows no names").isEmpty();
+  }
+
+  private static List<String> hiddenTold(final MapView map) {
+    return titles(map).stream().filter(text -> text != null && text.contains("hidden")).toList();
+  }
+
   @DisplayName("A view chosen above the map shows on the map and in the legend")
   @Test
   void viewChosenInLegendShows() throws Exception {

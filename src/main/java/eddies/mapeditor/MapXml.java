@@ -180,6 +180,14 @@ class MapXml {
         .build();
   }
 
+  /** The names of the sea zones, for many territories asked at once. */
+  static Set<String> waterTerritories(final Game game) {
+    return territoryElements(game).stream()
+        .filter(t -> Boolean.TRUE.equals(t.getWater()))
+        .map(Territory::getName)
+        .collect(Collectors.toUnmodifiableSet());
+  }
+
   static boolean isWater(final Game game, final String territory) {
     return territoryElements(game).stream()
         .anyMatch(t -> t.getName().equals(territory) && Boolean.TRUE.equals(t.getWater()));

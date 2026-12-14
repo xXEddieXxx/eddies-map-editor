@@ -54,6 +54,8 @@ final class Textures {
           "Rock",
           "Ice",
           "Sand");
+  /** The premade fills for the sea; the other premade ones are for land. */
+  static final List<String> SEA = List.of("Open sea", "Coastal sea");
   /** The premade fills that cover the owner's color: ground, not strokes. */
   static final List<String> COVERING = List.of("Rock", "Ice", "Sand");
   static final int SIZE = 256;

@@ -23,6 +23,7 @@ import java.awt.Window;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.geom.AffineTransform;
+import java.awt.geom.Point2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
@@ -66,6 +67,7 @@ import javax.swing.Timer;
 import javax.swing.TransferHandler;
 import javax.swing.WindowConstants;
 import lombok.extern.slf4j.Slf4j;
+import eddies.mapeditor.MakerIcon.Glyph;
 import eddies.mapeditor.MapPicture.DetectedMap;
 import eddies.mapeditor.MapPicture.DetectedTerritory;
 import eddies.mapeditor.MapProject.NewMap;
@@ -101,6 +103,8 @@ final class NewMapWizard extends JPanel {
   // a side at most, room for real maps (up to 29755 px wide); the area is what memory has room
   // for, MapFiles.whyNoRoomForSheet, and 40000 x 40000 stays under Java's largest array
   static final int SHEET_MAX = 40_000;
+  // Draw a map's dialog, its start step's choices above the picture's drop zone
+  static final Dimension DRAW_DIALOG = new Dimension(680, 720);
   private static final Dimension DROP_ZONE = new Dimension(560, 260);
   private static final int NAME_WIDTH = 360;
   private static final List<String> PICTURE_ENDINGS = List.of("png", "jpg", "jpeg", "gif");
@@ -157,6 +161,16 @@ final class NewMapWizard extends JPanel {
   private Optional<String> sheetTooBig = Optional.empty();
   // a sheet allowed whatever the memory, but whose territories Done may lack the room to make
   final JLabel sheetNote = Theme.newSecondaryLabel(" ");
+  // a base map's width and height kept in its area's shape: a side typed sets the other
+  final JToggleButton keepShape = new JToggleButton(MakerIcon.small(Glyph.UNLOCK), true);
+  // where the size suggested for a grid or a base map comes from
+  final JLabel sizeHint = Theme.newSecondaryLabel(" ");
+  // while one side is set to follow the other, so that one does not follow back
+  private boolean following;
+  // whether Grid was the start chosen last, so choosing it again suggests no other sheet
+  private boolean gridShown;
+  // whether the footer says what Create waits for, so it is cleared once it waits no more
+  private boolean waitingShown;
   // the base map's area, a preset, and the countries or regions of the borders chosen in it
   private GeoData.Preset area = GeoData.Preset.EUROPE;
   private List<GeoData.Country> inArea = List.of();
@@ -302,8 +316,7 @@ final class NewMapWizard extends JPanel {
     dialog.setContentPane(wizard);
     dialog.getRootPane().setDefaultButton(wizard.next);
     dialog.setMinimumSize(new Dimension(560, 480));
-    // the start step's choices above the picture's drop zone
-    dialog.setSize(wizard.drawing() ? 680 : 640, wizard.drawing() ? 720 : 560);
+    dialog.setSize(wizard.drawing() ? DRAW_DIALOG : new Dimension(640, 560));
     dialog.setLocationRelativeTo(owner);
     dialog.setVisible(true);
   }
@@ -439,8 +452,16 @@ final class NewMapWizard extends JPanel {
       spaced(choices, start);
     }
     for (final JTextField side : List.of(sheetWidth, sheetHeight)) {
-      OnTyping.attach(side, this::checkSheet);
+      OnTyping.attach(side, () -> sideTyped(side));
     }
+    keepShape.setSelectedIcon(MakerIcon.small(Glyph.LOCK));
+    keepShape.putClientProperty(
+        FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
+    // closed and open alike a bare icon, as Game options' lock
+    keepShape.setContentAreaFilled(false);
+    keepShape.setToolTipText("Keep the area's shape: a side typed sets the other");
+    keepShape.getAccessibleContext().setAccessibleName("Keep the area's shape");
+    keepShape.addActionListener(e -> sideTyped(sheetWidth));
     final JPanel size =
         spaced(
             new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)),
@@ -448,12 +469,14 @@ final class NewMapWizard extends JPanel {
             sheetWidth,
             labelFor("Height", sheetHeight),
             sheetHeight,
-            Theme.newSecondaryLabel("pixels"));
+            Theme.newSecondaryLabel("pixels"),
+            keepShape);
     final JPanel sheet = new JPanel();
     sheet.setLayout(new BoxLayout(sheet, BoxLayout.Y_AXIS));
     for (final JComponent part :
         List.of(
             size,
+            sizeHint,
             widthError,
             heightError,
             sheetNote,
@@ -619,11 +642,9 @@ final class NewMapWizard extends JPanel {
   }
 
   /**
-   * The base map's area: its countries found, the sheet's height made to fit its shape at the
-   * width typed (the width made smaller when the height would pass the most a side may be), both
-   * rounded to {@value #ROUNDED} px. While the borders are still read or loaded, it says so and
-   * follows once they are, unless other borders were chosen meanwhile; not loaded, it says why,
-   * with Try again.
+   * The base map's area: its countries found, the sheet suggested for them in the area's shape.
+   * While the borders are still read or loaded, it says so and follows once they are, unless
+   * other borders were chosen meanwhile; not loaded, it says why, with Try again.
    */
   void useArea(final GeoData.Preset chosen) {
     area = chosen;
@@ -650,16 +671,105 @@ final class NewMapWizard extends JPanel {
       return;
     }
     inArea = GeoData.in(waited.join(), chosen.extent);
-    final double shape = shapeOf(chosen);
-    int width = side(sheetWidth).orElse(1600);
-    int height = (int) Math.round(width / shape);
-    if (height > SHEET_MAX) {
-      height = SHEET_MAX;
-      width = (int) Math.round(height * shape);
-    }
-    sheetWidth.setText(String.valueOf(rounded(width)));
-    sheetHeight.setText(String.valueOf(rounded(height)));
+    suggestSheet(inArea.size(), shapeOf(chosen));
     showBaseMap();
+  }
+
+  /**
+   * A sheet with room for the territories, about {@value #TERRITORY_SIDE} px a side each, in this
+   * shape (width over height), said below the fields; a suggestion to change as one likes.
+   */
+  private void suggestSheet(final int territories, final double shape) {
+    suggestSheet(territories, suggestedSheet(territories, shape));
+  }
+
+  private void suggestSheet(final int territories, final Dimension suggested) {
+    following = true;
+    try {
+      sheetWidth.setText(String.valueOf(suggested.width));
+      sheetHeight.setText(String.valueOf(suggested.height));
+    } finally {
+      following = false;
+    }
+    checkSheet();
+    sizeHint.setText(
+        noteHtml(
+            "Suggested for "
+                + SearchList.count(territories, territories, "territory", "territories")
+                + ": about "
+                + TERRITORY_SIDE
+                + " × "
+                + TERRITORY_SIDE
+                + " px each, room for 3 × 3 units."));
+  }
+
+  // a map maker's rule of thumb (#102): 3 x 3 units of about 48 px, rounded up
+  static final int TERRITORY_SIDE = 200;
+
+  /**
+   * About {@value #TERRITORY_SIDE} × {@value #TERRITORY_SIDE} px for each territory, in the shape,
+   * within a side's limits and no bigger than a sheet allowed whatever the memory.
+   */
+  static Dimension suggestedSheet(final int territories, final double shape) {
+    final Point2D.Double sides = sides(territories, shape);
+    return new Dimension(roundedDown(sides.x), roundedDown(sides.y));
+  }
+
+  /**
+   * Like {@link #suggestedSheet} with sides of whole {@value #TERRITORY_SIDE} px cells, so a grid
+   * of squares counted on it gives the same count and, suggested again, the same sheet.
+   */
+  static Dimension suggestedGrid(final int cells, final double shape) {
+    final Point2D.Double sides = sides(cells, shape);
+    final Dimension sheet =
+        new Dimension(
+            (int) Math.max(1, Math.round(sides.x / TERRITORY_SIDE)) * TERRITORY_SIDE,
+            (int) Math.max(1, Math.round(sides.y / TERRITORY_SIDE)) * TERRITORY_SIDE);
+    // rounded up past the allowed: down instead
+    return (double) sheet.width * sheet.height > MapFiles.HELD_PICTURE_FLOOR
+            || Math.max(sheet.width, sheet.height) > SHEET_MAX
+        ? suggestedSheet(cells, shape)
+        : sheet;
+  }
+
+  // the sheet's width and height for the territories in the shape, not yet rounded
+  private static Point2D.Double sides(final int territories, final double shape) {
+    final double area =
+        Math.min(
+            (double) territories * TERRITORY_SIDE * TERRITORY_SIDE, MapFiles.HELD_PICTURE_FLOOR);
+    final double width = Math.sqrt(area * shape);
+    final double height = width / shape;
+    // a side past the most: both smaller, the shape kept
+    final double scale = Math.min(1, SHEET_MAX / Math.max(width, height));
+    return new Point2D.Double(width * scale, height * scale);
+  }
+
+  // down, so the area stays within the allowed
+  private static int roundedDown(final double pixels) {
+    return Math.clamp((long) (pixels / ROUNDED) * ROUNDED, SHEET_MIN, SHEET_MAX);
+  }
+
+  /**
+   * A side typed: with the base map's shape kept, the other follows it, rounded to {@value
+   * #ROUNDED} px; then the sheet is checked.
+   */
+  private void sideTyped(final JTextField typed) {
+    if (!following && baseMap.isSelected() && keepShape.isSelected()) {
+      final boolean wide = typed == sheetWidth;
+      side(typed)
+          .ifPresent(
+              pixels -> {
+                final double other = wide ? pixels / shapeOf(area) : pixels * shapeOf(area);
+                following = true;
+                try {
+                  (wide ? sheetHeight : sheetWidth)
+                      .setText(String.valueOf(rounded((int) Math.round(other))));
+                } finally {
+                  following = false;
+                }
+              });
+    }
+    checkSheet();
   }
 
   // whether the countries listed are those of the area, so a late read does not redo them
@@ -740,6 +850,7 @@ final class NewMapWizard extends JPanel {
     private static final int MOST_WIDE = 600;
     private static final int MOST_HIGH = 300;
     private static final int LEAST_WIDE = MOST_WIDE - 40;
+    private static final int LEAST_HIGH = MOST_HIGH - 110;
 
     @Override
     public Dimension getPreferredSize() {
@@ -751,11 +862,12 @@ final class NewMapWizard extends JPanel {
       return getPreferredSize();
     }
 
-    // the start step's page is taller than the dialog, as its picture card counts too, so its
-    // layout gives each part its least size: this one's is still the card's width at most
+    // the start step's page is taller than the dialog, so its layout gives each part its least
+    // size: low enough that the page, with the year's row, fits the dialog and the line below
+    // stays in view (#112), and still the card's width at most
     @Override
     public Dimension getMinimumSize() {
-      return sheetIn(new Dimension(LEAST_WIDE, MOST_HIGH - 55));
+      return sheetIn(new Dimension(LEAST_WIDE, LEAST_HIGH));
     }
 
     /** The whole sheet, the area fitted into it as Create makes it, in the room it has. */
@@ -786,7 +898,8 @@ final class NewMapWizard extends JPanel {
         inArea,
         GeoData.Fit.of(area.extent, area.projection, sheet),
         Set.of(GeoData.Part.LAND, GeoData.Part.TERRITORIES),
-        GeoData.Source.BUILT_IN);
+        GeoData.Source.BUILT_IN,
+        Optional.of(baseMaps));
   }
 
   private static JLabel labelFor(final String text, final JComponent field) {
@@ -802,9 +915,27 @@ final class NewMapWizard extends JPanel {
 
   /**
    * A start chosen; Base map again with a year in the box other than the one listed, eg chosen
-   * just before another start, loads the year the box shows.
+   * just before another start, loads the year the box shows. Grid, newly chosen, suggests a sheet
+   * for about as many cells as it has, {@value #TERRITORY_SIDE} px wide; chosen again it keeps
+   * the size and cell width typed.
    */
   private void startPicked() {
+    if (grid.isSelected() && !gridShown) {
+      // a size not valid has no cells to count: no hint, not the base map's
+      sizeHint.setText(" ");
+      sheetSize()
+          .ifPresent(
+              sheet -> {
+                final GridChoice.Request cells = gridChoice.request();
+                final int count =
+                    TerritoryGrid.shape(
+                            sheet, cells.pattern(), cells.cellWidth(), GridChoice.MAX_CELLS)
+                        .cells();
+                suggestSheet(count, suggestedGrid(count, sheet.width / (double) sheet.height));
+                gridChoice.setCellWidth(TERRITORY_SIDE);
+              });
+    }
+    gridShown = grid.isSelected();
     if (baseMap.isSelected()
         && year.isSelected()
         && !netSource.equals(Optional.of(yearSource()))) {
@@ -838,6 +969,8 @@ final class NewMapWizard extends JPanel {
     startCards.show(startCard, fromPicture.isSelected() ? "picture" : "sheet");
     gridChoice.content().setVisible(grid.isSelected());
     baseMapCard.setVisible(baseMap.isSelected());
+    keepShape.setVisible(baseMap.isSelected());
+    sizeHint.setVisible(baseMap.isSelected() || grid.isSelected());
     if (baseMap.isSelected() && inArea.isEmpty()) {
       useArea(area);
     }
@@ -874,6 +1007,8 @@ final class NewMapWizard extends JPanel {
         doneMayFail
             .map(why -> noteHtml("Done may run short of memory on a sheet this big. " + why))
             .orElse(" "));
+    // a line only while it warns, so the base map's page fits the dialog
+    sheetNote.setVisible(doneMayFail.isPresent());
     return sheetTooBig.isPresent() || doneMayFail.isPresent();
   }
 
@@ -1063,6 +1198,26 @@ final class NewMapWizard extends JPanel {
               case 1 -> drawing() ? startChosen() : picture != null;
               default -> true;
             });
+    showWaiting();
+  }
+
+  /**
+   * What Create waits for, eg a base map loading, said beside it with the progress bar and as its
+   * tool tip, so a button that is off does not read as one that is missing.
+   */
+  private void showWaiting() {
+    final Optional<String> waiting =
+        step == 1 && drawing() && baseMap.isSelected() && !busy
+            ? yearPause.isRunning()
+                ? Optional.of("Waiting for the year chosen…")
+                : Optional.of(borders()).filter(b -> !b.isDone()).map(this::waitingLine)
+            : Optional.empty();
+    next.setToolTipText(waiting.map(w -> "Create map waits: " + w).orElse(null));
+    if (waiting.isPresent() || waitingShown) {
+      progress.setVisible(waiting.isPresent());
+      showStatus(Theme.Status.TODO, waiting.orElse(" "));
+      waitingShown = waiting.isPresent();
+    }
   }
 
   private void next() {

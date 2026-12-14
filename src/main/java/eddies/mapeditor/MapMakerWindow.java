@@ -144,6 +144,7 @@ public final class MapMakerWindow extends JFrame {
   // the map's name: a menu of its games when it has several, else plain text
   private final JButton mapButton = new JButton();
   private final JLabel mapName = new JLabel();
+  private final JLabel mapSize = Theme.newSecondaryLabel("");
   private final JLabel saveState = new JLabel();
   private final JLabel checkState = Theme.newSecondaryLabel("");
   private final JButton pill = new JButton();
@@ -2170,6 +2171,9 @@ public final class MapMakerWindow extends JFrame {
     naming.add(Box.createHorizontalStrut(Theme.GAP_M));
     naming.add(mapButton);
     naming.add(mapName);
+    naming.add(Box.createHorizontalStrut(Theme.GAP_S));
+    mapSize.setToolTipText("The map's size in pixels; Resize map in Map look changes it");
+    naming.add(mapSize);
     naming.add(Box.createHorizontalStrut(Theme.GAP_M));
     drawingChip.setToolTipText(
         "Drawing a new map. Saved drawings open here again; Done makes the territories.");
@@ -2383,10 +2387,12 @@ public final class MapMakerWindow extends JFrame {
     mapButton.setVisible(gameName.isPresent());
     mapName.setText(title);
     mapName.setVisible(gameName.isEmpty());
+    mapSize.setText(sizeNote(project.getFiles()).orElse(""));
     undoButton.setEnabled(project.canUndo());
     redoButton.setEnabled(project.canRedo());
     final int problems = Optional.ofNullable(home).map(h -> h.problems().size()).orElse(0);
-    final String note = checkNote(problems, check);
+    final Optional<String> busy = busyNote(project);
+    final String note = busy.orElseGet(() -> checkNote(problems, check));
     checkState.setText(note.isEmpty() ? "" : " · " + note);
     saveButton.setVisible(unsaved);
     // while drawing, Done is the one primary; a map without territories is not checked or played
@@ -2397,8 +2403,8 @@ public final class MapMakerWindow extends JFrame {
     drawingChip.setVisible(!normal);
     // on the card's color while drawing, as the toolbar below it: one calm top
     header.setBackground(normal ? UIManager.getColor("Panel.background") : Theme.getCardColor());
-    // a drawing is not checked yet
-    checkState.setVisible(normal);
+    // a drawing is not checked yet, but it says work in the background, eg Draw's Create relief
+    checkState.setVisible(normal || busy.isPresent());
     final Primary primary = primary(project, problems, check);
     style(saveButton, normal && primary == Primary.SAVE);
     style(checkButton, primary == Primary.CHECK);
@@ -2441,6 +2447,29 @@ public final class MapMakerWindow extends JFrame {
     return check == Check.DONE
         ? Optional.of(new Pill("✓ No problems", Status.DONE))
         : Optional.empty();
+  }
+
+  /**
+   * The map's size beside its name, eg "8000 × 12500 px", as the editor draws it ({@link
+   * MapFiles#size}); none before it has a picture or outlines.
+   */
+  static Optional<String> sizeNote(final MapFiles files) {
+    if (!files.hasOutlines() && !files.hasPictureOrRelief()) {
+      return Optional.empty();
+    }
+    final Dimension size = files.size();
+    return Optional.of(size.width + " × " + size.height + " px");
+  }
+
+  /**
+   * Work on the whole map in the background, in grey beside the save state in every tool, also
+   * the ones that do not show the map or the tool that started it, eg Draw's Create relief.
+   */
+  static Optional<String> busyNote(final MapProject project) {
+    if (project.isResizing()) {
+      return Optional.of("resizing the map…");
+    }
+    return project.isMakingRelief() ? Optional.of("making the relief…") : Optional.empty();
   }
 
   /** How far Check is, in grey beside the save state; nothing once the pill says it. */

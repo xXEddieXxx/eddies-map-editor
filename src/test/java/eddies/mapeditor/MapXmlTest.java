@@ -87,6 +87,11 @@ final class MapXmlTest {
     assertThat(MapXml.isCapital(minimap, CAPITAL)).as("its attachment names a capital").isTrue();
     assertThat(MapXml.isVictoryCity(minimap, CAPITAL)).as("its victoryCity is not 0").isTrue();
     assertThat(MapXml.isWater(minimap, "sea zone 1")).as("marked water in the map").isTrue();
+    assertThat(MapXml.waterTerritories(minimap))
+        .as("the sea zones at once, as isWater tells them")
+        .contains("sea zone 1")
+        .doesNotContain(CAPITAL)
+        .allMatch(t -> MapXml.isWater(minimap, t));
     assertThat(MapXml.neighbors(minimap, CAPITAL))
         .as("connections count in both directions")
         .contains(NORTH, "neutral territory 1");

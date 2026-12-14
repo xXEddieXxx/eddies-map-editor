@@ -3,6 +3,57 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
+## 0.3.6
+
+### Added
+
+- **Sea zones named after the seas** (#115). A base map drawn with its borders and names (*A
+  base map…* or Draw a map's **Base map**) also puts the names of the seas of its area on the
+  sea, eg *North Sea* or *Bay of Biscay* (Natural Earth's named seas, public domain, loaded
+  from the net once, about 1.7 MB, and kept). Done names the sea zone holding such a name after
+  it; the others are numbered as before, and every name can still be changed. Without a
+  connection the sea zones are numbered, as before.
+- **Keep a base map's shape** (#111). In *Draw a map* › Base map a lock beside **Width** and
+  **Height**, closed at first, keeps the sheet in the area's shape: a side you type sets the
+  other. Open it to set both apart.
+- **A sheet sized for its territories** (#102). For a base map or a grid, *Draw a map* now
+  suggests a size with about 200 × 200 pixels a territory, room for 3 × 3 units, eg 3200 ×
+  3200 for 256; a grid's cells start 200 pixels wide. The line below the fields says so;
+  change it as you like.
+- **The map's size in the header** (#110). Beside the map's name, eg *8000 × 12500 px*, also
+  while drawing.
+- **A busy sign wherever the work was started** (#109). While the map is resized or the relief
+  is made, the header says so beside the save state, eg *· making the relief…*, in every tool:
+  also in Draw for its *Create relief…* and in Map look for *Resize map…*.
+- **The map with or without its relief** (#116). The map's **View ▾** menu has **Relief** on a
+  map with one: unticked, the map shows its base tiles alone. Only a view: map.properties and
+  Map look's *Show the relief* stay as they are. **Change the relief…** below it opens *Create
+  relief…* in the relief's last look.
+- **The map's parts in groups** (#116). Home's **▸ The map's parts** lists the map folder's
+  files as *Pictures*, *On the map* and *Beside the map*, each with ✓ when it is there and the
+  tool that makes it.
+
+### Fixed
+
+- **Terrain keeps to land or sea** (#108). In Draw, a land texture (eg Forest) no longer paints
+  the sea, and *Open sea* or *Coastal sea* no longer paints land.
+- **Create map no longer looks missing while a base map loads** (#112). Beside it the editor
+  says what it waits for, eg "Loading states and provinces (about 41 MB)…", with a progress
+  bar, and its tool tip says so too; the Base map page fits the dialog, a year's row included.
+- **map.properties' size and the picture's must agree** (#110). When map.width and map.height
+  say another size than the picture (eg edited by hand), the game draws the map cut or with an
+  empty band; Check now says so. **Use the picture's size** in Map look writes the picture's
+  size into map.properties; you can also mark it *Fine as it is*.
+- **A sea inside a land territory gets its relief** (#114). *Create relief* took a sea zone
+  that lies inside one land territory's outline, eg a lake or an inland sea, for land: no
+  surf, no coast shadow and the land's grain over the water. It is sea now, with its waves.
+- **The setup in turn order for an older map.** When the game's setup lists the nations in
+  another order than their turns, eg of a map reordered before 0.3.5, Home says so and Turn
+  order has **Order the setup like the turns**.
+- **Hidden names are told** (#113). Zoomed out, the map leaves out names that would lie over
+  another or are much wider than their territory, so after shrinking the map many seemed
+  gone. They were never lost: the legend below the map now says "12 names hidden · zoom in".
+
 ## 0.3.5
 
 ### Fixed

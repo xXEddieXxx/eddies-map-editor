@@ -3,6 +3,7 @@ package eddies.mapeditor;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Component;
+import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -104,8 +105,11 @@ final class MapViewsBarTest {
   }
 
   private static MapCanvas givenCanvas() {
-    return new MapCanvas(
-        new MapProject(Path.of("minimap.xml"), MapXmlTest.givenMinimap(), MapFiles.none()));
+    return new MapCanvas(givenCanvasProject());
+  }
+
+  private static MapProject givenCanvasProject() {
+    return new MapProject(Path.of("minimap.xml"), MapXmlTest.givenMinimap(), MapFiles.none());
   }
 
   @DisplayName("Below the views, Units at the start switches the Game view's units off and on")
@@ -132,6 +136,65 @@ final class MapViewsBarTest {
     assertThat(shown)
         .as("on at first, off at a click, the menu says so when opened again, on again")
         .containsExactly(true, false, false, true);
+  }
+
+  @DisplayName("On a map with a relief, Relief switches to the base tiles, map.properties unchanged")
+  @Test
+  void switchesTheReliefAsAViewOnly() throws Exception {
+    // given
+    final List<List<String>> menus = new ArrayList<>();
+    final List<Boolean> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          menus.add(menuTexts(new MapViewsBar(MapMode.GAME, mode -> {}, givenCanvas())));
+          final MapProject project = givenProjectWithRelief();
+          final MapCanvas canvas = new MapCanvas(project);
+          final MapViewsBar bar = new MapViewsBar(MapMode.GAME, mode -> {}, canvas);
+          menus.add(menuTexts(bar));
+          final MapFiles before = project.getFiles();
+          reliefSwitch(bar).doClick();
+          seen.add(canvas.showsBaseTilesOnly());
+          seen.add(reliefSwitch(bar).isSelected());
+          seen.add(project.getFiles() == before);
+          reliefSwitch(bar).doClick();
+          seen.add(canvas.showsBaseTilesOnly());
+        });
+
+    // then
+    assertThat(menus.getFirst())
+        .as("a map without a relief has nothing to switch")
+        .doesNotContain("Relief", "Change the relief…");
+    assertThat(menus.get(1))
+        .as("with a relief: the switch and the way to its settings")
+        .contains("Relief", "Change the relief…");
+    assertThat(seen)
+        .as("base tiles, the menu says so, the map's files untouched, the relief again")
+        .containsExactly(true, false, true, false);
+  }
+
+  private static MapProject givenProjectWithRelief() {
+    final MapProject project = givenCanvasProject();
+    project.editFiles(
+        files -> files.withRelief(new BufferedImage(30, 20, BufferedImage.TYPE_INT_ARGB)));
+    return project;
+  }
+
+  private static List<String> menuTexts(final MapViewsBar bar) {
+    return Stream.of(bar.viewsMenu().getComponents())
+        .filter(JMenuItem.class::isInstance)
+        .map(item -> ((JMenuItem) item).getText())
+        .toList();
+  }
+
+  private static JCheckBoxMenuItem reliefSwitch(final MapViewsBar bar) {
+    return Stream.of(bar.viewsMenu().getComponents())
+        .filter(JCheckBoxMenuItem.class::isInstance)
+        .map(JCheckBoxMenuItem.class::cast)
+        .filter(item -> "Relief".equals(item.getText()))
+        .findFirst()
+        .orElseThrow();
   }
 
   private static JCheckBoxMenuItem unitsSwitch(final MapViewsBar bar) {

@@ -84,6 +84,11 @@ territory or undoing Done.
       [historical-basemaps](https://github.com/aourednik/historical-basemaps) (GPL 3) and are
       approximate: check them against a map you trust, and name the project in the notes of a
       map you make from one. The **?** beside Source says the same.
+    - With **borders and names**, the seas of the area get their names too, eg *North Sea* or
+      *Bay of Biscay*, each once, at sea (Natural Earth's named seas, public domain, about
+      1.7 MB, loaded from the net the first time and kept in *Base maps*; not for an SVG file).
+      Done names the sea zone holding such a name after it; the other sea zones are numbered.
+      Without a connection there are no sea names and nothing is said.
     - An **SVG file**, eg a map of the UK's counties drawn in Inkscape: every closed, filled
       shape (path, polygon, rect, circle, ellipse) is a region, where its own and its groups'
       transforms put it, curves as short lines. **Names from** offers *inkscape:label*, *title*
@@ -518,7 +523,8 @@ territory or undoing Done.
        left and **Sea zones (n)** at the right (one under the other in a narrow dialog). Land
        has those without a name on top, as *Territory 1, 2, …*, then the named ones from A to Z:
        type a name over; the field you are in shows its area beside the lists. Sea zones
-       without a name are numbered, as is usual: above their list stands *35 sea zones,
+       named in Draw, eg after a base map's seas, keep that name; those without a name are
+       numbered, as is usual: above their list stands *35 sea zones,
        numbered: Sea Zone 1 to 35*; change *Sea Zone* there, eg to *SZ*, and the list shows
        all of them you did not type over renamed at once. With all land named (*All territories
        are named; the sea zones are numbered.*) there is nothing to fill in: press **Make

@@ -97,7 +97,9 @@ a lesson; it ends with what a playable game needs and what your map has of it.
   countries of an area (Natural Earth's built in; its states and provinces or the world in a
   year of history, 123000 BC to 2012, loaded from the net when chosen; any GeoJSON file, or the
   shapes of an SVG file) as land with their
-  borders as lines and their names, for Done to make territories of. Or copy territories from
+  borders as lines and their names, for Done to make territories of; the seas of the area get
+  their names too (Natural Earth's named seas, loaded once), so Done names a sea zone after
+  the sea it lies in. Or copy territories from
   another TripleA map: *Another TripleA map…* brings their part of its picture, their borders
   and names.
 - Set owners, PUs, capitals and starting units, one territory at a time or with a paint brush.

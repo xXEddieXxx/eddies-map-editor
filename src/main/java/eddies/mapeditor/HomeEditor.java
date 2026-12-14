@@ -38,6 +38,7 @@ import org.triplea.swing.SwingComponents;
 import eddies.mapeditor.MakerIcon.Glyph;
 import eddies.mapeditor.MapChecks.Problem;
 import eddies.mapeditor.MapGuide.Next;
+import eddies.mapeditor.MapGuide.Part;
 import eddies.mapeditor.MapGuide.Step;
 import eddies.mapeditor.MapProject.NewMap;
 import eddies.mapeditor.MapTexts.Kind;
@@ -72,6 +73,7 @@ final class HomeEditor implements Editor {
   private final String stepsFold = foldsOf + "steps";
   private final String toolsFold = foldsOf + "tools";
   private final String fineFold = foldsOf + "fine";
+  private final String partsFold = foldsOf + "parts";
   private final Consumer<String> showTerritory;
   private final Consumer<String> openTool;
   private final Consumer<Step.Id> followStep;
@@ -234,6 +236,7 @@ final class HomeEditor implements Editor {
         Stream.of(
                 unitRoomNote().stream(),
                 MapChecks.randomStartNote(project.game()).stream(),
+                MapChecks.setupOrderNote(project.game()).stream(),
                 MapChecks.notes(project.game()).stream(),
                 pictureNotes.stream())
             .flatMap(s -> s)
@@ -388,9 +391,45 @@ final class HomeEditor implements Editor {
     fillProblems();
     fillNotes(steps);
     fillFine();
-    final JButton files =
-        tertiary("What's in the map folder? See Files.", () -> openTool.accept("Files"));
-    left.row(leftAligned(files, Theme.GAP_L));
+    fillParts();
+  }
+
+  /**
+   * "▸ The map's parts": the map folder's parts in their groups ({@link MapGuide#grouped}), each
+   * with the tool that makes it; the relief's opens Create relief… in its last look.
+   */
+  private void fillParts() {
+    if (!MapGuide.hasAnatomy(project)) {
+      return;
+    }
+    final boolean open = Folds.isOpen(partsFold);
+    left.row((JComponent) Box.createVerticalStrut(Theme.GAP_M));
+    left.row(fold("The map's parts", open, () -> Folds.toggle(partsFold)));
+    if (!open) {
+      return;
+    }
+    // only open: it looks at the disk for each part
+    MapGuide.grouped(MapGuide.anatomy(project))
+        .forEach(
+            (group, inGroup) -> {
+              left.row(leftAligned(Theme.newCapsLabel(group.toString()), Theme.GAP_S));
+              inGroup.forEach(part -> left.row(partRow(part)));
+            });
+  }
+
+  private JComponent partRow(final Part part) {
+    final JLabel name = new JLabel(part.name());
+    name.setToolTipText(part.purpose());
+    final JButton tool =
+        part.name().startsWith("reliefTiles")
+            ? tertiary(
+                part.present() ? "Change the relief…" : "Create relief…",
+                () -> MapMakerWindow.openTool(page, "Map look", MapLookEditor.RELIEF))
+            : Optional.ofNullable(part.tool())
+                .map(title -> tertiary(title, () -> openTool.accept(title)))
+                .orElseGet(() -> tertiary("Files", () -> openTool.accept("Files")));
+    tool.getAccessibleContext().setAccessibleName(tool.getText() + ": " + part.name());
+    return row(mark(part.present() ? Status.DONE : Status.TODO), name, tool);
   }
 
   /** The one main action: the next step, why, and the button that does it. */

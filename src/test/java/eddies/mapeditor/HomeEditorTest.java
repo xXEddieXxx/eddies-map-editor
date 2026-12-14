@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.Point;
+import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -378,6 +380,66 @@ final class HomeEditorTest {
     assertThat(canalsBefore).as("Canals is folded away at first").isFalse();
     assertThat(givenTile(home, "Canals")).as("unfolded").isPresent();
     assertThat(givenTile(home, "Files")).as("the last tool too").isPresent();
+  }
+
+  @DisplayName("The map's parts unfold in three groups, each part's button opening its tool")
+  @Test
+  void partsUnfoldInGroups() throws Exception {
+    // given
+    final MapProject project =
+        MapProject.newMap("Island Wars", MapPictureTest.givenPicture(), List.of("Red"), maps)
+            .project();
+    final HomeEditor home = givenHome(project);
+
+    // when
+    givenAll(home.page(), JButton.class)
+        .filter(b -> b.getText().equals("▸ The map's parts"))
+        .findFirst()
+        .orElseThrow()
+        .doClick();
+    givenAll(home.page(), JButton.class)
+        .filter(b -> "Territories: place.txt".equals(b.getAccessibleContext().getAccessibleName()))
+        .findFirst()
+        .orElseThrow()
+        .doClick();
+
+    // then
+    assertThat(givenAll(home.page(), JLabel.class).map(JLabel::getText))
+        .as("the groups' headings")
+        .contains("Pictures", "On the map", "Beside the map");
+    assertThat(
+            givenAll(home.page(), JButton.class)
+                .map(b -> b.getAccessibleContext().getAccessibleName()))
+        .as("the relief leads to Create relief…, a part without a tool to Files")
+        .contains("Create relief…: reliefTiles", "Files: baseTiles/");
+    assertThat(opened).as("place.txt is made in Territories").containsExactly("Territories");
+  }
+
+  @DisplayName("The map's parts: a saved relief leads to Change the relief…, as the View menu")
+  @Test
+  void partsChangeTheRelief() throws Exception {
+    // given a map with a relief saved
+    final MapProject project =
+        MapProject.newMap("Island Wars", MapPictureTest.givenPicture(), List.of("Red"), maps)
+            .project();
+    final Dimension size = project.getFiles().size();
+    project.setRelief(new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB));
+    project.save();
+    final HomeEditor home = givenHome(project);
+
+    // when
+    givenAll(home.page(), JButton.class)
+        .filter(b -> b.getText().equals("▸ The map's parts"))
+        .findFirst()
+        .orElseThrow()
+        .doClick();
+
+    // then
+    assertThat(
+            givenAll(home.page(), JButton.class)
+                .map(b -> b.getAccessibleContext().getAccessibleName()))
+        .as("the relief's button worded as the View menu's")
+        .contains("Change the relief…: reliefTiles/");
   }
 
   @DisplayName("Without outlines, the overview leads to making territories")

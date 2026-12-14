@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 import lombok.experimental.ExtensionMethod;
@@ -75,6 +76,42 @@ final class MapGuideTest {
         .extracting(Part::name, Part::depth, Part::present)
         .containsExactly(
             tuple("map.yml", 0, true), tuple("map/", 0, true), tuple("polygons.txt", 1, true));
+  }
+
+  @DisplayName("Home's parts stand in three groups: pictures, on the map, beside it; no folders")
+  @Test
+  void groupsTheParts() throws Exception {
+    // given
+    final List<Part> parts = MapGuide.anatomy(givenMapKeepingItsFilesIn("map"));
+
+    // when
+    final Map<MapGuide.Group, List<Part>> groups = MapGuide.grouped(parts);
+
+    // then
+    assertThat(groups.keySet())
+        .as("the three groups in their order")
+        .containsExactly(
+            MapGuide.Group.PICTURES, MapGuide.Group.ON_THE_MAP, MapGuide.Group.BESIDE_THE_MAP);
+    assertThat(groups.get(MapGuide.Group.PICTURES))
+        .as("the tiles, flags and unit pictures")
+        .extracting(part -> part.name().replaceFirst("/$", ""))
+        .contains("baseTiles", "reliefTiles", "flags", "units");
+    assertThat(groups.get(MapGuide.Group.ON_THE_MAP))
+        .as("the outlines and the places")
+        .extracting(Part::name)
+        .containsExactly(
+            "polygons.txt",
+            "centers.txt",
+            "place.txt",
+            "capitols.txt",
+            "vc.txt",
+            "name_place.txt",
+            "pu_place.txt");
+    assertThat(groups.get(MapGuide.Group.BESIDE_THE_MAP))
+        .as("map.yml, the game and map.properties; not the folders map/ and games/ they lie in")
+        .extracting(Part::name)
+        .contains("map.yml", "island_wars.xml", "map.properties")
+        .doesNotContain("map/", "games/");
   }
 
   /** A saved map with all but map.yml moved into the folder, as modern maps keep them. */

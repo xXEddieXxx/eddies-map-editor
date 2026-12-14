@@ -110,7 +110,9 @@ the territories, and a relief picture over it. Everything here goes into map.pro
     - **Load picture…** takes a picture as big as the map as the relief; saving cuts it into
       reliefTiles. "Textures for the relief are painted in Territories ›" opens Territories, where
       Paint → Textures paints them.
-    - **Show the relief** is what the game does unless told not to (map.hasRelief).
+    - **Show the relief** is what the game does unless told not to (map.hasRelief). To look at
+      the map without its relief, untick **Relief** in the map's **View ▾** menu instead: that
+      changes no file.
     - **Blending**: **Mode** and **Strength in %**, how the relief blends over the picture.
     - **Scrolling**: whether the map goes on at the other side, **Around left and right**, **Around
       top and bottom**, **Both** or **Neither**.

@@ -72,6 +72,35 @@ final class ReliefMakerTest {
         .isPositive();
   }
 
+  @DisplayName("A sea zone inside a land territory's outline, eg a lake, is sea: waves, no land")
+  @Test
+  void lakeInsideLandIsSea() {
+    // given one land territory over the whole map with a lake inside its outline (issue #114)
+    final Map<String, List<Polygon>> polygons =
+        Map.of(
+            "Land", List.of(rectangle(0, 0, 200, 150)),
+            "Lake", List.of(rectangle(50, 40, 150, 110)));
+
+    // when
+    final BufferedImage relief =
+        ReliefMaker.make(
+            MAP,
+            polygons,
+            Set.of("Lake"),
+            new ReliefMaker.Look(50, EnumSet.allOf(Touch.class)),
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
+
+    // then
+    assertThat(IntStream.rangeClosed(63, 67).map(x -> alpha(relief, x, 75)).max().orElseThrow())
+        .as("the outer wave 15 pixels off the lake's shore")
+        .isPositive();
+    assertThat(IntStream.rangeClosed(90, 110).map(x -> alpha(relief, x, 75)).max().orElseThrow())
+        .as("the lake's middle has no land's texture")
+        .isZero();
+  }
+
   @DisplayName("A part of the map is drawn as in the whole relief")
   @Test
   void partAsWhole() {

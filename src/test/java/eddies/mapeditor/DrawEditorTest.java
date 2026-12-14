@@ -19,8 +19,10 @@ import java.awt.event.FocusEvent;
 import java.awt.event.HierarchyEvent;
 import java.awt.event.FocusListener;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -3239,6 +3241,140 @@ final class DrawEditorTest {
   }
 
   @DisplayName(
+      "A base map names the seas of its area at sea, the biggest first: Done names the sea zone"
+          + " after the sea it lies in, not \"Sea Zone 1\"")
+  @Test
+  void baseMapNamesSeaZones() throws Exception {
+    // given A and B, North Sea above them, Bay of the Small beside them (all caps in the file),
+    // a sea over A's land, one without a name and one outside the area, from the net
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final List<String> asked = new ArrayList<>();
+    final GeoData.Request request =
+        givenSeaNames(
+            givenGeoRequest(
+                "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+                "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+                GeoData.Source.BUILT_IN),
+            givenNet(
+                url -> {
+                  asked.add(url);
+                  return DrawEditorTest.class.getResourceAsStream("seas.geojson");
+                }));
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
+    final List<MapFiles.NameHint> seas =
+        project.getFiles().nameHints().stream()
+            .filter(h -> h.surface() == MapPicture.Surface.SEA)
+            .toList();
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(asked)
+        .as("Natural Earth's named seas asked for")
+        .containsExactly(BaseMaps.SEAS.url());
+    assertThat(seas)
+        .as("the seas at sea, the biggest first, written as a name")
+        .extracting(MapFiles.NameHint::name)
+        .containsExactly("North Sea", "Bay of the Small");
+    assertThat(seas)
+        .as("each at sea, inside its sea")
+        .allMatch(h -> !isLand(project, h.at().x, h.at().y), "at sea")
+        .first()
+        .matches(h -> h.at().y < 40, "in the North Sea");
+    assertThat(made.choices().added().values().stream().filter(MapPicture.DetectedTerritory::water))
+        .as("the sea zone named after the sea it lies in")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .containsExactly("North Sea");
+  }
+
+  @DisplayName("A base map's sea names come in the territories' step: one undo takes both back")
+  @Test
+  void baseMapSeaNamesInTerritoriesStep() throws Exception {
+    // given A and B with named seas, drawn
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final GeoData.Request request =
+        givenSeaNames(
+            givenGeoRequest(
+                "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+                "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+                GeoData.Source.BUILT_IN),
+            givenNet(url -> DrawEditorTest.class.getResourceAsStream("seas.geojson")));
+    SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
+    final List<MapFiles.NameHint> drawn = project.getFiles().nameHints();
+
+    // when
+    SwingUtilities.invokeAndWait(project::undo);
+
+    // then
+    assertThat(drawn)
+        .as("countries and seas named")
+        .extracting(MapFiles.NameHint::surface)
+        .contains(MapPicture.Surface.LAND, MapPicture.Surface.SEA);
+    assertThat(project.getFiles().nameHints())
+        .as("one undo takes the seas' names back with the countries'")
+        .isEmpty();
+  }
+
+  @DisplayName("A base map without a connection numbers the sea zones as before, and says nothing")
+  @Test
+  void baseMapWithoutNetNumbersSeaZones() throws Exception {
+    // given no connection to the net
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final List<String> told = givenTold(editor);
+    final GeoData.Request request =
+        givenSeaNames(
+            givenGeoRequest(
+                "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+                "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+                GeoData.Source.BUILT_IN),
+            givenNoNet());
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
+    final RedrawChoicesFound made = givenMadeTerritories(project);
+
+    // then
+    assertThat(hintNames(project))
+        .as("the countries' names only")
+        .containsExactlyInAnyOrder("A", "B");
+    assertThat(told).as("nothing said of the seas").noneMatch(t -> t.startsWith("!"));
+    assertThat(made.choices().added().values().stream().filter(MapPicture.DetectedTerritory::water))
+        .as("the sea zone numbered")
+        .extracting(MapPicture.DetectedTerritory::name)
+        .containsExactly("Sea Zone 1");
+  }
+
+  /** Base maps without a connection to the net, so a test never loads its seas. */
+  private BaseMaps givenNoNet() {
+    return givenNet(
+        url -> {
+          throw new IOException("no connection to the net");
+        });
+  }
+
+  /** Base maps of this net, kept in the test's folder. */
+  private BaseMaps givenNet(final BaseMaps.Fetch net) {
+    return new BaseMaps(folder.resolve("Base maps"), net, 1_000_000, Duration.ofSeconds(10));
+  }
+
+  /** The request with the named seas of these base maps. */
+  private static GeoData.Request givenSeaNames(
+      final GeoData.Request request, final BaseMaps seas) {
+    return new GeoData.Request(
+        request.countries(), request.fit(), request.parts(), request.source(), Optional.of(seas));
+  }
+
+  @DisplayName(
       "Draw a map's base map of Europe: Done names every territory after its country, further"
           + " pieces numbered, none \"Territory n\"; drawn again, nothing changes")
   @ParameterizedTest(name = "{0} x {1}")
@@ -3246,10 +3382,13 @@ final class DrawEditorTest {
   void baseMapBecomesTerritories(final int width, final int height) throws Exception {
     // given Draw a map's base map of Europe, made
     final NewMapWizard wizard = NewMapWizard.toDraw(folder, created -> {});
+    wizard.baseMaps = givenNoNet();
     wizard.countries.join();
     wizard.name.setText("Europe");
-    wizard.sheetWidth.setText(String.valueOf(width));
     wizard.baseMap.doClick();
+    // the sheet's own shape, not the area's
+    wizard.keepShape.doClick();
+    wizard.sheetWidth.setText(String.valueOf(width));
     wizard.sheetHeight.setText(String.valueOf(height));
     final MapProject.NewMap made = wizard.making().call();
     final MapProject project = made.project();
@@ -3601,7 +3740,7 @@ final class DrawEditorTest {
 
     // when
     final Optional<Rectangle> region = givenForest(project);
-    final int number = terrainAt(project, 200, 100);
+    final int number = terrainAt(project, 150, 100);
     final String name = project.getFiles().terrainNames().get(number);
     project.undo();
 
@@ -3611,6 +3750,57 @@ final class DrawEditorTest {
     assertThat(name).as("the number's texture").isEqualTo("Forest");
     assertThat(project.getFiles()).as("one undo: before the stroke").isSameAs(island);
     assertThat(project.getFiles().terrain()).as("no terrain then").isEmpty();
+  }
+
+  @DisplayName("In Draw a land texture paints no sea and a sea texture no land (#108)")
+  @Test
+  void terrainKeepsToDrawnLandOrSea() throws Exception {
+    // given
+    final MapProject project = givenBlankSheet();
+    givenIsland(project);
+
+    // when
+    givenForest(project);
+    project.paintTerrain(
+        List.of(new Point(130, 140), new Point(130, 60)), 20, Optional.of("Open sea"));
+
+    // then
+    final Map<Integer, String> names = project.getFiles().terrainNames();
+    assertThat(names.get(terrainAt(project, 150, 100)))
+        .as("forest on the island")
+        .isEqualTo("Forest");
+    assertThat(terrainAt(project, 200, 100)).as("no forest on the sea beside it").isZero();
+    assertThat(names.get(terrainAt(project, 130, 140)))
+        .as("open sea below the island")
+        .isEqualTo("Open sea");
+    assertThat(names.get(terrainAt(project, 130, 100)))
+        .as("the island's forest kept")
+        .isEqualTo("Forest");
+  }
+
+  @DisplayName("Without Draw's land a land texture keeps to the land territories, a sea one off them")
+  @Test
+  void terrainKeepsToLandTerritories() {
+    // given four land territories above a sea zone from y 222 down
+    final MapProject project = MapProject.newEmpty();
+    final BufferedImage picture = MapPictureTest.givenPicture();
+    project.loadPicture(picture, MapPicture.detect(picture));
+
+    // when
+    project.paintTerrain(
+        List.of(new Point(100, 180), new Point(100, 260)), 10, Optional.of("Forest"));
+    project.paintTerrain(
+        List.of(new Point(300, 180), new Point(300, 260)), 10, Optional.of("Coastal sea"));
+
+    // then
+    assertThat(project.getFiles().land()).as("no land of Draw's").isEmpty();
+    final Map<Integer, String> names = project.getFiles().terrainNames();
+    assertThat(names.get(terrainAt(project, 100, 180))).as("forest on land").isEqualTo("Forest");
+    assertThat(terrainAt(project, 100, 260)).as("no forest in the sea zone").isZero();
+    assertThat(names.get(terrainAt(project, 300, 260)))
+        .as("coastal sea in the sea zone")
+        .isEqualTo("Coastal sea");
+    assertThat(terrainAt(project, 300, 180)).as("no coastal sea on land").isZero();
   }
 
   @DisplayName("No terrain takes painted terrain away, and the same texture keeps its number")
@@ -6543,9 +6733,9 @@ final class DrawEditorTest {
     // given Draw a map with a grid of hexagons 100 px wide on 600 x 400
     final NewMapWizard wizard = NewMapWizard.toDraw(folder, created -> {});
     wizard.name.setText("Hexes");
+    wizard.grid.doClick();
     wizard.sheetWidth.setText("600");
     wizard.sheetHeight.setText("400");
-    wizard.grid.doClick();
     wizard.gridChoice.setPattern(TerritoryGrid.Pattern.HEX_ROWS);
     wizard.gridChoice.setCellWidth(100);
 

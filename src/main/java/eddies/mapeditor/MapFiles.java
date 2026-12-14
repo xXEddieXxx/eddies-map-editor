@@ -1315,6 +1315,11 @@ record MapFiles(
    * covered or tinted by the sea, whichever is drawn first. Asked once per change by who draws.
    */
   Shape filled(final String territory) {
+    return filled(polygons, territory);
+  }
+
+  /** The territory's area to fill among these outlines, as {@link #filled(String)}. */
+  static Shape filled(final Map<String, List<Polygon>> polygons, final String territory) {
     final List<Polygon> own = polygons.getOrDefault(territory, List.of());
     final Path2D shape = new Path2D.Float(Path2D.WIND_EVEN_ODD);
     own.forEach(outline -> shape.append(outline, false));
@@ -4506,6 +4511,11 @@ record MapFiles(
         intProperty(HEIGHT).orElse(bounds.y + bounds.height));
   }
 
+  /** The size map.properties gives the map, when it gives both numbers. */
+  Optional<Dimension> sizeInProperties() {
+    return intProperty(WIDTH).flatMap(w -> intProperty(HEIGHT).map(h -> new Dimension(w, h)));
+  }
+
   private Optional<Integer> intProperty(final String name) {
     try {
       return Optional.ofNullable(properties.getProperty(name))
@@ -5053,6 +5063,11 @@ record MapFiles(
     return Optional.of(new TerritoryPicture(cut, bounds.getLocation()));
   }
 
+  /** Whether the map has a relief, loaded or in tiles. */
+  boolean hasRelief() {
+    return relief.isPresent() || reliefTile(0, 0).isPresent();
+  }
+
   /** Whether the map has a picture or a relief, loaded or in tiles. */
   boolean hasPictureOrRelief() {
     return picture.isPresent()
@@ -5209,7 +5224,7 @@ record MapFiles(
    */
   boolean reliefStaysAsItIs() {
     return showsRelief()
-        && (relief.isPresent() || reliefTile(0, 0).isPresent())
+        && hasRelief()
         && (ReliefMaker.Look.of(properties).isEmpty() || drawsInPlace());
   }
 
@@ -5219,7 +5234,7 @@ record MapFiles(
    */
   boolean remakesRelief() {
     return showsRelief()
-        && (relief.isPresent() || reliefTile(0, 0).isPresent())
+        && hasRelief()
         && !drawsInPlace()
         && ReliefMaker.Look.of(properties).isPresent();
   }

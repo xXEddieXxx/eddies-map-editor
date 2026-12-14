@@ -278,6 +278,8 @@ final class MapCanvas extends JComponent {
   private @Nullable Game readableGame;
   private @Nullable MapFiles readableFiles;
   private List<PlacedName> readable = List.of();
+  // how many names readableNames was asked to place, those left out included
+  private int readableWanted;
   // a brush's color: its round tip shows under the mouse and its band in the color
   private Optional<Color> brush = Optional.empty();
   // how far around the mouse a drag pushes borders, shown as a circle there; 0 while none does
@@ -323,6 +325,8 @@ final class MapCanvas extends JComponent {
   private transient Optional<Textures.Terrain> terrain = Optional.empty();
   // while borders are drawn: the picture without the relief, as lines go into the picture alone
   private boolean hidingRelief;
+  // the View menu's base tiles: a view only, map.properties' map.hasRelief stays as it is
+  private boolean baseTilesOnly;
   // what a left drag paints, while a brush is chosen, and the territories its stroke passed
   private transient Optional<Consumer<List<String>>> onStroke = Optional.empty();
   private transient Set<String> stroke = new LinkedHashSet<>();
@@ -1326,9 +1330,31 @@ final class MapCanvas extends JComponent {
     }
   }
 
+  /** Whether the map has a relief the game draws, so the View menu offers to leave it out. */
+  boolean hasRelief() {
+    return project.getFiles().hasRelief() && project.getFiles().showsRelief();
+  }
+
+  boolean showsBaseTilesOnly() {
+    return baseTilesOnly;
+  }
+
+  /** Shows the base tiles without the relief, until {@link #showReliefTiles}. */
+  void showBaseTilesOnly() {
+    baseTilesOnly = true;
+    changes++;
+    repaint();
+  }
+
+  void showReliefTiles() {
+    baseTilesOnly = false;
+    changes++;
+    repaint();
+  }
+
   /** Whether the relief is drawn over the picture: as the game does, unless hidden. */
   private boolean drawsRelief() {
-    return !hidingRelief && project.getFiles().showsRelief();
+    return !hidingRelief && !baseTilesOnly && project.getFiles().showsRelief();
   }
 
   /**
@@ -2093,8 +2119,21 @@ final class MapCanvas extends JComponent {
                                             box.height * zoom))));
                           }));
       readable = PlacedName.place(wanted, getFontMetrics(READABLE_NAME), NAME_GAP, 0);
+      readableWanted = wanted.size();
     }
     return readable;
+  }
+
+  /**
+   * How many of the Game view's names zoomed out leaves out, as they would lie over another or
+   * be much wider than their territory ({@link #readableNames}); 0 while all show.
+   */
+  int hiddenNames() {
+    if (mode != MapMode.GAME || namesAsInGame()) {
+      return 0;
+    }
+    final int shown = readableNames().size();
+    return readableWanted - shown;
   }
 
   private void paintReadableNames(final Graphics2D g, final Rectangle visible) {

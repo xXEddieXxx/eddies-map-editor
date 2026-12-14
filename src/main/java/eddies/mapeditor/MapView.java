@@ -246,6 +246,8 @@ final class MapView extends JPanel {
     zoomShown.addActionListener(e -> canvas.zoomBy(1 / canvas.getZoom()));
     showZoom(zoomShown, canvas.getZoom());
     canvas.addPropertyChangeListener("zoom", e -> showZoom(zoomShown, (Double) e.getNewValue()));
+    canvas.addPropertyChangeListener("zoom", e -> showHiddenNames());
+    project.onChange(Panels.whenShown(legend, this::showHiddenNames));
     final JPanel tools = mapTools;
     tools.setOpaque(false);
     final JButton fit = Theme.newIconButton(Glyph.FIT, "Fit the map (Ctrl+0)", canvas::zoomToFit);
@@ -574,7 +576,7 @@ final class MapView extends JPanel {
     final String what = relief ? "relief" : "picture";
     final boolean has =
         relief
-            ? files.relief().isPresent() || files.reliefTile(0, 0).isPresent()
+            ? files.hasRelief()
             : files.picture().isPresent() || files.tile(0, 0).isPresent();
     if (!has) {
       Dialogs.toast(this, "! The map has no " + what + " yet");
@@ -729,6 +731,8 @@ final class MapView extends JPanel {
   void startDrawing() {
     drawing = true;
     views.setVisible(false);
+    // Draw shows the relief or not itself, in its step 4
+    canvas.showReliefTiles();
     pictureButton.setVisible(false);
     legend.setVisible(false);
     showFrame();
@@ -1034,6 +1038,11 @@ final class MapView extends JPanel {
   private void showMode(final MapMode mode) {
     canvas.setMode(mode);
     legend.explain(mode);
+    showHiddenNames();
+  }
+
+  private void showHiddenNames() {
+    legend.showHiddenNames(canvas.hiddenNames());
   }
 
   /**

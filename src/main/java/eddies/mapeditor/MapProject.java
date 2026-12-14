@@ -177,6 +177,8 @@ final class MapProject {
   private @Nullable Path tilesAside;
   // while Resize map works in the background: the tools show it, eg a spinner beside the button
   private boolean resizing;
+  // while Create relief makes the whole relief in the background, wherever it was started
+  private boolean makingRelief;
   private static final Set<Path> STAGING_ROOTS = ConcurrentHashMap.newKeySet();
 
   static {
@@ -2708,6 +2710,10 @@ final class MapProject {
     g.setColor(new Color(number, number, number));
     g.fill(brush);
     g.dispose();
+    final Rectangle box = brush.getBounds().intersection(new Rectangle(map));
+    texture
+        .filter(Textures.PREMADE::contains)
+        .ifPresent(t -> keepToKind(before, after, box, Textures.SEA.contains(t)));
     if (Arrays.equals(
         ((DataBufferByte) before.getRaster().getDataBuffer()).getData(),
         ((DataBufferByte) after.getRaster().getDataBuffer()).getData())) {
@@ -2718,7 +2724,63 @@ final class MapProject {
             ? files.withProperty(MapFiles.TERRAIN_NAME + number, texture.get())
             : files;
     step(state(game(), named.withTerrain(Optional.of(after))));
-    return Optional.of(brush.getBounds().intersection(new Rectangle(map)));
+    return Optional.of(box);
+  }
+
+  /**
+   * Takes the stroke back where it lies on the other kind, so a sea texture paints no land and a
+   * land texture no sea. A map's own texture, whose kind is unknown, stays where painted.
+   */
+  private void keepToKind(
+      final BufferedImage before, final BufferedImage after, final Rectangle box, final boolean sea) {
+    if (box.isEmpty()) {
+      return;
+    }
+    landIn(box)
+        .ifPresent(
+            land -> {
+              for (int y = 0; y < box.height; y++) {
+                for (int x = 0; x < box.width; x++) {
+                  if ((land.getRaster().getSample(x, y, 0) != 0) == sea) {
+                    after
+                        .getRaster()
+                        .setSample(
+                            box.x + x,
+                            box.y + y,
+                            0,
+                            before.getRaster().getSample(box.x + x, box.y + y, 0));
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * The land in the box, a bit per pixel: Draw's land, else the land territories' outlines; empty
+   * with neither, eg a blank sheet, where the stroke is kept whole.
+   */
+  private Optional<BufferedImage> landIn(final Rectangle box) {
+    final MapFiles files = current.files();
+    if (files.land().isEmpty() && files.polygons().isEmpty()) {
+      return Optional.empty();
+    }
+    final BufferedImage land =
+        new BufferedImage(box.width, box.height, BufferedImage.TYPE_BYTE_BINARY);
+    final Graphics2D g = land.createGraphics();
+    g.translate(-box.x, -box.y);
+    if (files.land().isPresent()) {
+      g.drawImage(files.land().get(), 0, 0, null);
+    } else {
+      g.setColor(Color.WHITE);
+      final Set<String> water = MapXml.waterTerritories(game());
+      files.polygons().entrySet().stream()
+          .filter(e -> !water.contains(e.getKey()))
+          .flatMap(e -> e.getValue().stream())
+          .filter(p -> p.getBounds().intersects(box))
+          .forEach(g::fill);
+    }
+    g.dispose();
+    return Optional.of(land);
   }
 
   /**
@@ -3730,6 +3792,19 @@ final class MapProject {
   void setResizing(final boolean now) {
     if (resizing != now) {
       resizing = now;
+      listeners.forEach(Runnable::run);
+    }
+  }
+
+  /** Whether Create relief is making the whole relief in the background. */
+  boolean isMakingRelief() {
+    return makingRelief;
+  }
+
+  /** Tells the tools that making the relief started or ended, so they show it, eg the header. */
+  void setMakingRelief(final boolean now) {
+    if (makingRelief != now) {
+      makingRelief = now;
       listeners.forEach(Runnable::run);
     }
   }

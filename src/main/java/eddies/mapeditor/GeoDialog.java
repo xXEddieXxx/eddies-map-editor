@@ -273,7 +273,8 @@ final class GeoDialog {
         fit(),
         parts(),
         // only a file's borders are laid onto each other's lines; a year's come out worse so
-        source == fromFile ? GeoData.Source.FILE : GeoData.Source.BUILT_IN);
+        source == fromFile ? GeoData.Source.FILE : GeoData.Source.BUILT_IN,
+        flat().isPresent() ? Optional.empty() : Optional.of(baseMaps));
   }
 
   /** The area, eg for a test; its projection is the preset's. */

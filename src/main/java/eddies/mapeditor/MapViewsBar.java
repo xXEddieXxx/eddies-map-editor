@@ -5,6 +5,7 @@ import java.io.Serial;
 import java.util.function.Consumer;
 import javax.swing.JButton;
 import javax.swing.JCheckBoxMenuItem;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JRadioButtonMenuItem;
@@ -12,7 +13,8 @@ import javax.swing.JRadioButtonMenuItem;
 /**
  * The map's views at the start of the map's toolbar: one button, "View: Game ▾", whose menu lists
  * the views to choose from ({@link MapMode#CHOICES}) with what they show. Only the map maker's
- * choice reports a change; {@link #showChosen} does not.
+ * choice reports a change; {@link #showChosen} does not. Below the views, switches that change
+ * what the Game view draws: the units at the start and, on a map with a relief, the relief.
  */
 final class MapViewsBar extends JPanel {
   @Serial private static final long serialVersionUID = 1L;
@@ -79,6 +81,27 @@ final class MapViewsBar extends JPanel {
           }
         });
     menu.add(units);
+    if (canvas.hasRelief()) {
+      final JCheckBoxMenuItem relief =
+          new JCheckBoxMenuItem("Relief", !canvas.showsBaseTilesOnly());
+      relief.setToolTipText(
+          "The relief tiles over the base tiles, as the game draws them; unticked, the base"
+              + " tiles alone. Only a view: Map look's Show the relief is the setting");
+      relief.addActionListener(
+          e -> {
+            if (relief.isSelected()) {
+              canvas.showReliefTiles();
+            } else {
+              canvas.showBaseTilesOnly();
+            }
+          });
+      menu.add(relief);
+      final JMenuItem change = new JMenuItem("Change the relief…");
+      change.setToolTipText("Map look › Create relief…, filled with the relief's last look");
+      change.addActionListener(
+          e -> MapMakerWindow.openTool(chooser, "Map look", MapLookEditor.RELIEF));
+      menu.add(change);
+    }
     return menu;
   }
 

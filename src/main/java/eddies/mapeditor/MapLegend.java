@@ -22,8 +22,9 @@ import javax.swing.JPopupMenu;
 
 /**
  * The line below the map: left what the shown view's colors and marks mean, as many nations as fit
- * and a button for all; right how many territories changed since the last save and how many
- * problems are outlined red, a click on them shows the problem list.
+ * and a button for all; right how many names zoomed out leaves out, how many territories changed
+ * since the last save and how many problems are outlined red, a click on them shows the problem
+ * list.
  */
 final class MapLegend extends JPanel {
   @Serial private static final long serialVersionUID = 1L;
@@ -41,6 +42,7 @@ final class MapLegend extends JPanel {
   private final JPopupMenu allNations = new JPopupMenu();
   private transient Runnable showProblems = () -> {};
   private boolean nationsLink = true;
+  private int hiddenNames;
 
   MapLegend(final MapProject project) {
     super(new BorderLayout(GAP, 0));
@@ -74,6 +76,16 @@ final class MapLegend extends JPanel {
     if (nationsLink != false) {
       nationsLink = false;
       fill();
+    }
+  }
+
+  /** Tells in the Game view how many names the map leaves out at this zoom (issue #113). */
+  void showHiddenNames(final int hidden) {
+    if (hidden != hiddenNames) {
+      hiddenNames = hidden;
+      fillStatus();
+      status.revalidate();
+      status.repaint();
     }
   }
 
@@ -153,6 +165,13 @@ final class MapLegend extends JPanel {
   /** The changed territories and the problems outlined red, each only when there are any. */
   private void fillStatus() {
     status.removeAll();
+    if (mode == MapMode.GAME && hiddenNames > 0) {
+      final JLabel label =
+          new JLabel(hiddenNames + (hiddenNames == 1 ? " name" : " names") + " hidden · zoom in");
+      label.setToolTipText(
+          "Too small to read at this zoom, or over another name. The game shows them all.");
+      status.add(label);
+    }
     final long changed = project.changedCount();
     if (changed > 0) {
       final JLabel label = new JLabel("● " + changed + " changed");

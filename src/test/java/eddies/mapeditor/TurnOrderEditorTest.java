@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.triplea.map.data.elements.Game;
 import org.triplea.map.data.elements.GamePlay.Sequence.Step;
+import eddies.mapeditor.MapChecks.Problem;
 import eddies.mapeditor.TurnOrderEditor.Row;
 
 final class TurnOrderEditorTest {
@@ -232,6 +233,38 @@ final class TurnOrderEditorTest {
     assertThat(MapXml.nations(project.game()))
         .as("one undo brings the list back")
         .isEqualTo(before);
+  }
+
+  @DisplayName("A setup in another order than the turns is a note, and one click orders it")
+  @Test
+  void ordersSetupLikeTurns(@TempDir final Path folder) {
+    // given
+    final MapProject project = givenG40Project(folder);
+    final List<String> turns = MapXml.nations(project.game());
+    final Optional<Problem> inOrder = MapChecks.setupOrderNote(project.game());
+    project.edit(g -> RulesXml.withNationsInOrder(g, List.of("Russians", "Germans")));
+    final TurnOrderEditor editor = new TurnOrderEditor(project);
+    final JButton order =
+        givenAll(editor.page(), JButton.class)
+            .filter(b -> b.getText().contains("Order the setup like the turns"))
+            .findFirst()
+            .orElseThrow();
+    final Optional<Problem> note = MapChecks.setupOrderNote(project.game());
+    final boolean shown = order.isVisible();
+
+    // when
+    order.doClick();
+
+    // then
+    assertThat(inOrder).as("G40 in its own turn order has no note").isEmpty();
+    assertThat(shown).as("the button is shown while out of order").isTrue();
+    assertThat(note.map(Problem::text))
+        .as("Home says the setup is in another order, and where to change it")
+        .contains("The game's setup lists the nations in another order than their turns");
+    assertThat(note.flatMap(Problem::tool)).as("in Turn order").contains("Turn order");
+    assertThat(MapXml.nations(project.game())).as("the click orders it").isEqualTo(turns);
+    assertThat(MapChecks.setupOrderNote(project.game())).as("and the note is gone").isEmpty();
+    assertThat(order.isVisible()).as("and so is the button").isFalse();
   }
 
   @DisplayName("A move that changes no nation's turn keeps a player list in its own order")

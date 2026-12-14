@@ -39,18 +39,23 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
           countries* (built in), or choose *States and provinces* or *A year in history* and a
           **Year** (eg 1914 or 323 BC; approximate borders, from historical-basemaps): these are
           loaded from the net when you choose them and kept, as for Draw's *A base map…*. While
-          one loads the line says so and **Create map** waits; without a connection it says "Not
-          loaded: …" with **Try again**. Click an area (World, Europe, Asia, …); the preview shows
-          the whole sheet with the area's countries fitted as Create fits them, and **Height** is
-          set to fit the area at the **Width** typed, rounded to 50 pixels (change either as you
-          like; when the sheet's shape is far from the area's, the line says where the sea fills
-          the rest). The line below counts the countries (or regions): each comes with its land,
+          one loads the line says so, and beside **Create map**, which waits (its tool tip says
+          why too); without a connection it says "Not loaded: …" with **Try again**. Click an
+          area (World, Europe, Asia, …); the preview shows the whole sheet with the area's
+          countries fitted as Create fits them, and **Width** and **Height** are suggested for
+          them: about 200 × 200 pixels a country, room for 3 × 3 units, in the area's shape
+          (the line below the fields says so). Change them as you like: with the lock beside
+          them closed, as it starts, a side you type sets the other to keep the area's shape,
+          rounded to 50 pixels; open it to set both apart (when the sheet's shape is far from
+          the area's, the line says where the sea fills the rest). The line below counts the countries (or regions): each comes with its land,
           its borders as lines and its name (further pieces, eg islands, with a number, *Italy 2*,
           each a territory of its own until you **Join** it to its country in Draw; a country too
           small for a territory of its own goes to its neighbour); change them in Draw, and Done
-          makes them territories. When the map opens, Draw starts at step 1, *Land and sea*, and
-          brings them in the background.
-        - **Grid**: land cut into cells on a sheet of that size. Choose squares, hexagons in
+          makes them territories. The seas of the area come with their names, as with Draw's
+          *A base map…*, so Done names a sea zone after its sea. When the map opens, Draw starts
+          at step 1, *Land and sea*, and brings them in the background.
+        - **Grid**: land cut into cells on a sheet of that size; choosing it makes the cells
+          200 pixels wide and suggests a sheet for as many as before. Choose squares, hexagons in
           straight rows or columns, or offset squares like bricks, and how big the cells are: by
           their width or by how many columns go across. The line below counts the territories
           that gives (2 to 10,000). The cells' borders are drawn into the picture as lines, as

@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.triplea.generic.xml.reader.XmlMapper;
 import org.triplea.map.data.elements.AttachmentList.Attachment;
 import org.triplea.map.data.elements.AttachmentList.Attachment.Option;
@@ -16,6 +18,7 @@ import org.triplea.map.data.elements.Game;
 import eddies.mapeditor.MapChecks.Problem;
 
 final class MapChecksTest {
+  @TempDir Path folder;
 
   private static Game givenMinimapWithoutItaliansCapital() throws Exception {
     try (InputStream xml = MapChecksTest.class.getClassLoader().getResourceAsStream("minimap.xml")) {
@@ -99,5 +102,51 @@ final class MapChecksTest {
                         .options(List.of(Option.builder().name(option).value(value).build()))
                         .build()))
             .toList());
+  }
+
+  @DisplayName(
+      "map.properties' size apart from the picture's is a problem that may be marked fine: held,"
+          + " fixed in Map look; in tiles only, in Files")
+  @Test
+  void sizeApartFromThePicture() throws Exception {
+    // given
+    final MapProject held = givenSavedMap("Held");
+    final MapProject tiled = MapProject.open(givenSavedMap("Tiled").getXmlFile().orElseThrow());
+    final MapProject fits = MapProject.open(givenSavedMap("Fits").getXmlFile().orElseThrow());
+    held.setMapProperty(MapFiles.HEIGHT, "301");
+    tiled.setMapProperty(MapFiles.HEIGHT, "600");
+    fits.setMapProperty(MapFiles.HEIGHT, "290");
+
+    // when
+    final Optional<Problem> ofHeld = MapChecks.sizeApart(held.getFiles());
+    final Optional<Problem> ofTiles = MapChecks.sizeApart(tiled.getFiles());
+
+    // then
+    assertThat(ofHeld)
+        .as("the held picture is 400 × 300, map.properties says 301 high: fixed in Map look")
+        .map(p -> p.tool().orElse(""))
+        .contains("Map look");
+    assertThat(ofHeld.map(Problem::text).orElse(""))
+        .as("says both sizes")
+        .contains("400 × 301", "400 × 300");
+    assertThat(ofTiles)
+        .as("a third row of tiles the 2 × 2 tiles do not have: corrected in Files")
+        .map(p -> p.tool().orElse(""))
+        .contains("Files");
+    assertThat(MapChecks.sizeApart(fits.getFiles()))
+        .as("a size within the last tiles may be the picture's: no problem")
+        .isEmpty();
+    assertThat(ofHeld.map(Problem::key))
+        .as("markable Fine as it is, eg for tiles left beyond on purpose")
+        .contains("sizeApart");
+    held.markFine(ofHeld.orElseThrow());
+    assertThat(held.problems()).as("marked fine, it counts nowhere").isEmpty();
+  }
+
+  /** A 400 × 300 picture saved in 2 × 2 tiles, held. */
+  private MapProject givenSavedMap(final String name) throws Exception {
+    return MapProject.newMap(
+            name, MapPictureTest.givenPicture(), List.of("Red"), folder.resolve("maps"))
+        .project();
   }
 }

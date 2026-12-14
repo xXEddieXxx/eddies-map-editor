@@ -2972,8 +2972,9 @@ final class DrawEditor implements Editor {
   /**
    * The countries asked for drawn: fitted to the sheet in the background (a file's rings laid
    * onto the lines near them, {@link GeoData#snappedDrawing}), then, if the map did not change
-   * meanwhile, their land as one step ({@link MapProject#paintArea}), then their borders and names
-   * as another ({@link #drawAsTerritories}). Land refused or not agreed to draws nothing more.
+   * meanwhile, their land as one step ({@link MapProject#paintArea}), then their borders and names,
+   * with the seas' names, as another ({@link #drawAsTerritories}). Land refused or not agreed to
+   * draws nothing more.
    */
   void drawGeo(final GeoData.Request request) {
     if (drawingGeo) {
@@ -2995,10 +2996,13 @@ final class DrawEditor implements Editor {
           drawingGeo = true;
           map.showProgress("Fitting the countries…");
           fitInBackground.accept(
-              () ->
-                  request.source() == GeoData.Source.FILE
-                      ? GeoData.snappedDrawing(request.countries(), request.fit(), sheet, reach)
-                      : GeoData.drawing(request.countries(), request.fit()),
+              () -> {
+                final GeoData.Drawing drawn =
+                    request.source() == GeoData.Source.FILE
+                        ? GeoData.snappedDrawing(request.countries(), request.fit(), sheet, reach)
+                        : GeoData.drawing(request.countries(), request.fit());
+                return new GeoData.Drawing(drawn.land(), drawn.countries(), seas(request));
+              },
               made -> {
                 drawingGeo = false;
                 map.endProgress();
@@ -3011,6 +3015,27 @@ final class DrawEditor implements Editor {
                 }
               });
         });
+  }
+
+  /**
+   * The named seas of the request's area on the sheet, read where kept, else loaded from the net,
+   * when the territories are drawn with their names; none without a connection, so sea zones are
+   * numbered as before.
+   */
+  private static List<GeoData.Region> seas(final GeoData.Request request) {
+    if (request.seaNames().isEmpty() || !request.parts().contains(GeoData.Part.TERRITORIES)) {
+      return List.of();
+    }
+    try {
+      final List<GeoData.Country> named =
+          request.seaNames().get().load(BaseMaps.SEAS).stream()
+              .filter(sea -> !sea.name().equals(GeoData.UNNAMED))
+              .toList();
+      return GeoData.drawing(GeoData.in(named, request.fit().extent()), request.fit())
+          .countries();
+    } catch (final IOException e) {
+      return List.of();
+    }
   }
 
   private void drawFitted(
@@ -3031,12 +3056,85 @@ final class DrawEditor implements Editor {
           drawAsTerritories(
               named.stream().map(c -> RedrawDialog.plain(c.name())).toList(),
               named.stream().map(c -> Surface.LAND).toList(),
-              named.stream().map(GeoData.Region::shape).toList());
+              named.stream().map(GeoData.Region::shape).toList(),
+              seaPoints(drawing.seas()));
       // the countries the drawing left without a territory of their own
       if (drawn.territories() > 0) {
         tell.accept(drawn.news(asked, "country", "countries"));
       }
     }
+  }
+
+  /**
+   * A name point at sea in each named sea: Done names the sea zone around it so. The biggest
+   * first, as an area's first name point names it.
+   */
+  private List<MapFiles.NameHint> seaPoints(final List<GeoData.Region> seas) {
+    final Optional<BufferedImage> land = project.getFiles().land();
+    if (seas.isEmpty() || land.isEmpty()) {
+      return List.of();
+    }
+    final Set<String> seen = new HashSet<>();
+    return seas.stream()
+        .map(sea -> Map.entry(seaName(sea.name()), sea.shape()))
+        .filter(sea -> !sea.getKey().isEmpty())
+        .sorted(Comparator.comparingDouble(sea -> -boxArea(sea.getValue())))
+        .flatMap(
+            sea ->
+                atSea(sea.getValue(), land.get())
+                    .map(at -> new MapFiles.NameHint(sea.getKey(), at, Surface.SEA))
+                    .stream())
+        // names alike would make one sea zone of two
+        .filter(hint -> seen.add(hint.name().toLowerCase(Locale.ROOT)))
+        .toList();
+  }
+
+  /** The sea's name as a territory's, "INDIAN OCEAN" as "Indian Ocean". */
+  private static String seaName(final String name) {
+    final String plain = RedrawDialog.plain(name);
+    if (!plain.equals(plain.toUpperCase(Locale.ROOT))) {
+      return plain;
+    }
+    final String[] words = plain.toLowerCase(Locale.ROOT).split(" ");
+    // "Gulf of Mexico", not "Gulf Of Mexico"
+    return IntStream.range(0, words.length)
+        .mapToObj(
+            i ->
+                words[i].isEmpty() || i > 0 && Set.of("of", "the", "and").contains(words[i])
+                    ? words[i]
+                    : Character.toUpperCase(words[i].charAt(0)) + words[i].substring(1))
+        .collect(Collectors.joining(" "));
+  }
+
+  private static double boxArea(final Shape shape) {
+    final Rectangle box = shape.getBounds();
+    return (double) box.width * box.height;
+  }
+
+  /**
+   * A point of the shape at sea, nearest the middle of its box, on a grid of 17 by 17 over it;
+   * tried nearest first, so the shape is asked only until one is found.
+   */
+  private static Optional<Point> atSea(final Shape shape, final BufferedImage land) {
+    final Rectangle box =
+        shape.getBounds().intersection(new Rectangle(land.getWidth(), land.getHeight()));
+    if (box.isEmpty()) {
+      return Optional.empty();
+    }
+    final Point middle = new Point((int) box.getCenterX(), (int) box.getCenterY());
+    final List<Point> grid = new ArrayList<>();
+    for (int i = 0; i <= 16; i++) {
+      for (int j = 0; j <= 16; j++) {
+        grid.add(
+            new Point(
+                Math.min(box.x + box.width * i / 16, box.x + box.width - 1),
+                Math.min(box.y + box.height * j / 16, box.y + box.height - 1)));
+      }
+    }
+    return grid.stream()
+        .sorted(Comparator.comparingDouble(p -> p.distance(middle)))
+        .filter(p -> land.getRaster().getSample(p.x, p.y, 0) == 0 && shape.contains(p))
+        .findFirst();
   }
 
   /** From another map…: a map folder chosen and read in the background, then what to copy. */
@@ -3232,6 +3330,18 @@ final class DrawEditor implements Editor {
    */
   Drawn drawAsTerritories(
       final List<String> names, final List<Surface> sides, final List<Shape> areas) {
+    return drawAsTerritories(names, sides, areas, List.of());
+  }
+
+  /**
+   * Like {@link #drawAsTerritories(List, List, List)}, in the same step the sea name points too; a
+   * sea name point of one of their names there before goes. Refused, no sea is named either.
+   */
+  Drawn drawAsTerritories(
+      final List<String> names,
+      final List<Surface> sides,
+      final List<Shape> areas,
+      final List<MapFiles.NameHint> seaPoints) {
     final MapFiles files = project.getFiles();
     final Optional<BufferedImage> land = files.land();
     final Optional<BufferedImage> picture = files.picture();
@@ -3309,10 +3419,21 @@ final class DrawEditor implements Editor {
           final List<MapFiles.NameHint> points = namePoints(found, owner, bySize);
           final Set<String> named =
               points.stream().map(MapFiles.NameHint::name).collect(Collectors.toSet());
+          final Set<String> seasNamed =
+              seaPoints.stream()
+                  .map(h -> h.name().toLowerCase(Locale.ROOT))
+                  .collect(Collectors.toSet());
           final List<MapFiles.NameHint> hints =
-              Stream.concat(
-                      files.nameHints().stream().filter(h -> !named.contains(h.name())),
-                      points.stream())
+              Stream.of(
+                      files.nameHints().stream()
+                          .filter(h -> !named.contains(h.name()))
+                          .filter(
+                              h ->
+                                  h.surface() != Surface.SEA
+                                      || !seasNamed.contains(h.name().toLowerCase(Locale.ROOT))),
+                      points.stream(),
+                      seaPoints.stream())
+                  .flatMap(h -> h)
                   .toList();
           project.drawCellBorders(lines, style, hints);
           final long withArea = Arrays.stream(owner).filter(n -> n > 0).distinct().count();
@@ -4336,7 +4457,7 @@ final class DrawEditor implements Editor {
     reliefLine.setVisible(!files.remakesRelief());
     // a relief just made, or made in another look, is shown: that is what was asked for
     final Optional<Object> made =
-        hasRelief(files)
+        files.hasRelief()
             ? Optional.of(Look.of(files.properties()).<Object>map(look -> look).orElse("a file's"))
             : Optional.empty();
     if (reliefLooked && !made.equals(reliefMade) && made.isPresent()) {
@@ -4355,13 +4476,9 @@ final class DrawEditor implements Editor {
     showCoast();
   }
 
-  private static boolean hasRelief(final MapFiles files) {
-    return files.relief().isPresent() || files.reliefTile(0, 0).isPresent();
-  }
-
   /** Whether step 4 shows the relief instead of a tool's picture, eg for a test. */
   boolean isViewingRelief() {
-    return step == Step.LOOK && viewingRelief && hasRelief(project.getFiles());
+    return step == Step.LOOK && viewingRelief && project.getFiles().hasRelief();
   }
 
   // step 4: the map shows the relief as the game draws it, not the picture its tools work on
@@ -4504,7 +4621,7 @@ final class DrawEditor implements Editor {
     if (makingCoast) {
       return Optional.of("Making the relief in this look…");
     }
-    if (files.relief().isEmpty() && files.reliefTile(0, 0).isEmpty()) {
+    if (!files.hasRelief()) {
       return Optional.of("Create relief… first, then change these.");
     }
     if (!files.showsRelief()) {

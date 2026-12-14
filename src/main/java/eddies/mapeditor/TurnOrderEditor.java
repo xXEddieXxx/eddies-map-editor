@@ -79,6 +79,8 @@ final class TurnOrderEditor implements Editor {
   private static final String ALL_KINDS = "All kinds";
   private static final int FIELD_WIDTH = 320;
 
+  static final String TITLE = "Turn order";
+
   private final MapProject project;
   private final JPanel page = new JPanel(new BorderLayout(0, Theme.GAP_S));
   private final JLabel count = Theme.newSecondaryLabel("");
@@ -97,6 +99,8 @@ final class TurnOrderEditor implements Editor {
   private final Set<String> folded = new HashSet<>();
   private final JComboBox<String> nationFilter = new JComboBox<>();
   private final JComboBox<String> kindFilter = new JComboBox<>();
+  // shown while the game's setup lists the nations in another order than their turns
+  private final JButton setupOrder = new JButton("Order the setup like the turns");
   private final JButton up =
       Theme.newIconButton(
           "▲", "Move the step up; with a band chosen, the whole band", () -> move(-1));
@@ -198,6 +202,13 @@ final class TurnOrderEditor implements Editor {
     final JPanel top = new JPanel();
     top.setLayout(new BoxLayout(top, BoxLayout.X_AXIS));
     top.add(count);
+    top.add(Box.createHorizontalStrut(Theme.GAP_M));
+    setupOrder.setToolTipText(
+        "The game's setup lists the nations in another order than their turns. List them in"
+            + " turn order; nations without a turn keep their places.");
+    setupOrder.addActionListener(e -> project.edit(TurnOrderEditor::inTurnOrder));
+    top.add(setupOrder);
+    setupOrder.setVisible(inTurnOrder(project.game()) != project.game());
     top.add(Box.createHorizontalGlue());
     final JLabel firstRoundLabel = new JLabel("The first round is round");
     firstRoundLabel.setLabelFor(firstRound);
@@ -218,6 +229,7 @@ final class TurnOrderEditor implements Editor {
           fillFilters();
           refreshRows();
           firstRound.setValue(RulesXml.roundOffset(project.game()) + 1);
+          setupOrder.setVisible(inTurnOrder(project.game()) != project.game());
           if (selected >= steps.stepCount()) {
             selected = -1;
           }
@@ -253,7 +265,7 @@ final class TurnOrderEditor implements Editor {
 
   @Override
   public String title() {
-    return "Turn order";
+    return TITLE;
   }
 
   @Override
@@ -522,6 +534,11 @@ final class TurnOrderEditor implements Editor {
   private static Game inTurnOrder(final Game was, final Game moved) {
     final List<String> turns = turns(moved);
     return turns.equals(turns(was)) ? moved : RulesXml.withNationsInOrder(moved, turns);
+  }
+
+  /** The game with its nations listed in the order of their turns, as the setup shows them. */
+  static Game inTurnOrder(final Game game) {
+    return RulesXml.withNationsInOrder(game, turns(game));
   }
 
   private static List<String> turns(final Game game) {

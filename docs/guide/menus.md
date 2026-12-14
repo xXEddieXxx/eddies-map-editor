@@ -96,6 +96,10 @@ the map's toolbar, and the two above the territories list.
       the game draws the number is set in Territories' Places › PUs.
     - **Units at the start**, below the views, shows or hides the units each territory starts
       with in the Game view, eg to see the map's picture under them.
+    - **Relief**, on a map with a relief the game draws, switches between the relief tiles over
+      the base tiles and the base tiles alone. Only a view: map.properties stays as it is; Map
+      look's **Show the relief** is the setting. **Change the relief…** opens Map look's
+      **Create relief…**, filled with the relief's last look.
 
     The Connections tool has no view button: there the map always shows which territories are
     neighbours, as lines.

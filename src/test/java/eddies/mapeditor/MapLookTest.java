@@ -1,13 +1,16 @@
 package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import games.strategy.triplea.ui.mapdata.MapData;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
+import java.awt.GraphicsEnvironment;
 import java.awt.GridLayout;
+import java.awt.Window;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +28,7 @@ import javax.swing.AbstractButton;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JRadioButton;
@@ -53,6 +57,31 @@ final class MapLookTest {
     assertThat(project.getFiles().properties().getProperty("map.showSeaZoneNames"))
         .as("one undo takes it back")
         .isNull();
+  }
+
+  @DisplayName("Use the picture's size writes it into map.properties as one step; the problem goes")
+  @Test
+  void usesThePicturesSize() throws Exception {
+    // given
+    final MapProject project = givenSavedMapWithRed();
+    project.setMapProperty(MapFiles.HEIGHT, "12500");
+    final MapLookEditor look = new MapLookEditor(project);
+
+    // when
+    button(look.page(), JButton.class, "Use the picture's size").doClick();
+
+    // then
+    assertThat(project.getFiles().sizeInProperties())
+        .as("the held picture's 400 × 300")
+        .contains(new Dimension(400, 300));
+    assertThat(MapChecks.sizeApart(project.getFiles())).as("nothing apart any more").isEmpty();
+    assertThat(components(look.page()).filter(JButton.class::isInstance).map(JButton.class::cast))
+        .as("nothing left to fix: the button is gone")
+        .noneMatch(b -> "Use the picture's size".equals(b.getText()));
+    project.undo();
+    assertThat(project.getFiles().sizeInProperties())
+        .as("one undo brings the size map.properties gave back")
+        .contains(new Dimension(400, 12500));
   }
 
   @DisplayName("The names not drawn show under Territory names; Show all removes the key, one step")
@@ -251,6 +280,76 @@ final class MapLookTest {
         .as("its band and cover, so Create relief makes it as before")
         .isEqualTo(new ReliefMaker.Look(70, Set.of(ReliefMaker.Touch.TEXTURE), 12, 100));
     assertThat(options.get(1).look()).as("no look: the first").isEqualTo(ReliefMaker.Look.FIRST);
+  }
+
+  @DisplayName("Change the relief… opens Create relief with outlines, nothing without")
+  @Test
+  void showReliefOpensCreateRelief() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the dialog needs a screen");
+    // given a map with outlines and a blank sheet without
+    final MapLookEditor withOutlines = new MapLookEditor(givenSavedMapWithRed());
+    final MapLookEditor blank = new MapLookEditor(givenBlankSheet());
+
+    // when
+    SwingUtilities.invokeAndWait(() -> blank.show(MapLookEditor.RELIEF));
+    final boolean blankAsks = awaitCreateRelief(5);
+    SwingUtilities.invokeAndWait(() -> withOutlines.show(MapLookEditor.RELIEF));
+    final boolean asks = awaitCreateRelief(50);
+
+    // then
+    assertThat(blankAsks).as("no outlines, no relief to make").isFalse();
+    assertThat(asks).as("Create relief opens once the page shows").isTrue();
+  }
+
+  @DisplayName("Create relief while a relief is being made opens no second one")
+  @Test
+  void createReliefWhileMaking() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the dialog needs a screen");
+    // given a relief being made
+    final MapProject project = givenSavedMapWithRed();
+    final MapLookEditor look = new MapLookEditor(project);
+    project.setMakingRelief(true);
+
+    // when: a dialog would be modal, so the call is not waited for
+    SwingUtilities.invokeLater(look::createRelief);
+    final boolean asks = awaitCreateRelief(10);
+
+    // then
+    assertThat(asks).as("no second relief asked for").isFalse();
+  }
+
+  // whether Create relief shows within so many tenths of a second; closed if it does
+  private static boolean awaitCreateRelief(final int tenths) throws Exception {
+    for (int i = 0; i < tenths; i++) {
+      Thread.sleep(100);
+      final AtomicBoolean shown = new AtomicBoolean();
+      SwingUtilities.invokeAndWait(
+          () ->
+              Stream.of(Window.getWindows())
+                  .filter(JDialog.class::isInstance)
+                  .map(JDialog.class::cast)
+                  .filter(d -> d.isVisible() && "Create relief".equals(d.getTitle()))
+                  .forEach(
+                      d -> {
+                        shown.set(true);
+                        d.dispose();
+                      }));
+      if (shown.get()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private MapProject givenBlankSheet() throws Exception {
+    final Dimension size = new Dimension(300, 200);
+    return MapProject.newMap(
+            "Blank",
+            new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB),
+            new MapPicture.DetectedMap(size, List.of(), List.of()),
+            List.of("Red"),
+            folder.resolve("blank"))
+        .project();
   }
 
   private MapProject givenSavedMapWithRed() throws Exception {

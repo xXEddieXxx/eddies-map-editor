@@ -57,6 +57,9 @@ final class GeoData {
   private static final int KEYS_FROM = 50;
   // Mercator reaches no pole: latitudes beyond are taken as this
   private static final double MERCATOR_MOST = 85;
+  /** The name of the features without one. */
+  static final String UNNAMED = "Unnamed";
+
   private static final Comparator<Country> BY_NAME =
       Comparator.comparing(Country::name, String.CASE_INSENSITIVE_ORDER);
 
@@ -87,11 +90,26 @@ final class GeoData {
     FILE
   }
 
-  /** The countries ticked, cut to the area, where they go on the sheet, and what to draw. */
-  record Request(List<Country> countries, Fit fit, Set<Part> parts, Source source) {
+  /**
+   * The countries ticked, cut to the area, where they go on the sheet, and what to draw.
+   *
+   * @param seaNames where the names of the seas come from, which name sea zones with the
+   *     territories; none for a flat drawing, whose sheet is no part of the world
+   */
+  record Request(
+      List<Country> countries,
+      Fit fit,
+      Set<Part> parts,
+      Source source,
+      Optional<BaseMaps> seaNames) {
     Request {
       countries = List.copyOf(countries);
       parts = Set.copyOf(parts);
+    }
+
+    Request(
+        final List<Country> countries, final Fit fit, final Set<Part> parts, final Source source) {
+      this(countries, fit, parts, source, Optional.empty());
     }
   }
 
@@ -453,9 +471,9 @@ final class GeoData {
     return regions.stream().sorted(BY_NAME).toList();
   }
 
-  /** The feature's property as plain text, "Unnamed" without it. */
+  /** The feature's property as plain text, {@value #UNNAMED} without it. */
   private static String name(final Feature feature, final String key) {
-    return text(feature, key).orElse("Unnamed");
+    return text(feature, key).orElse(UNNAMED);
   }
 
   private static Optional<String> text(final Feature feature, final String key) {
@@ -662,12 +680,17 @@ final class GeoData {
   /**
    * What Draw paints, in the sheet's pixels: every polygon as land, and each country with a ring
    * left on the sheet as a region; which of them keep an area of their own, Draw finds as Done
-   * does.
+   * does; the named seas on the sheet, when asked for, to name sea zones.
    */
-  record Drawing(List<List<List<Point>>> land, List<Region> countries) {
+  record Drawing(List<List<List<Point>>> land, List<Region> countries, List<Region> seas) {
     Drawing {
       land = List.copyOf(land);
       countries = List.copyOf(countries);
+      seas = List.copyOf(seas);
+    }
+
+    Drawing(final List<List<List<Point>>> land, final List<Region> countries) {
+      this(land, countries, List.of());
     }
 
     /** The land as one shape ({@link #shapeOf}). */

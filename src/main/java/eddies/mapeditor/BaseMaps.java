@@ -29,8 +29,8 @@ import java.util.stream.Stream;
 
 /**
  * The base maps Draw's *A base map…* loads from the net when the map maker chooses them, and
- * keeps: Natural Earth's states and provinces, and the world in a year of history
- * (historical-basemaps); see the README beside the built-in countries. Each is one GeoJSON file
+ * keeps: Natural Earth's states and provinces and its named seas, and the world in a year of
+ * history (historical-basemaps); see the README beside the built-in countries. Each is one GeoJSON file
  * at a fixed address, read as GeoJSON and nothing else.
  *
  * @param folder where the files are kept for next time
@@ -48,6 +48,16 @@ record BaseMaps(Path folder, Fetch fetch, long mostBytes, Duration patience) {
               + "ne_10m_admin_1_states_provinces.geojson",
           "name",
           Optional.of(new Units("admin", "type_en")));
+
+  /** Natural Earth's named seas, gulfs, bays and straits, 1:10m, which name sea zones. */
+  static final Source SEAS =
+      new Source(
+          "named seas",
+          "about 1.7 MB",
+          "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/"
+              + "ne_10m_geography_marine_polys.geojson",
+          "name",
+          Optional.empty());
 
   /** The years historical-basemaps has a world of, in order of time. */
   static final List<Year> YEARS =

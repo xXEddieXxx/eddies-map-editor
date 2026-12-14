@@ -61,6 +61,13 @@ and not kept.
   one country have; `type_en`, its kind, put there where one country has the name twice, eg
   "Cork [County]" and "Cork [City]".
   **Licence**: public domain (https://www.naturalearthdata.com/about/terms-of-use/).
+- **Named seas**: Natural Earth, Marine Areas (geography_marine_polys), 1:10m, version 5.1.2:
+  `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_10m_geography_marine_polys.geojson`
+  (about 1.7 MB, 306 features, 295 named: oceans, seas, gulfs, bays, straits). Read: `name`;
+  features without one are left out. Loaded when a base map is drawn with its names, never
+  shown as a choice: Draw puts each sea's name on the sea, so Done names the sea zone around it
+  after it (`DrawEditor.seaPoints`). **Licence**: public domain
+  (https://www.naturalearthdata.com/about/terms-of-use/).
 - **The world in a year**: the project historical-basemaps,
   https://github.com/aourednik/historical-basemaps, at the commit
   `2bc211ee968eef5706857a171e68c199ae47c80f`:

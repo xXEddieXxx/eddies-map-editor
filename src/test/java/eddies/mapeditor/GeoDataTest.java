@@ -238,6 +238,7 @@ final class GeoDataTest {
     assertThat(request.parts())
         .as("land and countries as territories at first")
         .containsExactlyInAnyOrder(GeoData.Part.values());
+    assertThat(request.seaNames()).as("the world's countries name their seas").isPresent();
     assertThat(valid).as("one ticked may be drawn").isTrue();
     assertThat(dialog[0].isValid()).as("none ticked, nothing to draw").isFalse();
   }

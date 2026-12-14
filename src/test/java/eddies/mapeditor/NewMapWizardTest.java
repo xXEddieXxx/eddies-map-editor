@@ -1,13 +1,17 @@
 package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.awt.AWTEvent;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.EventQueue;
 import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
 import java.awt.Point;
 import java.awt.Toolkit;
 import java.awt.image.BufferedImage;
@@ -27,10 +31,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.AbstractButton;
 import javax.swing.JDialog;
 import javax.swing.JTextField;
+import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
+import com.formdev.flatlaf.FlatLightLaf;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -259,21 +267,19 @@ final class NewMapWizardTest {
     // given
     final NewMapWizard wizard = givenDrawWizard();
     wizard.countries.join();
-    wizard.sheetWidth.setText("800");
 
     // when
     wizard.baseMap.doClick();
-    final String europeHeight = wizard.sheetHeight.getText();
+    final double europeShape = shapeOf(wizard);
     wizard.useArea(GeoData.Preset.WORLD);
-    final String worldHeight = wizard.sheetHeight.getText();
+    final double worldShape = shapeOf(wizard);
     wizard.useArea(GeoData.Preset.EUROPE);
+    final String europeSize = wizard.sheetWidth.getText() + "x" + wizard.sheetHeight.getText();
     final MapProject.NewMap made = wizard.making().call();
 
     // then
-    assertThat(Integer.parseInt(europeHeight))
-        .as("Europe in Mercator nearly square")
-        .isBetween(700, 900);
-    assertThat(Integer.parseInt(worldHeight)).as("the world wide and low").isBetween(400, 600);
+    assertThat(europeShape).as("Europe in Mercator nearly square").isBetween(0.85, 1.15);
+    assertThat(worldShape).as("the world wide and low").isBetween(1.4, 2.1);
     assertThat(wizard.next.isEnabled()).as("Create may run").isTrue();
     assertThat(wizard.baseMapLine.getText())
         .as("says what comes")
@@ -281,7 +287,7 @@ final class NewMapWizardTest {
         .contains("Done makes them territories");
     assertThat(made.project().getFiles().picture().map(p -> p.getWidth() + "x" + p.getHeight()))
         .as("a sheet of the size proposed")
-        .contains("800x" + europeHeight);
+        .contains(europeSize);
     assertThat(made.baseMap().orElseThrow().countries())
         .extracting(GeoData.Country::name)
         .as("all of Europe's countries, for Draw")
@@ -290,6 +296,160 @@ final class NewMapWizardTest {
     assertThat(made.baseMap().orElseThrow().parts())
         .as("land and the countries as territories")
         .containsExactlyInAnyOrder(GeoData.Part.LAND, GeoData.Part.TERRITORIES);
+  }
+
+  // the sheet's width over its height, as typed
+  private static double shapeOf(final NewMapWizard wizard) {
+    return Integer.parseInt(wizard.sheetWidth.getText())
+        / (double) Integer.parseInt(wizard.sheetHeight.getText());
+  }
+
+  @DisplayName(
+      "Base map: with the area's shape kept, the default, a side typed sets the other;"
+          + " unlocked, it leaves it")
+  @Test
+  void baseMapKeepsTheAreasShape() {
+    // given Europe, its sheet suggested in its shape
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.countries.join();
+    wizard.baseMap.doClick();
+    final double area = shapeOf(wizard);
+    final boolean lockedAtFirst = wizard.keepShape.isSelected();
+
+    // when
+    wizard.sheetWidth.setText("3000");
+    final double afterWidth = shapeOf(wizard);
+    final String heightAfterWidth = wizard.sheetHeight.getText();
+    wizard.sheetHeight.setText("1000");
+    final double afterHeight = shapeOf(wizard);
+    wizard.keepShape.doClick();
+    wizard.sheetWidth.setText("2000");
+
+    // then
+    assertThat(lockedAtFirst).as("on by default for a base map").isTrue();
+    assertThat(afterWidth).as("the height follows the width").isCloseTo(area, within(0.05));
+    assertThat(Integer.parseInt(heightAfterWidth) % 50).as("rounded to 50 px").isZero();
+    assertThat(afterHeight).as("the width follows the height").isCloseTo(area, within(0.05));
+    assertThat(wizard.sheetHeight.getText()).as("unlocked: left as typed").isEqualTo("1000");
+  }
+
+  @DisplayName("A blank sheet has no shape to keep: no lock, a side typed leaves the other")
+  @Test
+  void blankSheetHasNoLock() {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+
+    // when
+    wizard.sheetWidth.setText("3000");
+
+    // then
+    assertThat(wizard.keepShape.isVisible()).as("only for a base map").isFalse();
+    assertThat(wizard.sheetHeight.getText()).as("left as it was").isEqualTo("1000");
+  }
+
+  @DisplayName(
+      "A sheet suggested for n territories: about 200 x 200 px each, in the shape asked, within"
+          + " a side's limits and the area allowed whatever the memory")
+  @Test
+  void suggestsSheetForTerritories() {
+    // when
+    final Dimension square = NewMapWizard.suggestedSheet(256, 1);
+    final Dimension wide = NewMapWizard.suggestedSheet(100, 2);
+    final Dimension many = NewMapWizard.suggestedSheet(4596, 2);
+    final Dimension one = NewMapWizard.suggestedSheet(1, 1);
+
+    // then
+    assertThat(square).as("16 x 16 territories of 200 px").isEqualTo(new Dimension(3200, 3200));
+    assertThat(wide).as("the shape kept, rounded down to 50 px").isEqualTo(new Dimension(2800, 1400));
+    assertThat((long) many.width * many.height)
+        .as("no bigger than a sheet allowed whatever the memory")
+        .isLessThanOrEqualTo(MapFiles.HELD_PICTURE_FLOOR);
+    assertThat(many.width / (double) many.height).as("still twice as wide").isCloseTo(2, within(0.02));
+    assertThat(one).as("at least the least a side may be").isEqualTo(new Dimension(200, 200));
+  }
+
+  @DisplayName("Base map: the sheet is suggested for the area's countries and says why")
+  @Test
+  void baseMapSuggestsSheetForCountries() {
+    // given
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.countries.join();
+
+    // when
+    wizard.baseMap.doClick();
+    final int countries = GeoData.in(wizard.countries.join(), GeoData.Preset.EUROPE.extent).size();
+
+    // then
+    assertThat(
+            Integer.parseInt(wizard.sheetWidth.getText())
+                * (long) Integer.parseInt(wizard.sheetHeight.getText()))
+        .as("about 200 x 200 px a country")
+        .isBetween(countries * 40_000L * 85 / 100, countries * 40_000L);
+    assertThat(wizard.sizeHint.isVisible()).as("shown").isTrue();
+    assertThat(wizard.sizeHint.getText())
+        .as("says where it comes from")
+        .contains("Suggested for " + countries + " territories", "200 × 200 px each");
+  }
+
+  @DisplayName("Grid: chosen, it keeps its count of cells on a sheet suggested for them, 200 px a cell")
+  @Test
+  void gridSuggestsSheetForCells() {
+    // given 1600 x 1000, where the grid's cells of 80 px give 20 x 13
+    final NewMapWizard wizard = givenDrawWizard();
+
+    // when
+    wizard.grid.doClick();
+
+    // then
+    assertThat(wizard.gridChoice.request().cellWidth()).as("a cell 200 px wide").isEqualTo(200);
+    assertThat(wizard.sheetWidth.getText() + "x" + wizard.sheetHeight.getText())
+        .as("260 cells of 200 px in the sheet's shape, whole cells a side")
+        .isEqualTo("4000x2600");
+    assertThat(
+            TerritoryGrid.shape(
+                    new Dimension(4000, 2600),
+                    wizard.gridChoice.request().pattern(),
+                    200,
+                    GridChoice.MAX_CELLS)
+                .cells())
+        .as("the count kept")
+        .isEqualTo(260);
+    assertThat(wizard.sizeHint.getText()).as("says why").contains("Suggested for 260 territories");
+  }
+
+  @DisplayName("Grid: chosen again, it keeps the sheet and the cell width typed")
+  @Test
+  void gridChosenAgainKeepsSheet() {
+    // given Grid chosen, then a size and cell width typed
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.grid.doClick();
+    wizard.sheetWidth.setText("3000");
+    wizard.sheetHeight.setText("2000");
+    wizard.gridChoice.setCellWidth(120);
+
+    // when
+    wizard.grid.doClick();
+
+    // then
+    assertThat(wizard.sheetWidth.getText() + "x" + wizard.sheetHeight.getText())
+        .as("the size typed, not suggested anew")
+        .isEqualTo("3000x2000");
+    assertThat(wizard.gridChoice.request().cellWidth()).as("the width typed").isEqualTo(120);
+  }
+
+  @DisplayName("Grid: chosen with a size not valid, the hint says nothing of the base map")
+  @Test
+  void gridWithBadSizeClearsHint() {
+    // given a hint left by a suggestion and a width that is not a number
+    final NewMapWizard wizard = givenDrawWizard();
+    wizard.sizeHint.setText("Suggested for 12 territories");
+    wizard.sheetWidth.setText("abc");
+
+    // when
+    wizard.grid.doClick();
+
+    // then
+    assertThat(wizard.sizeHint.getText().trim()).as("no hint without a size").isEmpty();
   }
 
   @DisplayName("Base map: countries that did not read say so and keep Create off")
@@ -655,6 +815,83 @@ final class NewMapWizardTest {
   }
 
   @DisplayName(
+      "Base map: while states and provinces load, Create map says why it waits, beside it and"
+          + " in its tool tip, until loaded")
+  @Test
+  void baseMapSaysWhatCreateWaitsFor() throws Exception {
+    // given a net that answers only when let
+    final CountDownLatch answer = new CountDownLatch(1);
+    final NewMapWizard wizard =
+        givenBaseMapWizard(
+            givenNet(
+                () -> {
+                  answer.await();
+                  return BaseMapsTest.givenStates();
+                }));
+
+    // when
+    SwingUtilities.invokeAndWait(wizard.states::doClick);
+    final String statusWhileLoading = wizard.status.getText();
+    final String tipWhileLoading = wizard.next.getToolTipText();
+    answer.countDown();
+    awaitLoaded(wizard);
+
+    // then
+    assertThat(statusWhileLoading)
+        .as("said beside the button")
+        .isEqualTo("Loading states and provinces (about 41 MB)…");
+    assertThat(tipWhileLoading)
+        .as("and when pointed at")
+        .isEqualTo("Create map waits: Loading states and provinces (about 41 MB)…");
+    assertThat(wizard.status.getText()).as("cleared once loaded").isBlank();
+    assertThat(wizard.next.getToolTipText()).as("no tool tip then").isNull();
+  }
+
+  @DisplayName(
+      "Base map: the start step's page, with a year's row, fits Draw a map's dialog, so its"
+          + " line and Create map stay in view")
+  @Test
+  void baseMapPageFitsTheDialog() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless(), "the dialog's frame needs a screen");
+    // given the editor's look, a year in history chosen
+    final LookAndFeel before = UIManager.getLookAndFeel();
+    Theme.install();
+    UIManager.setLookAndFeel(new FlatLightLaf());
+    try {
+      final NewMapWizard wizard = givenBaseMapWizard(givenNet(BaseMapsTest::givenWorld));
+      SwingUtilities.invokeAndWait(wizard.year::doClick);
+      awaitLoaded(wizard);
+      final AtomicReference<Dimension> least = new AtomicReference<>();
+      final AtomicReference<Dimension> given = new AtomicReference<>();
+
+      // when laid out in the dialog at the size it opens with
+      SwingUtilities.invokeAndWait(
+          () -> {
+            final JDialog dialog = new JDialog();
+            try {
+              dialog.setContentPane(wizard);
+              dialog.pack();
+              dialog.setSize(NewMapWizard.DRAW_DIALOG);
+              dialog.validate();
+              final Container page = wizard.startNote.getParent();
+              least.set(page.getMinimumSize());
+              given.set(page.getSize());
+            } finally {
+              dialog.dispose();
+            }
+          });
+
+      // then
+      assertThat(least.get().height)
+          .as("the page's least height within the room it is given, so nothing is cut")
+          .isLessThanOrEqualTo(given.get().height);
+    } finally {
+      Theme.uninstall();
+      UIManager.setLookAndFeel(before);
+    }
+  }
+
+  @DisplayName(
       "Base map: a year not loaded says why with Try again, Create off;"
           + " loaded again after")
   @Test
@@ -824,9 +1061,9 @@ final class NewMapWizardTest {
   void gridOfLinesAndNames() throws Exception {
     // given
     final NewMapWizard wizard = givenDrawWizard();
+    wizard.grid.doClick();
     wizard.sheetWidth.setText("400");
     wizard.sheetHeight.setText("200");
-    wizard.grid.doClick();
     wizard.gridChoice.setCellWidth(100);
 
     // when

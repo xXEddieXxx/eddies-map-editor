@@ -50,6 +50,7 @@ import javax.swing.JRadioButton;
 import javax.swing.JSlider;
 import javax.swing.JSpinner;
 import javax.swing.ListCellRenderer;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.map.data.elements.Game;
@@ -87,6 +88,8 @@ final class MapLookEditor implements Editor {
   private static final String SMALL_MAP_FILL_ALPHA = "smallMap.viewer.fillAlpha";
   // what the game takes for the title's place and size without all three
   private static final int SCREENSHOT_TITLE_DEFAULT = 15;
+  /** The item that opens Create relief…, eg from the View menu or Home: {@link #show}. */
+  static final String RELIEF = "relief";
   private static final String POINTER_TIP =
       "The map's own pointer is misc/cursor.gif; this is the point of it that clicks.";
 
@@ -101,8 +104,6 @@ final class MapLookEditor implements Editor {
   private boolean filling;
   // a change made here keeps the form, so a field keeps its focus
   private boolean editingHere;
-  // while the whole relief is made in the background
-  private boolean making;
   // the nation whose units' look is shown
   private String tintedNation = "";
 
@@ -163,6 +164,15 @@ final class MapLookEditor implements Editor {
   @Override
   public JComponent page() {
     return page;
+  }
+
+  /** {@link #RELIEF}: Create relief…, filled with the last look, as its button would. */
+  @Override
+  public void show(final String item) {
+    if (RELIEF.equals(item) && project.getFiles().hasOutlines() && !project.isMakingRelief()) {
+      // once the page shows, so the dialog stands over it
+      SwingUtilities.invokeLater(this::createRelief);
+    }
   }
 
   private void fill() {
@@ -271,6 +281,30 @@ final class MapLookEditor implements Editor {
                       ? "now " + mapSize.width + " × " + mapSize.height + " pixels"
                       : "once the map has a picture")));
     }
+    // the game draws the map at map.properties' size, not the picture's (MapChecks.sizeApart)
+    files.sizeInProperties()
+        .filter(said -> files.picture().isPresent() && !said.equals(mapSize))
+        .ifPresent(
+            said -> {
+              cards.note(
+                  "map.properties gives "
+                      + said.width
+                      + " × "
+                      + said.height
+                      + " pixels, and the game draws the map at that size:");
+              final JButton use = new JButton("Use the picture's size");
+              Theme.setSecondaryButtonStyle(use);
+              use.setToolTipText("Writes the picture's size into map.properties");
+              use.addActionListener(
+                  e ->
+                      project.setMapProperties(
+                          Map.of(
+                              MapFiles.WIDTH,
+                              String.valueOf(mapSize.width),
+                              MapFiles.HEIGHT,
+                              String.valueOf(mapSize.height))));
+              cards.row(fitting(use));
+            });
     // label above, as Size's: both fields in one column
     cards.field(
         "Stack up to",
@@ -526,7 +560,7 @@ final class MapLookEditor implements Editor {
 
   private void relief() {
     cards.section("Relief");
-    if (making) {
+    if (project.isMakingRelief()) {
       cards.note("Making the relief…");
       final JProgressBar progress = new JProgressBar();
       progress.setIndeterminate(true);
@@ -534,7 +568,7 @@ final class MapLookEditor implements Editor {
     } else {
       cards.note(reliefNote());
     }
-    final boolean canMake = project.getFiles().hasOutlines() && !making;
+    final boolean canMake = project.getFiles().hasOutlines() && !project.isMakingRelief();
     final JButton create = new JButton("Create relief…");
     create.setToolTipText("Make a relief from the outlines: coasts, waves and raised land");
     create.addActionListener(e -> createRelief());
@@ -814,6 +848,10 @@ final class MapLookEditor implements Editor {
 
   /** Asks how the relief should look, showing a part of the map, then makes it for the map. */
   void createRelief() {
+    if (project.isMakingRelief()) {
+      Dialogs.toast(page, "The relief is being made.");
+      return;
+    }
     final MapFiles files = project.getFiles();
     final Optional<String> noRoom = files.whyNoRoomFor("the relief");
     if (noRoom.isPresent()) {
@@ -951,8 +989,8 @@ final class MapLookEditor implements Editor {
 
   /** Makes the relief of the whole map in the background; taken if the map is still the same. */
   private void makeRelief(final MapFiles files, final Game game, final ReliefMaker.Look look) {
-    making = true;
-    fill();
+    // the project tells it, so the header shows it wherever it was started, eg in Draw
+    project.setMakingRelief(true);
     new SwingWorker<BufferedImage, Void>() {
       @Override
       protected BufferedImage doInBackground() {
@@ -961,8 +999,15 @@ final class MapLookEditor implements Editor {
 
       @Override
       protected void done() {
-        making = false;
-        fill();
+        try {
+          take();
+        } finally {
+          // after the relief is taken, so no tool sees it done with the old relief still there
+          project.setMakingRelief(false);
+        }
+      }
+
+      private void take() {
         final BufferedImage relief;
         try {
           relief = get();

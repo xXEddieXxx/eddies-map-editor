@@ -10,6 +10,7 @@ import games.strategy.triplea.Constants;
 import games.strategy.triplea.attachments.TerritoryAttachment;
 import games.strategy.triplea.ui.mapdata.MapData;
 import games.strategy.triplea.ui.mapdata.PlayerColors;
+import java.awt.Dimension;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
@@ -180,7 +181,56 @@ class MapChecks {
                   + " color again in "
                   + (ofUnits ? "Map look" : "Nations")));
     }
+    sizeApart(files).ifPresent(problems::add);
     return problems;
+  }
+
+  /**
+   * map.properties' size where the picture has another: TripleA draws the map at the size
+   * map.properties gives, so it cuts the picture or leaves a band empty. A held picture's size is
+   * known; of the tiles on disk only how many there are, as the last ones may be filled up.
+   */
+  static Optional<Problem> sizeApart(final MapFiles files) {
+    final Optional<Dimension> given = files.sizeInProperties();
+    if (given.isEmpty()) {
+      return Optional.empty();
+    }
+    final Dimension said = given.get();
+    final String gives =
+        "map.properties gives the map " + said.width + " × " + said.height + " pixels, ";
+    if (files.picture().isPresent()) {
+      final Dimension picture = files.size();
+      return picture.equals(said)
+          ? Optional.empty()
+          : Optional.of(
+              Problem.in(
+                      "Map look",
+                      gives
+                          + "its picture is "
+                          + picture.width
+                          + " × "
+                          + picture.height
+                          + ": choose Use the picture's size in Map look")
+                  .markable("sizeApart", ""));
+    }
+    final int tile = MapFiles.tileSize();
+    final int columns = Math.ceilDiv(said.width, tile);
+    final int rows = Math.ceilDiv(said.height, tile);
+    // a few looks on disk, not a count of every tile, as this runs after every change
+    final boolean tilesFit =
+        files.tile(columns - 1, 0).isPresent()
+            && files.tile(columns, 0).isEmpty()
+            && files.tile(0, rows - 1).isPresent()
+            && files.tile(0, rows).isEmpty();
+    return files.tile(0, 0).isEmpty() || tilesFit
+        ? Optional.empty()
+        : Optional.of(
+            Problem.in(
+                    "Files",
+                    gives
+                        + "but its picture's tiles (baseTiles) end elsewhere: correct map.width and"
+                        + " map.height in map.properties in Files")
+                .markable("sizeApart", ""));
   }
 
   /**
@@ -442,6 +492,20 @@ class MapChecks {
                         territory + " is not connected to any territory", territory, "Connections")
                     .markable("notConnected", territory))
         .toList();
+  }
+
+  /**
+   * Worth a look: the game's setup lists the nations in another order than their turns, eg in a
+   * map whose turns were moved before the list followed them ({@link TurnOrderEditor#inTurnOrder}).
+   */
+  static Optional<Problem> setupOrderNote(final Game game) {
+    return TurnOrderEditor.inTurnOrder(game) == game
+        ? Optional.empty()
+        : Optional.of(
+            Problem.in(
+                    TurnOrderEditor.TITLE,
+                    "The game's setup lists the nations in another order than their turns")
+                .markable("setupOrder", ""));
   }
 
   /**

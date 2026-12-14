@@ -73,4 +73,8 @@ opens a map here.
     - **Tools** are tiles, one per tool, each with a count that says what the map has there, for
       example 253 territories and 88 sea zones. Click a tile to open the tool.
     - **Check now**, below the tools, runs Check.
-    - **What's in the map folder? See Files.** opens the Files tool.
+    - **The map's parts** folds the map folder's files in three groups: **Pictures** (baseTiles,
+      reliefTiles, flags, units…), **On the map** (polygons.txt and the place files) and **Beside
+      the map** (map.yml, the game, map.properties…). Each shows ✓ when it is there and the tool
+      that makes it; reliefTiles opens Create relief… in its last look, a file without a tool
+      opens Files.

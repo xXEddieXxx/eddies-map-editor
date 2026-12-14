@@ -3,10 +3,13 @@ package eddies.mapeditor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
+import lombok.AllArgsConstructor;
 import lombok.experimental.UtilityClass;
 import org.triplea.map.data.elements.Game;
 import org.triplea.map.data.elements.Initialize.UnitInitialize.UnitPlacement;
@@ -87,11 +90,70 @@ class MapGuide {
     }
   }
 
+  /** What a part is to the map, as Home lists the parts: not where it lies in the folder. */
+  @AllArgsConstructor
+  enum Group {
+    PICTURES("Pictures"),
+    ON_THE_MAP("On the map"),
+    BESIDE_THE_MAP("Beside the map");
+
+    private static final Set<String> PICTURE_PARTS =
+        Set.of("baseTiles", "reliefTiles", "smallMap", "flags", "units", "resources");
+    private static final Set<String> PLACE_PARTS =
+        Set.of(
+            "polygons.txt",
+            "centers.txt",
+            "place.txt",
+            "capitols.txt",
+            "vc.txt",
+            "name_place.txt",
+            "pu_place.txt");
+
+    private final String title;
+
+    static Group of(final Part part) {
+      final String name = part.name().replaceFirst("/$", "");
+      return PICTURE_PARTS.contains(name)
+          ? PICTURES
+          : PLACE_PARTS.contains(name) ? ON_THE_MAP : BESIDE_THE_MAP;
+    }
+
+    @Override
+    public String toString() {
+      return title;
+    }
+  }
+
+  /**
+   * The parts in their groups, in the anatomy's order within each; a folder whose parts follow
+   * it, eg games/, is left out, as its parts stand for it.
+   */
+  static Map<Group, List<Part>> grouped(final List<Part> parts) {
+    final Map<Group, List<Part>> groups = new EnumMap<>(Group.class);
+    for (int i = 0; i < parts.size(); i++) {
+      final Part part = parts.get(i);
+      if (i + 1 < parts.size() && parts.get(i + 1).depth() > part.depth()) {
+        continue;
+      }
+      groups.computeIfAbsent(Group.of(part), group -> new ArrayList<>()).add(part);
+    }
+    return groups;
+  }
+
+  /**
+   * Whether {@link #anatomy} has parts, without looking at the disk: a game without a folder of
+   * its own, eg one read from a bare file name, has none.
+   */
+  static boolean hasAnatomy(final MapProject project) {
+    return project.getFolder().isPresent()
+        && project.getXmlFile().map(Path::getParent).isPresent();
+  }
+
   /** The parts of the open map's folder, top down; for a map not saved yet, none. */
   static List<Part> anatomy(final MapProject project) {
     final Optional<Path> content = project.getFolder();
     final Optional<Path> xml = project.getXmlFile();
-    if (content.isEmpty() || xml.isEmpty()) {
+    if (!hasAnatomy(project)) {
       return List.of();
     }
     final Path root = MapFolder.rootOf(content.get());
