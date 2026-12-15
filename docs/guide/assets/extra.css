@@ -68,7 +68,8 @@
   }
 }
 
-.md-sidebar--secondary {
+/* as specific as Material's own rule that shows it */
+.md-sidebar--secondary:not([hidden]) {
   display: none;
 }
 
@@ -267,6 +268,20 @@
 /* the start page */
 .hero p {
   margin: 0.3em 0;
+}
+
+/* Material paints buttons in the primary color, here the page's own: they would not show */
+.md-typeset .md-button {
+  border-color: var(--md-accent-fg-color);
+  border-radius: 8px;
+  color: var(--md-accent-fg-color);
+}
+
+.md-typeset .md-button--primary,
+.md-typeset .md-button:hover,
+.md-typeset .md-button:focus {
+  background: var(--md-accent-fg-color);
+  color: var(--md-default-bg-color);
 }
 
 .md-typeset .grid.cards > ul > li {

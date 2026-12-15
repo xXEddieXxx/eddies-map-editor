@@ -70,10 +70,12 @@ markdown_extensions:
 
 nav:
   - Start: README.md
+  - Install: install.md
   - Getting started: getting-started.md
   - "Tutorial: your first map": tutorial.md
   - Playbook: playbook.md
   - Basics:
+      - The window: window.md
       - Menus: menus.md
       - New map: new-map.md
       - Draw a new map: draw.md
