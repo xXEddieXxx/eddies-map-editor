@@ -3,7 +3,7 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.7
+## 0.3.8
 
 ### Added
 
@@ -18,6 +18,10 @@ downloads; this file carries the words.
   small map. The preview now shows the map as players see it at the start, land in its owners'
   colors under the relief, and is made for a map of any size, as is the small map. A picture
   that was there keeps its first version as a backup.
+## 0.3.7 · 2026-12-18
+
+### Added
+
 - **Several places moved at once.** With kinds ticked under Territories' **Places ▾**, hold
   Shift and drag a box: the unit places, names, PUs and other places in it are chosen. Drag one
   and all move together, as one step, or nudge them with the arrow keys. Shift+click adds a
