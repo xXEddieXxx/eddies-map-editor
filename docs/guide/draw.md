@@ -431,6 +431,9 @@ territory or undoing Done.
       **Names**: it is named *Island* and is a territory from then on; click it again to
       join or rename it. Small islands without a name stay part of the sea zone; one of only
       a few pixels is too small even so: paint it bigger.
+    - A very small lake is at first part of the land around it, and the game would draw that
+      land's colour over it. Click it in step 3 with **Join** or **Names**: it is named *Lake*
+      and is a sea zone from then on.
     - Join more islands the same way: a territory may have any number of parts.
     - Only the area you click first changes: what was joined to it before keeps the name it
       had. (If only the first has a name, it is the second that changes.)

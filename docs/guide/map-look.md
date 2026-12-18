@@ -86,7 +86,7 @@ the territories, and a relief picture over it. Everything here goes into map.pro
 
     - **On the map**: what the game draws on every territory. **Territory names**, **Sea zone
       names**, **PUs (resources)**, **Capital markers**, **Territory effect markers**, **Comment
-      markers**. Under More: **Each nation's own convoy flags**, and **Names from their place's top
+      markers**. **Land without owner** is the colour of land that belongs to no nation. Under More: **Each nation's own convoy flags**, and **Names from their place's top
       left** for maps whose name places mark the top left corner instead of the middle.
     - **Units → Size**: how big the game draws units, as a fraction of their pictures, for example
       scale 0.875. Smaller units: more fit into a territory. "Or give them a bigger map" leads to

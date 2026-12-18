@@ -142,6 +142,17 @@ class MapChecks {
                 problems.add(
                     Problem.in("Connections", "A connection leads to " + t + ", no territory")));
     problems.addAll(ofNoNation(game, nations));
+    nations.stream()
+        .filter(MapProject::isTheGamesNeutral)
+        .forEach(
+            nation ->
+                problems.add(
+                    Problem.in(
+                        "Nations",
+                        "A nation is named Neutral, TripleA's name for land and sea without"
+                            + " owner: the game takes every sea zone as that nation's and"
+                            + " stops at the end of its turn (rename it in Nations, eg"
+                            + " Neutrals)")));
     problems.addAll(stoppingTheGame(game));
     classicWithoutCapital(game)
         .forEach(

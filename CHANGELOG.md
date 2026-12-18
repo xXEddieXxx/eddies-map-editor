@@ -7,6 +7,8 @@ downloads; this file carries the words.
 
 ### Added
 
+- **The color of land without owner.** Map look, On the map: *Land without owner* sets the
+  color the game draws neutral land in.
 - **Borders in your color and width.** In Draw and in Territories' **Borders**, the pill of
   the border tools has the color and the width of the lines drawn next: the picture's own,
   black or a dark grey, brown, red or blue (dark ones only, as territories are found by their
@@ -41,11 +43,22 @@ downloads; this file carries the words.
 
 ### Fixed
 
+- **Land in its owner's real color.** The Owners and the Game view drew the owner's color
+  see-through over the map's picture, so on a drawn map every color looked washed out. Land
+  is now filled solid with its border, under the relief, as TripleA draws it; a map with
+  `map.mapBlends` keeps the see-through look. What is only in the picture inside a land
+  territory, eg a lake that is no sea zone, is covered, as in the game.
+- **A nation named Neutral is told.** TripleA keeps that name for land and sea without owner,
+  so a game with such a nation stopped at its turn with "No territory attachment for SZ …".
+  The editor now refuses the name and lists a nation that has it among the problems. The
+  guide's Nations page lists the names TripleA has flags and units for.
 - **A border can be drawn in pieces.** In Draw, a border line that ends in the open is no
   longer refused: it stays, and the next line goes on from its end.
-- **Small islands can be territories.** In Draw, an island too small to be found was part of
-  its sea zone for good. A click on it with **Names** or **Join** now names it *Island*, and
-  it is a territory to rename or join.
+- **Small islands and lakes can be territories.** In Draw, an island too small to be found was
+  part of its sea zone for good, a small lake part of its land. A click on it with **Names**
+  or **Join** now names it *Island* (step 2) or *Lake* (step 3), and it is a territory or sea
+  zone to rename or join. A small lake that has a name already, eg from a base map, is kept
+  as a sea zone too.
 - **Join no longer asks for a name the territory already has.** A named territory clicked first and an unnamed area
   second: the area becomes part of the territory.
 - **Terrain keeps to land or sea** (#108). In Draw, a land texture (eg Forest) no longer paints

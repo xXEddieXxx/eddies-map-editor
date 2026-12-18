@@ -1108,7 +1108,6 @@ final class MapCanvasTest {
         });
 
     // then
-    // the territory's color lies lightly over both
     assertThat(new Color(pixels.get(0)).getGreen())
         .as("the magenta relief over the picture")
         .isLessThan(100);
@@ -1494,6 +1493,106 @@ final class MapCanvasTest {
                 EFFECT_LAND,
                 nation));
     return project;
+  }
+
+  @DisplayName("Owners and Game show land solid in its owner's color, as the game, borders kept")
+  @Test
+  void landInItsOwnersColor() throws Exception {
+    // given
+    final Color owner = new Color(0x20, 0x30, 0x60);
+    final List<Integer> land = new ArrayList<>();
+    final List<Integer> border = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenLandOwnedIn(owner, "false");
+          for (final MapMode mode : List.of(MapMode.OWNERS, MapMode.GAME)) {
+            canvas.setMode(mode);
+            final BufferedImage shown = shown(canvas);
+            land.add(shown.getRGB(20, 90) & 0xFFFFFF);
+            land.add(shown.getRGB(380, 90) & 0xFFFFFF);
+            border.add(brightness(shown.getRGB(200, 90)));
+          }
+        });
+
+    // then
+    assertThat(land)
+        .as("the owner's color itself, not mixed with the picture's pink and green")
+        .containsOnly(owner.getRGB() & 0xFFFFFF);
+    assertThat(border)
+        .as("the line between two territories of one owner still shows, darker than their color")
+        .allMatch(b -> b < brightness(owner.getRGB()) - 40);
+  }
+
+  @DisplayName("On a map with map blends the owner's color stays see-through over the picture")
+  @Test
+  void blendedMapShowsThePicture() throws Exception {
+    // given
+    final Color owner = new Color(0x20, 0x30, 0x60);
+    final List<Integer> land = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenLandOwnedIn(owner, "true");
+          for (final MapMode mode : List.of(MapMode.OWNERS, MapMode.GAME)) {
+            canvas.setMode(mode);
+            land.add(brightness(shown(canvas).getRGB(20, 90)));
+          }
+        });
+
+    // then
+    assertThat(land)
+        .as("the light picture shows through the dark color")
+        .allMatch(b -> b > brightness(owner.getRGB()) + 40);
+  }
+
+  @DisplayName(
+      "While the relief is hidden to draw borders, the owner's color is see-through, so the lines"
+          + " drawn into the picture show; solid again after")
+  @Test
+  void pictureShowsWhileDrawingBorders() throws Exception {
+    // given
+    final Color owner = new Color(0x20, 0x30, 0x60);
+    final List<Integer> land = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = givenLandOwnedIn(owner, "false");
+          canvas.setMode(MapMode.OWNERS);
+          canvas.hideRelief();
+          land.add(brightness(shown(canvas).getRGB(20, 90)));
+          canvas.showRelief();
+          land.add(brightness(shown(canvas).getRGB(20, 90)));
+        });
+
+    // then
+    assertThat(land.get(0))
+        .as("the light picture shows through the dark color while drawing")
+        .isGreaterThan(brightness(owner.getRGB()) + 40);
+    assertThat(land.get(1)).as("solid again").isEqualTo(brightness(owner.getRGB()));
+  }
+
+  /**
+   * The test picture's two upper territories owned by one nation of this color, map.mapBlends as
+   * given; at zoom 1, as below 0.6 the smaller copy is made in the background.
+   */
+  private static MapCanvas givenLandOwnedIn(final Color color, final String blends) {
+    final MapProject project = givenOwnedBy("Loner", "");
+    final String beside = project.getFiles().territoryAt(300, 50).orElseThrow();
+    project.edit(game -> MapXml.withOwner(game, beside, "Loner"));
+    project.editFiles(
+        files ->
+            files
+                .withProperty("color.Loner", String.format("%06X", color.getRGB() & 0xFFFFFF))
+                .withProperty("map.mapBlends", blends));
+    final MapCanvas canvas = new MapCanvas(project);
+    canvas.setSize(400, 300);
+    canvas.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+    canvas.zoomBy(2);
+    return canvas;
   }
 
   @DisplayName("Political: nations of different alliances clearly apart, and apart from the sea")

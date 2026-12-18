@@ -80,6 +80,8 @@ import eddies.mapeditor.MapPicture.Neighbours;
  * changes make new ones. A new map has no file until it is saved the first time.
  */
 final class MapProject {
+  private static final String NEUTRAL_REFUSED =
+      "TripleA keeps the name Neutral for land without owner";
   private static final String UNTITLED = "Untitled map";
   // distinct colors for new nations, before any made up; also the colors Nations suggests
   static final List<Color> NATION_COLORS =
@@ -411,8 +413,8 @@ final class MapProject {
   /**
    * The step with a color for land without owner, when it makes the first such land of a map
    * that had none (so every new map) and map.properties gives it no color: TripleA then takes
-   * the first of its colors for nations without one, a bright red, and there is no tool to
-   * choose another, so the editor's calm one is written. A map opened with such land keeps
+   * the first of its colors for nations without one, a bright red, so the editor's calm one is
+   * written; Map look's "Land without owner" changes it. A map opened with such land keeps
    * TripleA's color, which players know it by. Impassable land has a color of its own.
    */
   private State withNeutralColor(final State next) {
@@ -914,6 +916,9 @@ final class MapProject {
     if (!renamed.strip().equals(renamed)) {
       return Optional.of("No spaces at the start or end.");
     }
+    if (isTheGamesNeutral(renamed)) {
+      return Optional.of(NEUTRAL_REFUSED + ".");
+    }
     // ':' '<' '(' as for every name; the others cannot be in the names of its flags and its
     // folder of unit pictures, ';' and ',' part its name from others in the texts and lists
     if (renamed.chars().anyMatch(c -> ":<(\\/*?\">|;,".indexOf(c) >= 0)) {
@@ -1051,7 +1056,17 @@ final class MapProject {
   Optional<String> nationNameProblem(final String name) {
     return filesNameTakenBy(name)
         .map(other -> "Save first: " + other + "'s pictures still have this name")
+        .or(() -> Optional.of(NEUTRAL_REFUSED).filter(why -> isTheGamesNeutral(name)))
         .or(() -> nameProblem(name));
+  }
+
+  /**
+   * Whether the name is the one TripleA gives the owner of land and sea without owner: it tells
+   * players by their names alone, so a nation of that name owns every sea zone and the game stops
+   * at its turn's end, "No territory attachment for …".
+   */
+  static boolean isTheGamesNeutral(final String nation) {
+    return Constants.PLAYER_NAME_NEUTRAL.equals(nation);
   }
 
   /**
@@ -1076,7 +1091,8 @@ final class MapProject {
   /**
    * Adds a nation with its turn and a color of its own, as one step.
    *
-   * @return false, changing nothing, for a name {@link #isFreeName} refuses
+   * @return false, changing nothing, for a name {@link #isFreeName} refuses and for the game's
+   *     own Neutral ({@link #isTheGamesNeutral})
    */
   boolean addNation(final String nation) {
     return addNation(nation, Optional.empty());
@@ -1087,7 +1103,9 @@ final class MapProject {
    * lists of its own with the same rules ({@link ProductionXml#withPurchasesLike}), all one step.
    */
   boolean addNation(final String nation, final Optional<String> buysLike) {
-    if (!isFreeName(nation) || filesNameTakenBy(nation).isPresent()) {
+    if (!isFreeName(nation)
+        || isTheGamesNeutral(nation)
+        || filesNameTakenBy(nation).isPresent()) {
       return false;
     }
     final Game added = MapXml.withNation(game(), nation);

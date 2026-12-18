@@ -1,6 +1,7 @@
 package eddies.mapeditor;
 
 import com.formdev.flatlaf.util.UIScale;
+import games.strategy.triplea.Constants;
 import games.strategy.triplea.image.UnitImageFactory;
 import games.strategy.triplea.ui.mapdata.MapData;
 import java.awt.BorderLayout;
@@ -70,6 +71,8 @@ final class MapLookEditor implements Editor {
   private static final int MAX_WIDTH = 1040;
   private static final Dimension PREVIEW = new Dimension(480, 320);
   private static final int SWATCH = 20;
+  // TripleA draws land without owner in the color of a nation named Neutral
+  private static final String NEUTRAL_COLOR = "color." + Constants.PLAYER_NAME_NEUTRAL;
   // the scales the game's map creator offers; a map's own value is added to them
   private static final List<String> SCALES =
       List.of("1.25", "1", "0.875", "0.8333", "0.75", "0.6666", "0.5625", "0.5");
@@ -231,6 +234,9 @@ final class MapLookEditor implements Editor {
     cards.row(
         check("Territory effect markers", MapData.PROPERTY_MAP_USETERRITORYEFFECTMARKERS, false));
     cards.row(check("Comment markers", MapData.PROPERTY_MAP_SHOWCOMMENTS, true));
+    final JPanel neutral = color(NEUTRAL_COLOR, project.neutralColor());
+    neutral.setToolTipText("The color of land that belongs to no nation");
+    cards.field("Land without owner", neutral);
     cards.more(
         "look.onMap",
         "More (2)",

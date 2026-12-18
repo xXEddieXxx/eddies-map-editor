@@ -1584,7 +1584,7 @@ final class DrawEditor implements Editor {
         areas.filter(a -> a.isOf(project.getFiles())).flatMap(a -> a.at(onMap));
     final Optional<DrawAreas.Area> from = joinedFrom();
     final boolean land = stepSide() == Surface.LAND;
-    if (namedAsIsland(onMap, area)) {
+    if (namedThoughSmall(onMap, area)) {
       return;
     }
     if (area.isEmpty()) {
@@ -1677,7 +1677,7 @@ final class DrawEditor implements Editor {
   void nameAt(final Point onMap) {
     final Optional<DrawAreas.Area> area =
         areas.filter(a -> a.isOf(project.getFiles())).flatMap(a -> a.at(onMap));
-    if (namedAsIsland(onMap, area)) {
+    if (namedThoughSmall(onMap, area)) {
       return;
     }
     if (area.isEmpty()) {
@@ -1697,38 +1697,44 @@ final class DrawEditor implements Editor {
 
   /**
    * Step 2's click inside land too small to be found as an area, eg an islet, which is no
-   * territory: it gets a name point, one step, as land with a name is a territory however small
-   * ({@link MapFiles#known}).
+   * territory, and step 3's inside such water, eg a small lake: it gets a name point, one step,
+   * as what has a name is a territory or sea zone however small ({@link MapFiles#known}).
    *
    * @param found the area at the click in the areas of the map as it is, if any
-   * @return whether the click was such a one, also when the land is too small even so, which is
+   * @return whether the click was such a one, also when the place is too small even so, which is
    *     said
    */
-  private boolean namedAsIsland(final Point onMap, final Optional<DrawAreas.Area> found) {
+  private boolean namedThoughSmall(final Point onMap, final Optional<DrawAreas.Area> found) {
     final MapFiles files = project.getFiles();
-    if (stepSide() != Surface.LAND
-        || areas.filter(a -> a.isOf(files)).isEmpty()
-        || found.filter(a -> a.shown().surface() == Surface.LAND).isPresent()
+    final Surface side = stepSide();
+    final boolean land = side == Surface.LAND;
+    if (areas.filter(a -> a.isOf(files)).isEmpty()
+        || found.filter(a -> a.shown().surface() == side).isPresent()
         || files.picture().filter(p -> !MapPicture.isBorderAt(p, onMap)).isEmpty()
         || files.land()
-            .filter(land -> land.getRaster().getSample(onMap.x, onMap.y, 0) != 0)
-            .isEmpty()) {
+            .filter(mask -> (mask.getRaster().getSample(onMap.x, onMap.y, 0) != 0) == land)
+            .isEmpty()
+        // a small piece a line cuts off a sea is no lake: its name would keep nothing
+        || (!land && !files.isLake(onMap))) {
       return false;
     }
+    final String kind = land ? "territory" : "sea zone";
     if (!MapPicture.hasRoomAt(files.picture().get(), onMap)) {
       // the search keeps no speck: a name point there would name nothing
-      tell.accept("! Too small to be a territory: paint the island bigger.");
+      tell.accept(
+          "! Too small to be a " + kind + ": paint the " + (land ? "island" : "lake") + " bigger.");
       return true;
     }
     final String name =
         project.freeName(
-            "Island", files.nameHints().stream().map(MapFiles.NameHint::name).toList());
+            land ? "Island" : "Lake",
+            files.nameHints().stream().map(MapFiles.NameHint::name).toList());
     final List<MapFiles.NameHint> hints = new ArrayList<>(files.nameHints());
-    hints.add(new MapFiles.NameHint(name, onMap, Surface.LAND));
-    // Join begins anew with it: what was clicked before would else join the island
+    hints.add(new MapFiles.NameHint(name, onMap, side));
+    // Join begins anew with it: what was clicked before would else join it
     joining = Optional.empty();
     project.editFiles(f -> f.withNameHints(hints));
-    tell.accept("✓ " + name + " is a territory now: click it again to name or join it.");
+    tell.accept("✓ " + name + " is a " + kind + " now: click it again to name or join it.");
     paint();
     return true;
   }

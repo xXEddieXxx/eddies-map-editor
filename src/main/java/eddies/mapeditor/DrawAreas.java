@@ -155,23 +155,24 @@ record DrawAreas(
   }
 
   /**
-   * The land names' points off the big land found: those that keep a small area in a search or
-   * would ({@link MapFiles#known}), so the areas are the same only while these are.
+   * The names' points off the big areas of their side: those that keep a small area in a search
+   * or would ({@link MapFiles#known}), so the areas are the same only while these are.
    */
+  // shortcut: a lake's name inside a big sea area (no coast line between) is not counted,
+  // compare the known points of areas with several once such drawings show wrong areas
   private Set<Point> keeping(final List<NameHint> hints) {
     final int least = layer.pixels().map(MapPicture::minArea).orElse(0);
     return hints.stream()
-        .filter(h -> h.surface() == Surface.LAND)
-        .map(NameHint::at)
         .filter(
-            p ->
-                at(p)
+            h ->
+                at(h.at())
                     // before it grew into its lines, as the search asks
                     .filter(
                         a ->
-                            a.shown().surface() == Surface.LAND
+                            a.shown().surface() == h.surface()
                                 && found.sizes()[a.shown().number()] >= least)
                     .isEmpty())
+        .map(NameHint::at)
         .collect(Collectors.toSet());
   }
 

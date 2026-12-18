@@ -196,6 +196,13 @@ final class RenameNationTest {
     assertThat(project.whyNotRenamedNation(OLD, territory).orElse(""))
         .as("a territory's")
         .startsWith("Already used");
+    assertThat(project.whyNotRenamedNation(OLD, "Neutral").orElse(""))
+        .as("the game's own name for land without owner")
+        .startsWith("TripleA keeps the name Neutral");
+    assertThat(project.nationNameProblem("Neutral").orElse(""))
+        .as("nor for a new nation")
+        .startsWith("TripleA keeps the name Neutral");
+    assertThat(project.addNation("Neutral")).as("not added either, eg by the wizard").isFalse();
     assertThat(project.whyNotRenamedNation(OLD, "So/viets").orElse(""))
         .as("a character no file name takes")
         .startsWith("No : <");

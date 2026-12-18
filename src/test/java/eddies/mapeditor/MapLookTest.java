@@ -59,6 +59,28 @@ final class MapLookTest {
         .isNull();
   }
 
+  @DisplayName("On the map has the color of land without owner, as map.properties gives it")
+  @Test
+  void landWithoutOwnerHasItsColor() throws Exception {
+    // given
+    final MapProject project = givenSavedMapWithRed();
+    project.setMapProperty("color.Neutral", "112233");
+
+    // when
+    final MapLookEditor look = new MapLookEditor(project);
+
+    // then
+    assertThat(inner(fieldOf(look.page(), "Land without owner"), JLabel.class).getIcon())
+        .as("a swatch to change it")
+        .isNotNull();
+    assertThat(
+            components((Container) fieldOf(look.page(), "Land without owner"))
+                .filter(JLabel.class::isInstance)
+                .map(c -> ((JLabel) c).getText()))
+        .as("the map's color for Neutral")
+        .contains("#112233");
+  }
+
   @DisplayName("Use the picture's size writes it into map.properties as one step; the problem goes")
   @Test
   void usesThePicturesSize() throws Exception {
@@ -784,7 +806,8 @@ final class MapLookTest {
         .isFalse();
     assertThat(components(look.page()).filter(JLabel.class::isInstance).map(JLabel.class::cast))
         .as("the reason is shown, not only a disabled button")
-        .anyMatch(l -> l.getText().contains("Needs the territories' outlines first."));
+        .anyMatch(
+            l -> String.valueOf(l.getText()).contains("Needs the territories' outlines first."));
     assertThat(wentToTerritories).as("the link leads to Territories").isTrue();
   }
 

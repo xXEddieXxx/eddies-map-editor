@@ -91,6 +91,9 @@ the map's toolbar, and the two above the territories list.
       it fits its territory, and more as you zoom in. From about 85 % they are the game's own
       again. The game and the name places are as they were.
     - **Owners** each territory in its owner's colour.
+      In Game and Owners land is filled with the owner's colour as TripleA fills it: solid,
+      with the borders over it and the relief on top. So the colour is the one in Nations. On
+      a map with map.mapBlends=true the picture shows through the colour instead.
     - **Political** each territory in its owner's alliance colour.
     - **Values** each territory's PUs per turn, capital and victory city, at its center. Where
       the game draws the number is set in Territories' Places › PUs.

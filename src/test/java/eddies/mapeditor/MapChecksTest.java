@@ -44,6 +44,27 @@ final class MapChecksTest {
         .isEmpty();
   }
 
+  @DisplayName(
+      "A nation named Neutral, the game's own name for land without owner, is a problem that"
+          + " says to rename it in Nations")
+  @Test
+  void nationNamedNeutralIsAProblem() throws Exception {
+    // given
+    final Game game = givenMinimapWithoutItaliansCapital();
+    final String nation = MapXml.nations(game).getFirst();
+
+    // when
+    final List<Problem> problems =
+        MapChecks.quick(MapXml.withRenamedNation(game, nation, "Neutral"), MapFiles.none());
+
+    // then
+    assertThat(MapChecks.quick(game, MapFiles.none())).as("given no problem before").isEmpty();
+    assertThat(problems)
+        .as("told with the tool that renames it")
+        .extracting(p -> p.tool().orElse(""), p -> p.text().contains("rename it in Nations"))
+        .containsExactly(tuple("Nations", true));
+  }
+
   @DisplayName("A territory without neighbours is a note with its tool and territory, no problem")
   @Test
   void loneTerritoryIsANote() throws Exception {

@@ -19,6 +19,28 @@ the map has a folder, its flag; a click chooses one.
     !!! tip
         The new nation has no land yet: who owns which land is set in Territories.
 
+??? info "Names the game has flags and units for"
+
+    TripleA brings flags and unit pictures of its own. A nation named exactly like one of
+    them, eg `Germans`, not `Germany`, has them without a file in the map (TripleA 2026-11.16;
+    a newer TripleA may have more):
+
+    - **Flag and unit pictures**: Americans, British, Chinese, French, Germans, Italians,
+      Japanese, Russians.
+    - **Flag only**: ANZAC, Australians, Austria-Hungary, Canadians, Commonwealth, Confederacy,
+      Dutch, Finns, FreeFrench, Greeks, Indians, NATO, Ottomans, Pirates, Polish,
+      Puppet_States, Romanians, Spanish, Swedish, Union.
+
+    Every other nation needs its own **Flag…** and unit pictures (Units).
+
+    !!! warning
+        Do not name a nation **Neutral**. That is TripleA's own name for land and sea without
+        owner, with a flag and units of its own: a nation of that name would own every sea
+        zone, and the game stops at its turn ("No territory attachment for …"). The editor
+        refuses the name and lists a nation that has it among the problems. Land without an
+        owner is neutral already (its colour: Map look, **Land without owner**); for a neutral
+        side that plays, take another name, eg *Neutrals*.
+
 ??? task "Give a nation its color and flag"
 
     1. Choose the nation in the list.

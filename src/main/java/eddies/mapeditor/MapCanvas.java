@@ -182,6 +182,8 @@ final class MapCanvas extends JComponent {
   private final transient Map<String, Optional<Image>> unitPictures = new HashMap<>();
   // the picture made smaller once, for a zoom at which the screen holds more tiles than are kept
   private transient @Nullable BufferedImage overview;
+  // the relief apart, as the game draws the land's colors between the two
+  private transient @Nullable BufferedImage reliefOverview;
   private transient List<Object> overviewOf = List.of();
   private Optional<Dimension> overviewSize = Optional.empty();
   // told while the map's picture is read from its tiles for the small zooms, eg for a bar
@@ -2597,13 +2599,16 @@ final class MapCanvas extends JComponent {
     g.translate(-square.x * LAYER_SIZE, -square.y * LAYER_SIZE);
     g.scale(zoom, zoom);
     final boolean picture = showPicture && paintPicture(g);
+    final Map<String, List<Polygon>> polygons = project.getFiles().polygons();
+    final List<String> shown = shownIn(g.getClipBounds());
+    if (picture && landAsPlayed()) {
+      paintLand(g, shown, polygons);
+    }
     if (picture && drawsRelief()) {
       paintRelief(g);
     }
     reference.ifPresent(r -> paintReference(g, r));
-    final Map<String, List<Polygon>> polygons = project.getFiles().polygons();
-    shownIn(g.getClipBounds())
-        .forEach(territory -> paintTerritory(g, territory, polygons.get(territory), picture));
+    shown.forEach(territory -> paintTerritory(g, territory, polygons.get(territory), picture));
     if (showingTextures) {
       paintTerrain(g, screenScale);
     }
@@ -2615,6 +2620,30 @@ final class MapCanvas extends JComponent {
     }
     g.dispose();
     return drawn;
+  }
+
+  /**
+   * Whether land shows as the game draws it: solid in its owner's color, between the picture and
+   * the relief. Not on a map with blends, where the game mixes the two, and not while borders are
+   * drawn, as those lines go into the picture.
+   */
+  private boolean landAsPlayed() {
+    return (mode == MapMode.GAME || mode == MapMode.OWNERS)
+        && !hidingRelief
+        && !project.getFiles().blends();
+  }
+
+  /** The land solid in its colors, then its outlines over them, so no fill covers a border. */
+  private void paintLand(
+      final Graphics2D g, final List<String> shown, final Map<String, List<Polygon>> polygons) {
+    final List<String> land = shown.stream().filter(t -> !look(t).water()).toList();
+    for (final String territory : land) {
+      g.setColor(fill(look(territory)));
+      g.fill(filled.computeIfAbsent(territory, project.getFiles()::filled));
+    }
+    g.setColor(OUTLINE);
+    g.setStroke(new BasicStroke((float) (1 / zoom)));
+    land.forEach(territory -> polygons.get(territory).forEach(g::draw));
   }
 
   /** Only the square's part of the picture is drawn, scaled as it lies: no copy of its size. */
@@ -2833,11 +2862,15 @@ final class MapCanvas extends JComponent {
   }
 
   /**
-   * The relief over the picture, loaded or in tiles, as the game draws it; at a small zoom the
-   * smaller copy of the picture has it already.
+   * The relief over the picture, loaded or in tiles, as the game draws it; at a small zoom its
+   * smaller copy, made with the picture's.
    */
   private void paintRelief(final Graphics2D g) {
     if (zoom <= OVERVIEW_ZOOM) {
+      final Dimension map = project.getFiles().size();
+      if (reliefOverview != null) {
+        g.drawImage(reliefOverview, 0, 0, map.width, map.height, null);
+      }
       return;
     }
     final Optional<BufferedImage> loaded = project.getFiles().relief();
@@ -2889,6 +2922,7 @@ final class MapCanvas extends JComponent {
           || !source.get(1).equals(overviewOf.get(1))
           || !sizeOf(files.picture()).equals(overviewSize)) {
         overview = null;
+        reliefOverview = null;
       }
       overviewOf = source;
       overviewSize = sizeOf(files.picture());
@@ -2898,9 +2932,9 @@ final class MapCanvas extends JComponent {
       if (fromTiles) {
         loading.started("Loading the map's picture…");
       }
-      new SwingWorker<BufferedImage, int[]>() {
+      new SwingWorker<List<BufferedImage>, int[]>() {
         @Override
-        protected BufferedImage doInBackground() {
+        protected List<BufferedImage> doInBackground() {
           return newOverview(files, relief, (done, all) -> publish(new int[] {done, all}));
         }
 
@@ -2919,7 +2953,9 @@ final class MapCanvas extends JComponent {
           }
           try {
             if (source.equals(overviewOf)) {
-              overview = get();
+              final List<BufferedImage> made = get();
+              overview = made.getFirst();
+              reliefOverview = made.size() > 1 ? made.getLast() : null;
               repaint();
             }
           } catch (final InterruptedException e) {
@@ -2938,8 +2974,11 @@ final class MapCanvas extends JComponent {
     return picture.map(p -> new Dimension(p.getWidth(), p.getHeight()));
   }
 
-  /** The picture or the tiles drawn smaller, at most {@link #OVERVIEW_WIDTH} wide. */
-  private static BufferedImage newOverview(
+  /**
+   * The picture or the tiles drawn smaller, at most {@link #OVERVIEW_WIDTH} wide, and after it the
+   * relief alone, when drawn.
+   */
+  private static List<BufferedImage> newOverview(
       final MapFiles files, final boolean relief, final BiConsumer<Integer, Integer> progress) {
     final Dimension map = files.size();
     final int size = MapFiles.tileSize();
@@ -2949,15 +2988,8 @@ final class MapCanvas extends JComponent {
     final int all = columns * rows * (relief && files.relief().isEmpty() ? 2 : 1);
     final int[] done = {0};
     final double scale = Math.min(OVERVIEW_ZOOM, OVERVIEW_WIDTH / (double) Math.max(1, map.width));
-    final BufferedImage small =
-        new BufferedImage(
-            Math.max(1, (int) (map.width * scale)),
-            Math.max(1, (int) (map.height * scale)),
-            BufferedImage.TYPE_INT_ARGB);
-    final Graphics2D g = small.createGraphics();
-    g.setRenderingHint(
-        RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-    g.scale(scale, scale);
+    final BufferedImage small = newSmall(map, scale);
+    final Graphics2D g = scaled(small, scale);
     if (files.picture().isPresent()) {
       g.drawImage(files.picture().get(), 0, 0, null);
     } else {
@@ -2973,25 +3005,44 @@ final class MapCanvas extends JComponent {
         }
       }
     }
-    if (relief) {
-      if (files.relief().isPresent()) {
-        g.drawImage(files.relief().get(), 0, 0, null);
-      } else {
-        for (int column = 0; column * size < map.width; column++) {
-          for (int row = 0; row * size < map.height; row++) {
-            final int x = column * size;
-            final int y = row * size;
-            files
-                .reliefTile(column, row)
-                .flatMap(MapCanvas::read)
-                .ifPresent(t -> g.drawImage(t, x, y, null));
-            progress.accept(++done[0], all);
-          }
+    g.dispose();
+    if (!relief) {
+      return List.of(small);
+    }
+    final BufferedImage over = newSmall(map, scale);
+    final Graphics2D onRelief = scaled(over, scale);
+    if (files.relief().isPresent()) {
+      onRelief.drawImage(files.relief().get(), 0, 0, null);
+    } else {
+      for (int column = 0; column * size < map.width; column++) {
+        for (int row = 0; row * size < map.height; row++) {
+          final int x = column * size;
+          final int y = row * size;
+          files
+              .reliefTile(column, row)
+              .flatMap(MapCanvas::read)
+              .ifPresent(t -> onRelief.drawImage(t, x, y, null));
+          progress.accept(++done[0], all);
         }
       }
     }
-    g.dispose();
-    return small;
+    onRelief.dispose();
+    return List.of(small, over);
+  }
+
+  private static BufferedImage newSmall(final Dimension map, final double scale) {
+    return new BufferedImage(
+        Math.max(1, (int) (map.width * scale)),
+        Math.max(1, (int) (map.height * scale)),
+        BufferedImage.TYPE_INT_ARGB);
+  }
+
+  private static Graphics2D scaled(final BufferedImage small, final double scale) {
+    final Graphics2D g = small.createGraphics();
+    g.setRenderingHint(
+        RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+    g.scale(scale, scale);
+    return g;
   }
 
   private Optional<Image> tile(final int column, final int row) {
@@ -3068,11 +3119,13 @@ final class MapCanvas extends JComponent {
     final Look look = look(territory);
     // without the territories inside it, eg a sea zone's islands, which the fill would cover
     final Shape area = filled.computeIfAbsent(territory, project.getFiles()::filled);
-    // the game view as the game draws it: the owner's color thin over the picture, seas clear
+    // the game view as the game draws it: seas clear; land solid under the relief (paintLand),
+    // or, on a map with blends or while borders are drawn, its color thin over the picture
     final boolean asPlayed = mode == MapMode.GAME && overPicture;
     // the sides in solid colors, as in the legend; the picture only just shows through
     final boolean political = mode == MapMode.POLITICAL;
-    if (!(asPlayed && look.water())) {
+    final boolean filledBelow = overPicture && !look.water() && landAsPlayed();
+    if (!(asPlayed && look.water()) && !filledBelow) {
       final Color fill = fill(look);
       g.setColor(overPicture ? withAlpha(fill, asPlayed ? 0x59 : political ? 0xE0 : 0x8C) : fill);
       g.fill(area);

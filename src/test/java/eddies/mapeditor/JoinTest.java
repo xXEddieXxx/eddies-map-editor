@@ -332,6 +332,51 @@ class JoinTest {
   }
 
   @DisplayName(
+      "Step 3's click on a lake smaller than the least area, which is part of its land, names it"
+          + " Lake: Done makes a sea zone of it")
+  @Test
+  void smallLakeClickedIsASeaZone() throws Exception {
+    // given: a sheet whose least area is 144 px, land with a lake of 11 x 11
+    final MapProject project = givenSea(new Dimension(2400, 1200));
+    project.paintArea(new Rectangle(900, 400, 300, 300), Surface.LAND, LINES);
+    project.paintArea(new Rectangle(1000, 500, 11, 11), Surface.SEA, LINES);
+    final DrawEditor editor = givenJoining(project);
+    final Point lake = new Point(1005, 505);
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.chooseStep(DrawEditor.Step.SEA_ZONES);
+          editor.chooseJoin();
+          editor.joinAt(lake);
+        });
+    final Optional<String> area =
+        editor
+            .areas()
+            .orElseThrow()
+            .at(lake)
+            .map(a -> a.shown().surface() + " " + a.shown().name());
+    final List<MapFiles.NameHint> withSea = new ArrayList<>(project.getFiles().nameHints());
+    withSea.add(new MapFiles.NameHint("Ocean", new Point(10, 10), Surface.SEA));
+    final List<Point> known = project.getFiles().withNameHints(withSea).known();
+    done(project);
+
+    // then
+    assertThat(told)
+        .as("the click says the lake is a sea zone now")
+        .containsExactly("✓ Lake is a sea zone now: click it again to name or join it.");
+    assertThat(area).as("its own area in Draw at once").contains(Surface.SEA + " Lake");
+    assertThat(known)
+        .as("a lake's name keeps its area; a sea's does not, as several would part the sea")
+        .containsExactly(lake);
+    assertThat(MapXml.territories(project.game()))
+        .as("Done makes it a sea zone beside the sea and the land")
+        .contains("Lake")
+        .hasSize(3);
+    assertThat(MapXml.isWater(project.game(), "Lake")).as("water").isTrue();
+  }
+
+  @DisplayName(
       "The step that named a small island undone: it is no area again; an island of a few pixels"
           + " is told too small and gets no name")
   @Test

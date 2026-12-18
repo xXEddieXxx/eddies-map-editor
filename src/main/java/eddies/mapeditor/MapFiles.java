@@ -23,6 +23,7 @@ import java.awt.image.AffineTransformOp;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.IndexColorModel;
+import java.awt.image.Raster;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
@@ -970,15 +971,44 @@ record MapFiles(
   }
 
   /**
-   * The points whose areas a search keeps however small: the territories' centers and Draw's land
-   * names, so an island named there is a territory, while islets without a name stay their sea
-   * zone's.
+   * The points whose areas a search keeps however small: the territories' centers, Draw's land
+   * names and its names in a lake ({@link #isLake}), so an island or a lake named there is a
+   * territory or a sea zone, while those without a name stay part of what lies around them. A
+   * sea's name is none: several in one sea would part it.
    */
   List<Point> known() {
     return Stream.concat(
             centers.values().stream(),
-            nameHints.stream().filter(h -> h.surface() == MapPicture.Surface.LAND).map(NameHint::at))
+            nameHints.stream()
+                .filter(h -> h.surface() == MapPicture.Surface.LAND || isLake(h.at()))
+                .map(NameHint::at))
         .toList();
+  }
+
+  /**
+   * Whether the point lies in water of {@link #land} smaller than the least area of a territory,
+   * which a search finds only with a known point in it.
+   */
+  boolean isLake(final Point at) {
+    if (land.isEmpty()) {
+      return false;
+    }
+    final Raster mask = land.get().getRaster();
+    final int least = MapPicture.minArea(land.get());
+    final Set<Point> seen = new HashSet<>();
+    final List<Point> open = new ArrayList<>(List.of(at));
+    while (!open.isEmpty() && seen.size() < least) {
+      final Point p = open.removeLast();
+      if (mask.getBounds().contains(p) && mask.getSample(p.x, p.y, 0) == 0 && seen.add(p)) {
+        open.addAll(
+            List.of(
+                new Point(p.x - 1, p.y),
+                new Point(p.x + 1, p.y),
+                new Point(p.x, p.y - 1),
+                new Point(p.x, p.y + 1)));
+      }
+    }
+    return !seen.isEmpty() && seen.size() < least;
   }
 
   /** Whether the area found within the box ends on its edge inside the picture: it was cut. */
@@ -5229,6 +5259,12 @@ record MapFiles(
   boolean showsRelief() {
     return Boolean.parseBoolean(
         properties.getProperty(MapData.PROPERTY_MAP_HASRELIEF, "true").strip());
+  }
+
+  /** Whether the game may mix the relief with the picture: map.mapBlends, off unless set. */
+  boolean blends() {
+    return Boolean.parseBoolean(
+        properties.getProperty(MapData.PROPERTY_MAP_MAPBLENDS, "false").strip());
   }
 
   /**

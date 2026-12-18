@@ -310,8 +310,8 @@ final class HomeEditor implements Editor {
       welcome.add(
           "Left out: "
               + String.join(", ", made.refusedNations())
-              + ". A nation needs a name of its own, not a territory's or a unit's, without : <"
-              + " or (. Add them in Nations.");
+              + ". A nation needs a name of its own, not a territory's or a unit's, nor Neutral,"
+              + " without : < or (. Add them in Nations.");
     }
     fill();
   }
