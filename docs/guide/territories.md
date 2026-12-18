@@ -61,7 +61,9 @@ chosen territory in place of the list.
        **Shape** (a click draws a circle, triangle, square, hexagon or octagon; size, rotation and
        Snap in the pill over the map) or **Eraser**; **Move** after them shifts a border, see the
        next task. The relief is hidden so the lines show;
-       lines take the width and colour most of the picture's lines have.
+       lines take the width and colour most of the picture's lines have, or those chosen in
+       the pill: black or a dark grey, brown, red or blue, 1 to 12 px (dark only, as
+       territories are found by their dark lines).
     2. Draw across the picture. A line joins existing borders where it ends near them. The
        **Eraser** takes a line away where you drag, or a whole border with a click.
     3. Press **Make territories** in the pill over the map; it counts the lines drawn since

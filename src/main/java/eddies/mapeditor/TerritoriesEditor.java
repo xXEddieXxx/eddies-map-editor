@@ -647,6 +647,7 @@ final class TerritoriesEditor implements Editor {
             moveSize,
             borders.shapeTools,
             borders.lineShape,
+            borders.lineLook,
             makeTerritories)
         .forEach(drawFields::add);
     reshapeFields.setOpaque(false);
@@ -1773,6 +1774,9 @@ final class TerritoriesEditor implements Editor {
     borders.shapeTools.setVisible(mode == Mode.DRAW && drawTool == Tool.SHAPE);
     borders.lineShape.setVisible(
         mode == Mode.DRAW && (drawTool == Tool.LINE || drawTool == Tool.POLYGON));
+    // with the tools that draw a line
+    borders.lineLook.setVisible(
+        mode == Mode.DRAW && drawTool != Tool.ERASER && drawTool != Tool.MOVE);
     showReshapeTools();
     toolRow.revalidate();
     places.setSelected(mode == Mode.DECORATE || !shownPlaces.equals(ShownPlaces.NONE));

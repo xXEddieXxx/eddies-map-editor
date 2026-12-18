@@ -27,6 +27,7 @@ import javax.swing.AbstractButton;
 import javax.swing.DefaultButtonModel;
 import javax.swing.JComboBox;
 import javax.swing.JPanel;
+import javax.swing.JSpinner;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -186,6 +187,125 @@ final class LineShapeTest {
                 .count())
         .as("rough: mostly off the straight line down x 200")
         .isLessThan(100);
+  }
+
+  @DisplayName(
+      "In Draw a border ending far from any border is drawn open; a second line from its end to"
+          + " the coast closes it: two territories")
+  @Test
+  void borderDrawnInTwoPieces() throws Exception {
+    // given
+    final MapProject project = givenLand();
+    final List<Long> seen = new ArrayList<>();
+
+    // when: from the coast to the middle of the land, then on to the other coast
+    for (final List<Point> piece :
+        List.of(
+            List.of(new Point(200, 102), new Point(200, 200)),
+            List.of(new Point(200, 200), new Point(200, 298)))) {
+      BorderTools.drawSnapped(
+          new JPanel(),
+          project,
+          project.getFiles().picture().orElseThrow(),
+          piece,
+          LINES,
+          1,
+          Optional.of(Surface.LAND));
+      seen.add(landAndSea(project).getFirst());
+    }
+
+    // then
+    assertThat(lineAt(project, 200, 150)).as("the first piece is drawn").isTrue();
+    assertThat(seen).as("one territory while open, two once closed").containsExactly(1L, 2L);
+  }
+
+  @DisplayName(
+      "Draw's border in the color and width chosen: drawn dark red and 6 px wide, and still a"
+          + " border that parts the land")
+  @Test
+  void borderInChosenColorAndWidth() throws Exception {
+    // given
+    final MapProject project = givenLand();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  new MapView(project, () -> {}, () -> {}, () -> {}),
+                  (region, taken, dropped, failed) -> {},
+                  () -> {},
+                  new DefaultButtonModel());
+          editor.chooseStep(DrawEditor.Step.TERRITORIES);
+          editor.choose(DrawEditor.Paint.BORDER, DrawEditor.Tool.BRUSH);
+          editor.borders().chooseLineLook("Dark red", 6);
+          editor.drawn(List.of(new Point(200, 102), new Point(200, 298)));
+        });
+
+    // then
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    assertThat(new Color(picture.getRGB(200, 200)))
+        .as("the line's color")
+        .isEqualTo(new Color(0x7A0000));
+    assertThat(IntStream.range(190, 210).filter(x -> lineAt(project, x, 200)).count())
+        .as("6 px wide")
+        .isEqualTo(6);
+    assertThat(landAndSea(project).getFirst()).as("it parts the land in two").isEqualTo(2);
+  }
+
+  @DisplayName(
+      "Draw's pill has the border lines' color and width with the tools that draw them, the"
+          + " width the picture's until chosen; a color chosen alone keeps that width")
+  @Test
+  void pillHasBorderLineLook() throws Exception {
+    // given: land whose coast is 4 px wide, not the width the field starts with
+    final MapProject project = givenSheet("wide");
+    project.paintArea(
+        new Rectangle(100, 100, 200, 200),
+        Surface.LAND,
+        new MapPicture.LineStyle(4, Color.BLACK));
+    final List<Object> seen = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = new MapView(project, () -> {}, () -> {}, () -> {});
+          final DrawEditor editor =
+              new DrawEditor(
+                  project,
+                  map,
+                  (region, taken, dropped, failed) -> {},
+                  () -> {},
+                  new DefaultButtonModel());
+          editor.chooseStep(DrawEditor.Step.TERRITORIES);
+          editor.choose(DrawEditor.Paint.BORDER, DrawEditor.Tool.BRUSH);
+          seen.add(find(map, JSpinner.class, "Border line width in pixels").getValue());
+          find(map, JComboBox.class, "Border line color").setSelectedItem("Dark blue");
+          editor.drawn(List.of(new Point(200, 102), new Point(200, 298)));
+          editor.choose(DrawEditor.Paint.BORDER, DrawEditor.Tool.ERASER);
+          seen.add(hasBorderLineLook(map));
+          editor.chooseStep(DrawEditor.Step.LAND_AND_SEA);
+          seen.add(hasBorderLineLook(map));
+        });
+
+    // then
+    assertThat(seen)
+        .as("with the Pen as wide as the picture's lines; none with the Eraser nor in step 1")
+        .containsExactly(4, false, false);
+    assertThat(new Color(project.getFiles().picture().orElseThrow().getRGB(200, 200)))
+        .as("the line in the color chosen")
+        .isEqualTo(new Color(0x10206E));
+    assertThat(IntStream.range(190, 210).filter(x -> lineAt(project, x, 200)).count())
+        .as("as wide as the picture's lines")
+        .isEqualTo(4);
+  }
+
+  private static boolean hasBorderLineLook(final Container in) {
+    return all(in)
+        .filter(JComboBox.class::isInstance)
+        .anyMatch(
+            c -> "Border line color".equals(c.getAccessibleContext().getAccessibleName()));
   }
 
   @DisplayName("An arc across a corner of the sea parts it: the search finds two sea zones")

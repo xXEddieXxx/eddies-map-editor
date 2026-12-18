@@ -1023,11 +1023,11 @@ public final class MapMakerWindow extends JFrame {
     }
     final MapProject findingIn = project;
     final int edits = findingIn.pictureEdits();
-    // small islands of the map found again, where its centers are
-    final List<Point> known = List.copyOf(findingIn.getFiles().centers().values());
+    // small islands of the map found again, where its centers are or Draw named them
+    final MapFiles files = findingIn.getFiles();
     inBackground(
         "Could not make the territories",
-        () -> MapPicture.detect(picture.get(), known),
+        () -> MapPicture.detect(picture.get(), files.known()),
         detected -> {
           // a picture loaded meanwhile keeps its territories until Make territories is pressed
           // nor one a line was drawn into meanwhile
@@ -1186,7 +1186,7 @@ public final class MapMakerWindow extends JFrame {
           if (noRoom.isPresent()) {
             throw new IOException(noRoom.get());
           }
-          return from.withBordersFrom(image, MapPicture.detect(image, from.centers().values()));
+          return from.withBordersFrom(image, MapPicture.detect(image, from.known()));
         },
         redrawn -> {
           try {

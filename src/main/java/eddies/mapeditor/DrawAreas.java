@@ -16,6 +16,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -63,6 +65,7 @@ record DrawAreas(
       List<DetectedTerritory> territories,
       TerritoryLayer numbers,
       int[] pixels,
+      int[] sizes,
       Map<Integer, Point> points) {}
 
   /** What the areas were worked out of; the picture weakly, as undo may forget it. */
@@ -102,9 +105,14 @@ record DrawAreas(
    */
   static DrawAreas of(
       final MapProject project, final MapFiles files, final Optional<DrawAreas> before) {
+    final Optional<DrawAreas> same =
+        before.filter(
+            b ->
+                b.from.hasAreasOf(files)
+                    && b.keeping(b.from.hints()).equals(b.keeping(files.nameHints())));
     final Found found =
-        before.filter(b -> b.from.hasAreasOf(files)).map(DrawAreas::found).orElseGet(
-                () -> find(files.picture().orElseThrow(), files.centers().values()));
+        same.map(DrawAreas::found)
+            .orElseGet(() -> find(files.picture().orElseThrow(), files.known()));
     final List<DetectedTerritory> territories = found.territories();
     final Map<DetectedTerritory, Integer> numberOf = new IdentityHashMap<>();
     territories.forEach(t -> numberOf.put(t, numberOf.size() + 1));
@@ -142,10 +150,29 @@ record DrawAreas(
         found,
         From.of(files),
         // the same areas and land: divided as before, without looking again
-        before
-            .filter(b -> b.from.hasAreasOf(files))
-            .map(DrawAreas::dividesSea)
+        same.map(DrawAreas::dividesSea)
             .orElseGet(() -> dividedSea(found, files.land())));
+  }
+
+  /**
+   * The land names' points off the big land found: those that keep a small area in a search or
+   * would ({@link MapFiles#known}), so the areas are the same only while these are.
+   */
+  private Set<Point> keeping(final List<NameHint> hints) {
+    final int least = layer.pixels().map(MapPicture::minArea).orElse(0);
+    return hints.stream()
+        .filter(h -> h.surface() == Surface.LAND)
+        .map(NameHint::at)
+        .filter(
+            p ->
+                at(p)
+                    // before it grew into its lines, as the search asks
+                    .filter(
+                        a ->
+                            a.shown().surface() == Surface.LAND
+                                && found.sizes()[a.shown().number()] >= least)
+                    .isEmpty())
+        .collect(Collectors.toSet());
   }
 
   /**
@@ -236,7 +263,7 @@ record DrawAreas(
         points.put(number, areas.territories().get(i).center());
       }
     }
-    return new Found(areas.territories(), numbers, numbers.counts(), points);
+    return new Found(areas.territories(), numbers, numbers.counts(), areas.sizes(), points);
   }
 
   /** The area at the point of the map; empty on none, eg in a wide dark frame. */

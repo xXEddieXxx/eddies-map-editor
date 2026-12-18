@@ -213,7 +213,9 @@ territory or undoing Done.
 
     1. Click **2 Territories** in the panel: the tools above the map now draw border lines, the
        **Pen** chosen. Choose another tool if you like:
-       - **Pen**: drag a line from border to border.
+       - **Pen**: drag a line from border to border. A line that ends in the open stays, so a
+         long border can be drawn in pieces: start the next line at its end. The area is
+         divided once the border reaches another border, the coast or the map's edge.
        - **Line**: click points, double-click or Enter at the last; Backspace takes back a
          point, Esc the line. In the pill over the map choose how it runs between the points:
          **Straight**, **Rough**, **Rougher** or **Roughest** (a rough line is the same each
@@ -229,9 +231,14 @@ territory or undoing Done.
        - **Shape**: choose **Circle**, **Triangle**, **Square**, **Hexagon** or **Octagon**, its
          **Size** across its corners in pixels and its **Rotation °**, then click on the map. The
          shape's outline follows the mouse.
-    2. The line is drawn into the picture in the style of its lines. A line's ends are brought to
-       a border, the coast or the map's edge near them; one ending far from any, and not back at
-       its start, is not drawn, and a message says so. A rectangle, ellipse, polygon or shape is
+    2. The line is drawn into the picture in the style of its lines. The pill over the map has
+       the color and the width in pixels of the lines drawn next: at first those of the
+       picture's lines, then **Black** or a dark grey, brown, red or blue. Only dark colors,
+       as the editor finds the territories by their dark lines; borders in any color and width
+       come with the relief (Map look, **Create relief**). A line that **Move** pushes is drawn
+       anew like the picture's lines. A line's ends are brought to
+       a border, the coast or the map's edge near them; one ending far from any stays open and
+       divides nothing until a further line brings it to a border. A rectangle, ellipse, polygon or shape is
        closed: it becomes a territory of its own. Each line or shape is one step: Ctrl+Z
        takes it back.
 
@@ -418,9 +425,15 @@ territory or undoing Done.
        in the bigger part and the neighbours of both. It is one step: Ctrl+Z takes it back.
 
     - A territory without a name is asked its name first, in a field on the map; island and
-      territory then get it in one step.
+      territory then get it in one step. If only the area clicked first has a name, the
+      other becomes part of it, whichever way round you click.
+    - A very small island is at first part of its sea zone. Click it with **Join** or
+      **Names**: it is named *Island* and is a territory from then on; click it again to
+      join or rename it. Small islands without a name stay part of the sea zone; one of only
+      a few pixels is too small even so: paint it bigger.
     - Join more islands the same way: a territory may have any number of parts.
-    - Only the area you click first changes: what was joined to it before keeps the name it had.
+    - Only the area you click first changes: what was joined to it before keeps the name it
+      had. (If only the first has a name, it is the second that changes.)
     - Land joins land and sea zones join sea zones (step 3); land with sea is refused.
     - To part it again, press **Join**, click the island and press **Own territory** in the
       pill: it loses the shared name and is a territory of its own again, without a name

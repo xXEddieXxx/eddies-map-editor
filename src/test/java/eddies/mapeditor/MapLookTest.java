@@ -282,6 +282,35 @@ final class MapLookTest {
     assertThat(options.get(1).look()).as("no look: the first").isEqualTo(ReliefMaker.Look.FIRST);
   }
 
+  @DisplayName("Create relief's border line: its width and color start with the look and are taken")
+  @Test
+  void reliefOptionsHaveBorderLine() throws Exception {
+    // given
+    final MapFiles files =
+        givenSavedMapWithRed()
+            .getFiles()
+            .withProperty(ReliefMaker.Look.KEY, "50,waves,border=3,bordercolor=8a1c1c");
+    final List<ReliefMaker.Look> looks = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapLookEditor.ReliefOptions options =
+              new MapLookEditor.ReliefOptions(files, Set.of());
+          looks.add(options.look());
+          options.setBorderColor(new Color(0x1C, 0x8A, 0x1C));
+          looks.add(options.look());
+        });
+
+    // then
+    assertThat(looks.get(0).text())
+        .as("as the relief was made")
+        .isEqualTo("50,waves,border=3,bordercolor=8a1c1c");
+    assertThat(looks.get(1).text())
+        .as("the color chosen")
+        .isEqualTo("50,waves,border=3,bordercolor=1c8a1c");
+  }
+
   @DisplayName("Change the relief… opens Create relief with outlines, nothing without")
   @Test
   void showReliefOpensCreateRelief() throws Exception {

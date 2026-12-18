@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.swing.AbstractButton;
 import javax.swing.DefaultButtonModel;
@@ -247,6 +248,50 @@ final class TerritoriesEditorTest {
     assertThat(found)
         .as("Make territories gets the picture with the line")
         .containsExactly(after[0]);
+  }
+
+  @DisplayName(
+      "Borders' pill has the lines' color and width with the tools that draw, not with the"
+          + " Eraser; a line is drawn in the color and width chosen")
+  @Test
+  void bordersInChosenColorAndWidth() throws Exception {
+    // given: a map whose picture is held, its lines black and 3 px wide
+    final MapProject project = givenPictureMap();
+    final List<Boolean> shown = new ArrayList<>();
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapView map = givenMap(project);
+          final TerritoriesEditor editor = new TerritoriesEditor(project, map);
+          editor.showing();
+          borderTool(map, DrawEditor.Tool.ERASER).doClick();
+          shown.add(showsLineColor(map));
+          borderTool(map, DrawEditor.Tool.BRUSH).doClick();
+          shown.add(showsLineColor(map));
+          editor.borders().chooseLineLook("Dark red", 5);
+          editor.borders().drawn(List.of(new Point(300, 20), new Point(300, 100)));
+        });
+
+    // then
+    final BufferedImage picture = project.getFiles().picture().orElseThrow();
+    assertThat(shown).as("not with the Eraser, with the Pen").containsExactly(false, true);
+    assertThat(picture.getRGB(300, 60) & 0xFFFFFF).as("dark red").isEqualTo(0x7A0000);
+    assertThat(
+            IntStream.range(290, 310)
+                .filter(x -> (picture.getRGB(x, 60) & 0xFFFFFF) == 0x7A0000)
+                .count())
+        .as("5 px wide")
+        .isEqualTo(5);
+  }
+
+  private static boolean showsLineColor(final MapView map) {
+    return all(map)
+        .filter(JComboBox.class::isInstance)
+        .anyMatch(
+            c ->
+                c.getParent().isVisible()
+                    && "Border line color".equals(c.getAccessibleContext().getAccessibleName()));
   }
 
   @DisplayName("Territories shows Draw's border tools, Move among them; one chosen edits the map's"

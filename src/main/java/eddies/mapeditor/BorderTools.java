@@ -3,6 +3,7 @@ package eddies.mapeditor;
 import eddies.mapeditor.DrawEditor.BorderShape;
 import eddies.mapeditor.DrawEditor.Tool;
 import eddies.mapeditor.MakerIcon.Glyph;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.Point;
@@ -50,6 +51,18 @@ final class BorderTools {
   static final String ARC_HOW_TO = "Click start and end, then move to bend the arc and click.";
   // how near a border, in pixels of the screen, a drawn line's end is brought to it
   private static final int SNAP_PIXELS = 12;
+  // the colors a border may be drawn in: dark ones, as the search takes only dark lines for
+  // borders (free colors are the relief's, Map look); the first stands for the picture's own
+  private static final List<String> LINE_COLOR_NAMES =
+      List.of("Like its lines", "Black", "Dark grey", "Dark brown", "Dark red", "Dark blue");
+  private static final List<Color> LINE_COLORS =
+      List.of(
+          Color.BLACK,
+          Color.BLACK,
+          new Color(0x3A3A3A),
+          new Color(0x4A2A12),
+          new Color(0x7A0000),
+          new Color(0x10206E));
 
   private final Component page;
   private final MapProject project;
@@ -71,6 +84,15 @@ final class BorderTools {
   /** How the Line and the Polygon draw between the points clicked; an arc is the Line's alone. */
   final JComboBox<LineShape> lineShape = new JComboBox<>(LineShape.values());
   private boolean offeringShapes;
+  // the color and width of the lines drawn, at first the picture's own
+  private final JComboBox<String> lineColor =
+      new JComboBox<>(LINE_COLOR_NAMES.toArray(String[]::new));
+  // no wider than the widest lines the picture's style is told from (MapPicture.lineStyle)
+  private final JSpinner lineWidth = new JSpinner(new SpinnerNumberModel(2, 1, 12, 1));
+  private boolean widthChosen;
+  private boolean settingWidth;
+  /** The color and width of the lines drawn: shown with the tools that draw them. */
+  final JComponent lineLook = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
 
   /**
    * @param style the picture's line style, which every line is drawn in
@@ -107,6 +129,18 @@ final class BorderTools {
             changed.run();
           }
         });
+    lineColor.setToolTipText(
+        "The color of the lines drawn next; dark ones only, as borders are found by their dark"
+            + " lines. Any color: Map look's relief");
+    lineColor.getAccessibleContext().setAccessibleName("Border line color");
+    commitsAsTyped(lineWidth);
+    lineWidth.setToolTipText(
+        "How wide the lines drawn next are, in the picture's pixels; at first as its lines");
+    lineWidth.getAccessibleContext().setAccessibleName("Border line width in pixels");
+    lineWidth.addChangeListener(e -> widthChosen |= !settingWidth);
+    lineLook.setOpaque(false);
+    lineLook.add(lineColor);
+    lineLook.add(lineWidth);
     shapeTools.setOpaque(false);
     shape.setToolTipText("The shape a click draws");
     shape.getAccessibleContext().setAccessibleName("Shape");
@@ -174,6 +208,11 @@ final class BorderTools {
    * @return what a drag or click does, for the banner
    */
   String arm(final Tool tool, final MapPicture.LineStyle lines) {
+    if (!widthChosen) {
+      settingWidth = true;
+      lineWidth.setValue(Math.clamp(lines.width(), 1, 12));
+      settingWidth = false;
+    }
     return switch (tool) {
       case BRUSH -> {
         map.drawLine(this::drawn);
@@ -260,11 +299,30 @@ final class BorderTools {
    */
   void drawn(final List<Point> line) {
     final Optional<BufferedImage> picture = project.getFiles().picture();
-    final Optional<MapPicture.LineStyle> lines = style.get().filter(s -> s.width() > 0);
+    final Optional<MapPicture.LineStyle> lines = styled().filter(s -> s.width() > 0);
     if (picture.isPresent() && lines.isPresent()) {
       drawSnapped(
           page, project, picture.get(), line, lines.get(), map.zoom(), erasedSide.get());
     }
+  }
+
+  /** The picture's line style with the color and width chosen here, if any. */
+  private Optional<MapPicture.LineStyle> styled() {
+    return style
+        .get()
+        .map(
+            lines ->
+                new MapPicture.LineStyle(
+                    widthChosen ? (Integer) lineWidth.getValue() : lines.width(),
+                    lineColor.getSelectedIndex() == 0
+                        ? lines.color()
+                        : LINE_COLORS.get(lineColor.getSelectedIndex())));
+  }
+
+  /** Chooses the color, by its name in the list, and the width of the lines drawn next. */
+  void chooseLineLook(final String color, final int width) {
+    lineColor.setSelectedItem(color);
+    lineWidth.setValue(Math.clamp(width, 1, 12));
   }
 
   /**
@@ -287,7 +345,8 @@ final class BorderTools {
   /**
    * As {@link #drawSnapped(Component, MapProject, BufferedImage, List, MapPicture.LineStyle,
    * double)}; in Draw the line is drawn over the step's side alone, so a sea zone's line ends at
-   * the coast and a territory's never runs on over the sea.
+   * the coast and a territory's never runs on over the sea, and one ending far from any border is
+   * drawn open, to draw on from later.
    */
   static void drawSnapped(
       final Component page,
@@ -299,6 +358,8 @@ final class BorderTools {
       final Optional<Surface> onlyOn) {
     final int reach = (int) Math.ceil(SNAP_PIXELS / zoom);
     MapPicture.snapToBorders(picture, line, reach)
+        // Draw's borders may be drawn in pieces: an end at no border yet stays open
+        .or(() -> onlyOn.flatMap(side -> MapPicture.snapNearEnds(picture, line, reach)))
         .ifPresentOrElse(
             snapped -> {
               if (!project.drawBorder(
@@ -334,7 +395,7 @@ final class BorderTools {
    */
   void stamped(final List<Point> outline) {
     final Optional<BufferedImage> picture = project.getFiles().picture();
-    final Optional<MapPicture.LineStyle> lines = style.get().filter(s -> s.width() > 0);
+    final Optional<MapPicture.LineStyle> lines = styled().filter(s -> s.width() > 0);
     if (picture.isEmpty() || lines.isEmpty()) {
       return;
     }

@@ -1576,13 +1576,17 @@ final class DrawEditor implements Editor {
 
   /**
    * Join's click: the first chooses the area to join, the second the territory it becomes part
-   * of, which is asked its name first if it has none. Land and sea stay apart.
+   * of; if only the first has a name, the second becomes part of it instead, and if neither has
+   * one, the second is asked its name first. Land and sea stay apart.
    */
   void joinAt(final Point onMap) {
     final Optional<DrawAreas.Area> area =
         areas.filter(a -> a.isOf(project.getFiles())).flatMap(a -> a.at(onMap));
     final Optional<DrawAreas.Area> from = joinedFrom();
     final boolean land = stepSide() == Surface.LAND;
+    if (namedAsIsland(onMap, area)) {
+      return;
+    }
     if (area.isEmpty()) {
       tell.accept(
           areas.isPresent() && findingAreas
@@ -1605,6 +1609,9 @@ final class DrawEditor implements Editor {
           area.get().equals(from.get())
               ? "! Click another " + (land ? "territory" : "sea zone") + ", the one it belongs to."
               : "! They are one " + (land ? "territory" : "sea zone") + " already.");
+    } else if (area.get().numbered() && !from.get().numbered()) {
+      // only the one clicked first has a name: the other becomes part of it, no name to ask
+      join(area.get(), from.get(), from.get().shown().name());
     } else if (area.get().numbered()) {
       askJoinName.accept(from.get(), area.get());
     } else {
@@ -1670,6 +1677,9 @@ final class DrawEditor implements Editor {
   void nameAt(final Point onMap) {
     final Optional<DrawAreas.Area> area =
         areas.filter(a -> a.isOf(project.getFiles())).flatMap(a -> a.at(onMap));
+    if (namedAsIsland(onMap, area)) {
+      return;
+    }
     if (area.isEmpty()) {
       tell.accept(
           areas.isPresent() && findingAreas
@@ -1683,6 +1693,44 @@ final class DrawEditor implements Editor {
     } else {
       askAreaName.accept(area.get());
     }
+  }
+
+  /**
+   * Step 2's click inside land too small to be found as an area, eg an islet, which is no
+   * territory: it gets a name point, one step, as land with a name is a territory however small
+   * ({@link MapFiles#known}).
+   *
+   * @param found the area at the click in the areas of the map as it is, if any
+   * @return whether the click was such a one, also when the land is too small even so, which is
+   *     said
+   */
+  private boolean namedAsIsland(final Point onMap, final Optional<DrawAreas.Area> found) {
+    final MapFiles files = project.getFiles();
+    if (stepSide() != Surface.LAND
+        || areas.filter(a -> a.isOf(files)).isEmpty()
+        || found.filter(a -> a.shown().surface() == Surface.LAND).isPresent()
+        || files.picture().filter(p -> !MapPicture.isBorderAt(p, onMap)).isEmpty()
+        || files.land()
+            .filter(land -> land.getRaster().getSample(onMap.x, onMap.y, 0) != 0)
+            .isEmpty()) {
+      return false;
+    }
+    if (!MapPicture.hasRoomAt(files.picture().get(), onMap)) {
+      // the search keeps no speck: a name point there would name nothing
+      tell.accept("! Too small to be a territory: paint the island bigger.");
+      return true;
+    }
+    final String name =
+        project.freeName(
+            "Island", files.nameHints().stream().map(MapFiles.NameHint::name).toList());
+    final List<MapFiles.NameHint> hints = new ArrayList<>(files.nameHints());
+    hints.add(new MapFiles.NameHint(name, onMap, Surface.LAND));
+    // Join begins anew with it: what was clicked before would else join the island
+    joining = Optional.empty();
+    project.editFiles(f -> f.withNameHints(hints));
+    tell.accept("✓ " + name + " is a territory now: click it again to name or join it.");
+    paint();
+    return true;
   }
 
   // shows the area's name field on the map; not final, as tests type into it
@@ -4654,10 +4702,12 @@ final class DrawEditor implements Editor {
     }
     final Look to =
         new Look(
-            (Integer) strength.getValue(),
-            touches,
-            (Integer) band.getValue(),
-            (Integer) cover.getValue());
+                (Integer) strength.getValue(),
+                touches,
+                (Integer) band.getValue(),
+                (Integer) cover.getValue())
+            // Map look's border line stays: this card does not show it
+            .withBorder(now.border(), now.borderColor());
     if (to.equals(now)) {
       return;
     }
@@ -5029,12 +5079,19 @@ final class DrawEditor implements Editor {
     if (paint != Paint.BORDER && tool == Tool.LINE) {
       return fields(sizeLabel, size, borders.lineShape);
     }
+    if (paint != Paint.BORDER) {
+      return switch (tool) {
+        case POLYGON -> fields(borders.lineShape);
+        case SHAPE -> fields(borders.shapeTools);
+        default -> new JLabel();
+      };
+    }
     return switch (tool) {
-      case LINE, POLYGON -> fields(borders.lineShape);
+      case LINE, POLYGON -> fields(borders.lineShape, borders.lineLook);
       case ERASER -> fields(sizeLabel, borders.eraserSize);
       case MOVE -> fields(sizeLabel, moveSize);
-      case SHAPE -> fields(borders.shapeTools);
-      default -> new JLabel();
+      case SHAPE -> fields(borders.shapeTools, borders.lineLook);
+      default -> fields(borders.lineLook);
     };
   }
 
@@ -5895,6 +5952,11 @@ final class DrawEditor implements Editor {
               ? "! Already land: click sea or a lake."
               : "! Already sea: click land or an island.");
     }
+  }
+
+  /** The border tools, eg for a test. */
+  BorderTools borders() {
+    return borders;
   }
 
   /** A band of the eraser released: the border lines under it go, as one step. */

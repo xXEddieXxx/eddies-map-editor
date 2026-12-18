@@ -428,6 +428,138 @@ final class ReliefMakerTest {
     assertThat(ReliefMaker.Look.of(now)).as("read back").contains(banded);
   }
 
+  @DisplayName("A border line reads back; a look without one is written as it was")
+  @Test
+  void borderLineReadsBack() {
+    // given
+    final ReliefMaker.Look plain = new ReliefMaker.Look(70, EnumSet.of(Touch.TEXTURE), 12, 100);
+    final ReliefMaker.Look lined = plain.withBorder(3, 0x8A1C1C);
+    final Properties written = new Properties();
+    written.setProperty(ReliefMaker.Look.KEY, lined.text());
+    final Properties byHand = new Properties();
+    byHand.setProperty(ReliefMaker.Look.KEY, "50,border=3,bordercolor=red");
+
+    // when
+    final var read = ReliefMaker.Look.of(written);
+
+    // then
+    assertThat(plain.text())
+        .as("no border line: as before")
+        .isEqualTo("70,texture,band=12,cover=100");
+    assertThat(lined.text())
+        .as("width and color after the rest")
+        .isEqualTo("70,texture,band=12,cover=100,border=3,bordercolor=8a1c1c");
+    assertThat(read).as("read back").contains(lined);
+    assertThat(read.orElseThrow().border()).as("its width").isEqualTo(3);
+    assertThat(read.orElseThrow().borderColor()).as("its color").isEqualTo(0x8A1C1C);
+    assertThat(ReliefMaker.Look.of(byHand)).as("a color that does not read").isEmpty();
+  }
+
+  @DisplayName("A border line of 3 px in a color lies on land borders and coasts, nowhere else")
+  @Test
+  void borderLineOnLandBordersAndCoasts() {
+    // given two sea zones with a line between them at x 170, beside the two lands
+    final Map<String, List<Polygon>> polygons =
+        Map.of(
+            "Sea", List.of(rectangle(0, 0, 170, 150)),
+            "Far Sea", List.of(rectangle(171, 0, 200, 150)),
+            "West", List.of(rectangle(40, 30, 90, 110)),
+            "East", List.of(rectangle(90, 30, 140, 110)));
+    final Set<String> water = Set.of("Sea", "Far Sea");
+    final ReliefMaker.Look plain = new ReliefMaker.Look(80, EnumSet.allOf(Touch.class));
+    final int red = 0xFF8A1C1C;
+
+    // when
+    final BufferedImage lined =
+        ReliefMaker.make(
+            MAP,
+            polygons,
+            water,
+            plain.withBorder(3, 0x8A1C1C),
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
+    final BufferedImage none =
+        ReliefMaker.make(
+            MAP,
+            polygons,
+            water,
+            plain.withBorder(0, 0x8A1C1C),
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
+
+    // then
+    final BufferedImage before =
+        ReliefMaker.make(
+            MAP, polygons, water, plain, Map.of(), Optional.empty(), Labels.Layer.NONE);
+    for (final Point on :
+        List.of(new Point(89, 70), new Point(90, 70), new Point(91, 70), new Point(40, 70))) {
+      assertThat(lined.getRGB(on.x, on.y))
+          .as("the color, opaque, on the land border and the coast at %s", on)
+          .isEqualTo(red);
+    }
+    for (final Point off :
+        List.of(new Point(87, 70), new Point(93, 70), new Point(65, 70), new Point(170, 70))) {
+      assertThat(lined.getRGB(off.x, off.y))
+          .as("no line beside it, inside a territory and between sea zones, at %s", off)
+          .isEqualTo(before.getRGB(off.x, off.y));
+    }
+    for (int y = 0; y < MAP.height; y++) {
+      for (int x = 0; x < MAP.width; x++) {
+        assertThat(none.getRGB(x, y))
+            .as("width 0: the relief as before, pixel %d, %d", x, y)
+            .isEqualTo(before.getRGB(x, y));
+      }
+    }
+  }
+
+  @DisplayName("A relief with a border line remade where a border was erased is the one made anew")
+  @Test
+  void remadeRegionWithBorderLineMatchesWholeRelief() {
+    // given
+    final Rectangle map = new Rectangle(400, 150);
+    final Map<String, List<Polygon>> before =
+        Map.of(
+            "Sea", List.of(rectangle(0, 0, 400, 150)),
+            "West", List.of(rectangle(40, 30, 90, 110)),
+            "East", List.of(rectangle(90, 30, 140, 110)),
+            "Far", List.of(rectangle(300, 30, 360, 110)));
+    final Map<String, List<Polygon>> merged =
+        Map.of(
+            "Sea", List.of(rectangle(0, 0, 400, 150)),
+            "West", List.of(rectangle(40, 30, 140, 110)),
+            "Far", List.of(rectangle(300, 30, 360, 110)));
+    final ReliefMaker.Look look =
+        new ReliefMaker.Look(50, EnumSet.allOf(Touch.class)).withBorder(5, 0x8A1C1C);
+    final BufferedImage old =
+        ReliefMaker.make(
+            map, before, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+
+    // when
+    final BufferedImage remade =
+        ReliefMaker.remade(
+            old,
+            new Rectangle(85, 25, 10, 90),
+            merged,
+            Set.of("Sea"),
+            look,
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE);
+
+    // then
+    final BufferedImage anew =
+        ReliefMaker.make(
+            map, merged, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+    assertThat(old.getRGB(90, 70)).as("the border's line was there").isEqualTo(0xFF8A1C1C);
+    for (int y = 0; y < map.height; y++) {
+      for (int x = 0; x < map.width; x++) {
+        assertThat(remade.getRGB(x, y)).as("pixel %d, %d", x, y).isEqualTo(anew.getRGB(x, y));
+      }
+    }
+  }
+
   @DisplayName("How a relief was made reads back from its text; another text is none")
   @Test
   void lookReadsBack() {

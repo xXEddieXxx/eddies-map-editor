@@ -28,7 +28,9 @@ the territories, and a relief picture over it. Everything here goes into map.pro
        land border and coast, so the owner's color shows there (0 for none; a territory narrower
        than two bands gets no texture), and **Textures cover %** says how much they hide the
        owner's color (100 hides it; thin strokes hide little either way, the fills Rock, Ice and
-       Sand cover). The picture above shows each choice.
+       Sand cover). **Border line px** draws a line that wide on the borders of the land
+       territories and along the coasts, in the color of the button beside it (0 for none).
+       The picture above shows each choice.
        It starts as the relief was made last; Draw's **Relief** card in step 4 changes it later.
     3. Press **Create relief**. The relief is made from the outlines: coasts, waves and raised
        land.
@@ -104,7 +106,10 @@ the territories, and a relief picture over it. Everything here goes into map.pro
 
     - **Create relief…** makes a relief from the outlines: coasts, waves and raised land, in a look
       you choose: **Strength**, **Waves along the coasts**, **Texture on the land**, **Free band
-      px** (a band at the land's borders kept free of textures) and **Textures cover %**. The
+      px** (a band at the land's borders kept free of textures), **Textures cover %** and
+      **Border line px** with its color: a line up to 12 pixels wide, in any color, on the
+      borders of the land territories and along the coasts; not between two sea zones. The
+      lines in the map's picture stay dark, as the editor finds the territories by them. The
       relief is kept in `reliefTiles`, its look in map.properties as `relief.made`, which the
       game does not read.
     - **Load picture…** takes a picture as big as the map as the relief; saving cuts it into

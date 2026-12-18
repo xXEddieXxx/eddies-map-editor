@@ -45,20 +45,7 @@ class JoinTest {
    * in one sea; Draw on step 2, its searches at once.
    */
   private MapProject givenMainlandAndIslands() throws Exception {
-    final BufferedImage sheet =
-        new BufferedImage(SIZE.width, SIZE.height, BufferedImage.TYPE_INT_ARGB);
-    final Graphics2D g = sheet.createGraphics();
-    g.setColor(MapCanvas.SEA);
-    g.fillRect(0, 0, SIZE.width, SIZE.height);
-    g.dispose();
-    final MapProject project =
-        MapProject.newMap(
-                "Joined",
-                sheet,
-                new MapPicture.DetectedMap(SIZE, List.of(), List.of()),
-                List.of("Red"),
-                folder)
-            .project();
+    final MapProject project = givenSea(SIZE);
     project.paintArea(new Rectangle(100, 100, 400, 400), Surface.LAND, LINES);
     project.paintArea(new Ellipse2D.Double(620, 200, 140, 100), Surface.LAND, LINES);
     project.paintArea(new Ellipse2D.Double(620, 380, 120, 90), Surface.LAND, LINES);
@@ -71,6 +58,23 @@ class JoinTest {
                     new MapFiles.NameHint("West", WEST, Surface.LAND),
                     new MapFiles.NameHint("East", EAST, Surface.LAND))));
     return project;
+  }
+
+  /** A sheet of sea alone. */
+  private MapProject givenSea(final Dimension size) throws Exception {
+    final BufferedImage sheet =
+        new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = sheet.createGraphics();
+    g.setColor(MapCanvas.SEA);
+    g.fillRect(0, 0, size.width, size.height);
+    g.dispose();
+    return MapProject.newMap(
+            "Joined",
+            sheet,
+            new MapPicture.DetectedMap(size, List.of(), List.of()),
+            List.of("Red"),
+            folder)
+        .project();
   }
 
   private DrawEditor givenJoining(final MapProject project) throws Exception {
@@ -273,6 +277,86 @@ class JoinTest {
         .containsExactly("! Land and sea stay apart: click a territory for it to belong to.");
     assertThat(project.currentStep()).as("no step").isSameAs(before);
     assertThat(said).as("still waiting for the territory").first().asString().startsWith("Now click");
+  }
+
+  @DisplayName(
+      "A named territory clicked first, then an island without a name: the island becomes part"
+          + " of it, no name asked")
+  @Test
+  void namedFirstTakesTheUnnamed() throws Exception {
+    // given
+    final MapProject project = givenMainlandAndIslands();
+    final DrawEditor editor = givenJoining(project);
+    final List<Point> asked = new ArrayList<>();
+    editor.askJoinName = (from, to) -> asked.add(to.at());
+
+    // when
+    join(editor, EAST, ISLAND);
+    final DrawAreas areas = editor.areas().orElseThrow();
+
+    // then
+    assertThat(asked).as("East has a name: none to ask").isEmpty();
+    assertThat(areas.at(ISLAND).orElseThrow().first())
+        .as("the island is a part of East")
+        .isEqualTo(areas.at(EAST).orElseThrow().shown().number());
+    assertThat(told).containsExactly("✓ Joined to East: Done makes one territory of them.");
+  }
+
+  @DisplayName(
+      "A click on an island smaller than the least area of a territory, which is no area,"
+          + " names it Island: an area to name and join, and Done makes a territory of it")
+  @Test
+  void smallIslandClickedIsATerritory() throws Exception {
+    // given: a sheet whose least area is 144 px, an island of 11 x 11
+    final MapProject project = givenSea(new Dimension(2400, 1200));
+    project.paintArea(new Rectangle(1000, 500, 11, 11), Surface.LAND, LINES);
+    final DrawEditor editor = givenJoining(project);
+    final Point island = new Point(1005, 505);
+    final Optional<Surface> before =
+        editor.areas().orElseThrow().at(island).map(a -> a.shown().surface());
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.joinAt(island));
+    final Optional<String> area =
+        editor.areas().orElseThrow().at(island).map(a -> a.shown().name());
+    done(project);
+
+    // then
+    assertThat(before)
+        .as("given too small: no area of its own")
+        .isNotEqualTo(Optional.of(Surface.LAND));
+    assertThat(told)
+        .containsExactly("✓ Island is a territory now: click it again to name or join it.");
+    assertThat(area).as("its own area in Draw").contains("Island");
+    assertThat(land(project)).as("Done makes it a territory").containsExactly("Island");
+  }
+
+  @DisplayName(
+      "The step that named a small island undone: it is no area again; an island of a few pixels"
+          + " is told too small and gets no name")
+  @Test
+  void smallIslandUndoneOrTooSmall() throws Exception {
+    // given: a sheet whose least area is 144 px, islands of 11 x 11 and 6 x 6
+    final MapProject project = givenSea(new Dimension(2400, 1200));
+    project.paintArea(new Rectangle(1000, 500, 11, 11), Surface.LAND, LINES);
+    project.paintArea(new Rectangle(1200, 500, 6, 6), Surface.LAND, LINES);
+    final DrawEditor editor = givenJoining(project);
+    final Point island = new Point(1005, 505);
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.joinAt(island);
+          project.undo();
+          editor.joinAt(new Point(1203, 503));
+        });
+
+    // then
+    assertThat(editor.areas().orElseThrow().at(island).map(a -> a.shown().surface()))
+        .as("undone: no land area, as Done would make none")
+        .isNotEqualTo(Optional.of(Surface.LAND));
+    assertThat(told).last().isEqualTo("! Too small to be a territory: paint the island bigger.");
+    assertThat(project.getFiles().nameHints()).as("no name point left").isEmpty();
   }
 
   @DisplayName(

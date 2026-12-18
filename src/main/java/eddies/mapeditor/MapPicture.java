@@ -283,6 +283,40 @@ final class MapPicture {
   }
 
   /**
+   * As {@link #snapToBorders}, but an end farther than reach from any border stays where it was
+   * set: an open line, to draw on from later. Empty when nothing is left off the border lines.
+   */
+  static Optional<List<Point>> snapNearEnds(
+      final BufferedImage image, final List<Point> line, final int reach) {
+    final List<Point> path = everyPixel(line);
+    final List<Point> back = snapStart(image, path, reach).orElse(path).reversed();
+    return Optional.of(snapStart(image, back, reach).orElse(back).reversed())
+        .filter(snapped -> snapped.stream().anyMatch(p -> !isBorderAt(image, p)))
+        .map(MapPicture::smoothed);
+  }
+
+  /**
+   * Whether the point lies off the lines in room for an area a known point keeps: {@value
+   * #MIN_KNOWN_AREA} pixels reached from it without crossing a line.
+   */
+  static boolean hasRoomAt(final BufferedImage image, final Point at) {
+    final Set<Point> seen = new HashSet<>();
+    final List<Point> open = new ArrayList<>(List.of(at));
+    while (!open.isEmpty() && seen.size() < MIN_KNOWN_AREA) {
+      final Point p = open.removeLast();
+      if (!isBorderAt(image, p) && seen.add(p)) {
+        open.addAll(
+            List.of(
+                new Point(p.x - 1, p.y),
+                new Point(p.x + 1, p.y),
+                new Point(p.x, p.y - 1),
+                new Point(p.x, p.y + 1)));
+      }
+    }
+    return seen.size() >= MIN_KNOWN_AREA;
+  }
+
+  /**
    * The line closed, its end joined to its start, when they are within reach; empty for a line
    * too short around to enclose more than a dot.
    */
@@ -1313,8 +1347,9 @@ final class MapPicture {
    *
    * @param numbers each pixel's area, 16-bit gray: its place in the list + 1, 0 where none is; grown
    *     into the lines around them, so areas side by side meet
+   * @param sizes each area's pixels before it grew, at its number: what the least area is asked of
    */
-  record Areas(List<DetectedTerritory> territories, BufferedImage numbers) {}
+  record Areas(List<DetectedTerritory> territories, BufferedImage numbers, int[] sizes) {}
 
   static Areas areas(final BufferedImage image, final Collection<Point> known) {
     return new MapPicture(image, minArea(image), List.copyOf(known)).areas();
@@ -1322,7 +1357,8 @@ final class MapPicture {
 
   private Areas areas() {
     final Map<Integer, Integer> rank = new HashMap<>();
-    final List<DetectedTerritory> found = traced(keptRegions(), rank);
+    final List<Region> kept = keptRegions();
+    final List<DetectedTerritory> found = traced(kept, rank);
     // lines wider than the outlines reach into are closed too
     grow();
     // a number has 16 bits; minArea leaves about 20,000 areas at most, the rest is for the case
@@ -1335,7 +1371,9 @@ final class MapPicture {
     for (int p = 0; p < labels.length; p++) {
       to[p] = labels[p] > 0 ? (short) numberOf[labels[p]] : 0;
     }
-    return new Areas(found.subList(0, most), numbers);
+    final int[] sizes = new int[most + 1];
+    kept.forEach(r -> sizes[numberOf[r.label()]] = r.area());
+    return new Areas(found.subList(0, most), numbers, sizes);
   }
 
   private DetectedMap detect() {

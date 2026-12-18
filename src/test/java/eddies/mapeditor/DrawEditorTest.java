@@ -4455,6 +4455,29 @@ final class DrawEditorTest {
     assertThat(look(project)).as("one undo takes it back").isEqualTo("50,waves,texture");
   }
 
+  @DisplayName("The relief card keeps the border line Map look gave the relief")
+  @Test
+  void reliefCardKeepsBorderLine() throws Exception {
+    // given a relief made in Map look with a border line
+    final MapProject project = givenBlankSheet();
+    givenRelief(project, Optional.of("50,waves,texture,border=3,bordercolor=8a1c1c"));
+    final List<Background> started = new ArrayList<>();
+
+    // when the band is set
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final DrawEditor editor = givenCoastEditor(project, started);
+          reliefNumber(editor.page(), 1).setValue(10);
+          leave(reliefNumber(editor.page(), 1));
+          started.getFirst().finish();
+        });
+
+    // then
+    assertThat(look(project))
+        .as("the band with the border line as it was")
+        .isEqualTo("50,waves,texture,band=10,border=3,bordercolor=8a1c1c");
+  }
+
   private static JSpinner reliefNumber(final Component root, final int number) {
     return all(root)
         .filter(JSpinner.class::isInstance)

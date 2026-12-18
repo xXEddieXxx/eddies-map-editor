@@ -7,6 +7,12 @@ downloads; this file carries the words.
 
 ### Added
 
+- **Borders in your color and width.** In Draw and in Territories' **Borders**, the pill of
+  the border tools has the color and the width of the lines drawn next: the picture's own,
+  black or a dark grey, brown, red or blue (dark ones only, as territories are found by their
+  dark lines). For any color and width, **Create relief** in Map look has **Border line px**
+  and its color: the relief then draws the land's borders and coasts in them, over the
+  picture's lines.
 - **Sea zones named after the seas** (#115). A base map drawn with its borders and names (*A
   base map…* or Draw a map's **Base map**) also puts the names of the seas of its area on the
   sea, eg *North Sea* or *Bay of Biscay* (Natural Earth's named seas, public domain, loaded
@@ -35,6 +41,13 @@ downloads; this file carries the words.
 
 ### Fixed
 
+- **A border can be drawn in pieces.** In Draw, a border line that ends in the open is no
+  longer refused: it stays, and the next line goes on from its end.
+- **Small islands can be territories.** In Draw, an island too small to be found was part of
+  its sea zone for good. A click on it with **Names** or **Join** now names it *Island*, and
+  it is a territory to rename or join.
+- **Join no longer asks for a name the territory already has.** A named territory clicked first and an unnamed area
+  second: the area becomes part of the territory.
 - **Terrain keeps to land or sea** (#108). In Draw, a land texture (eg Forest) no longer paints
   the sea, and *Open sea* or *Coastal sea* no longer paints land.
 - **Create map no longer looks missing while a base map loads** (#112). Beside it the editor

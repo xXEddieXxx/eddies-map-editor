@@ -28,7 +28,8 @@ import java.util.stream.Stream;
  * little at its borders with light from the top left; see-through everywhere else, as the game
  * draws the relief over the map. A territory with a texture ({@link Textures}) has it under all
  * that, so its borders stay, at the texture's own alpha: its see-through parts add nothing. Terrain
- * painted in Draw lies over the territories' textures, alike; Draw's labels and pictures over all.
+ * painted in Draw lies over the territories' textures, alike; a look's own border line over those;
+ * Draw's labels and pictures over all.
  */
 final class ReliefMaker {
   /** What the relief has besides the coasts and the raised land. */
@@ -62,18 +63,24 @@ final class ReliefMaker {
   /**
    * How a relief was made here, kept in map.properties (which the game does not read there) so a
    * part of it can be made again; eg relief.made=50,waves,texture or, with a band of 10 px at the
-   * land's borders kept free of textures, which cover all below, ...,texture,band=10,cover=100.
+   * land's borders kept free of textures, which cover all below, ...,texture,band=10,cover=100;
+   * with the land's borders drawn 3 px wide in a color, ...,border=3,bordercolor=8a1c1c.
    *
    * @param band how far from a land territory's border textures stay off, in px, so the owner's
    *     color shows there; 0 for none
    * @param cover how much of the map below a texture covers where it is opaque, in percent
+   * @param border how wide the line on the land's borders and coasts is, in px; 0 for none
+   * @param borderColor that line's color, as RGB
    */
-  record Look(int strength, Set<Touch> touches, int band, int cover) {
+  record Look(
+      int strength, Set<Touch> touches, int band, int cover, int border, int borderColor) {
     static final String KEY = "relief.made";
     // the distances the relief knows end there
     static final int WIDEST_BAND = FAR / UNIT - 1;
     // nearly all, as a painted texture would: the relief's before it was a choice
     static final int COVER = 90;
+    static final int WIDEST_BORDER = 12;
+    static final int BORDER_COLOR = 0x000000;
     /** The look Create relief offers first: as meant, with waves and texture. */
     static final Look FIRST =
         new Look(50, Collections.unmodifiableSet(EnumSet.of(Touch.WAVES, Touch.TEXTURE)));
@@ -81,11 +88,23 @@ final class ReliefMaker {
     Look {
       band = Math.clamp(band, 0, WIDEST_BAND);
       cover = Math.clamp(cover, 0, 100);
+      border = Math.clamp(border, 0, WIDEST_BORDER);
+      borderColor &= 0xFFFFFF;
     }
 
     /** A look without a band, its textures covering as they always did. */
     Look(final int strength, final Set<Touch> touches) {
       this(strength, touches, 0, COVER);
+    }
+
+    /** A look without a line on the borders, as every relief before had it. */
+    Look(final int strength, final Set<Touch> touches, final int band, final int cover) {
+      this(strength, touches, band, cover, 0, BORDER_COLOR);
+    }
+
+    /** This look with the line on the land's borders that wide, in the color. */
+    Look withBorder(final int width, final int color) {
+      return new Look(strength, touches, band, cover, width, color);
     }
 
     /** The look the map's relief was made with; empty for one made elsewhere. */
@@ -95,29 +114,42 @@ final class ReliefMaker {
         final Set<Touch> touches = EnumSet.noneOf(Touch.class);
         int band = 0;
         int cover = COVER;
+        int border = 0;
+        int borderColor = BORDER_COLOR;
         for (int i = 1; i < parts.length; i++) {
           final String part = parts[i].strip().toLowerCase(Locale.ROOT);
           if (part.startsWith("band=")) {
             band = Integer.parseInt(part.substring("band=".length()));
           } else if (part.startsWith("cover=")) {
             cover = Integer.parseInt(part.substring("cover=".length()));
+          } else if (part.startsWith("border=")) {
+            border = Integer.parseInt(part.substring("border=".length()));
+          } else if (part.startsWith("bordercolor=")) {
+            borderColor = Integer.parseInt(part.substring("bordercolor=".length()), 16);
           } else {
             touches.add(Touch.valueOf(part.toUpperCase(Locale.ROOT)));
           }
         }
-        return Optional.of(new Look(Integer.parseInt(parts[0].strip()), touches, band, cover));
+        return Optional.of(
+            new Look(Integer.parseInt(parts[0].strip()), touches, band, cover, border, borderColor));
       } catch (final IllegalArgumentException e) {
         return Optional.empty();
       }
     }
 
-    /** As map.properties keeps it; band and cover only when set, so an old look reads as it did. */
+    /**
+     * As map.properties keeps it; band, cover and the border only when set, so an old look reads as
+     * it did.
+     */
     String text() {
       return Stream.of(
               Stream.of(String.valueOf(strength)),
               touches.stream().map(t -> t.name().toLowerCase(Locale.ROOT)),
               Stream.of("band=" + band).filter(b -> band != 0),
-              Stream.of("cover=" + cover).filter(c -> cover != COVER))
+              Stream.of("cover=" + cover).filter(c -> cover != COVER),
+              Stream.of("border=" + border).filter(b -> border != 0),
+              Stream.of(String.format("bordercolor=%06x", borderColor))
+                  .filter(c -> borderColor != BORDER_COLOR))
           .flatMap(s -> s)
           .collect(Collectors.joining(","));
     }
@@ -240,6 +272,11 @@ final class ReliefMaker {
                   pixel.over(n > 0 ? 1 : 0, 0.08f * Math.abs(n));
                 }
                 coastLine(pixel, i, kind, toWater, toLand);
+                if (look.border() > 0) {
+                  pixel.paint(
+                      look.borderColor(),
+                      onBorder(look.border(), kind[i], toBorder[i] & 0xFF, toLand[i] & 0xFF));
+                }
                 out[i] = pixel.argb();
               }
             });
@@ -468,6 +505,19 @@ final class ReliefMaker {
     }
   }
 
+  /**
+   * How much of the look's border line is at a pixel: all of it up to half its width from a land
+   * territory's border or coast, on both sides, none on the line between two sea zones out at sea.
+   * From the distances alone, so a part made anew has it as the whole relief.
+   */
+  private static float onBorder(
+      final int width, final byte kind, final int toBorder, final int toLand) {
+    // from the border's own line, a pixel that is neither: on the land its nearest pixel that is no
+    // land, elsewhere the pixel beside the land
+    final float from = kind == LAND ? toBorder / (float) UNIT : toLand / (float) UNIT - 1;
+    return Math.clamp((width + 1) / 2f - from, 0, 1);
+  }
+
   /** Smooth noise in -1 to 1, the same for a pixel however much of the map is made. */
   private static float noise(final int x, final int y) {
     return 0.6f * smooth(x, y, 16) + 0.4f * smooth(x, y, 5);
@@ -516,8 +566,16 @@ final class ReliefMaker {
           (rgb >> 16 & 0xFF) / 255f, (rgb >> 8 & 0xFF) / 255f, (rgb & 0xFF) / 255f, layerAlpha);
     }
 
+    /** A color at this alpha whatever the relief's strength: a line of the look's own. */
+    void paint(final int rgb, final float a) {
+      blend((rgb >> 16 & 0xFF) / 255f, (rgb >> 8 & 0xFF) / 255f, (rgb & 0xFF) / 255f, a);
+    }
+
     private void over(final float r, final float g, final float b, final float layerAlpha) {
-      final float a = Math.min(1, layerAlpha * scale);
+      blend(r, g, b, Math.min(1, layerAlpha * scale));
+    }
+
+    private void blend(final float r, final float g, final float b, final float a) {
       red = r * a + red * (1 - a);
       green = g * a + green * (1 - a);
       blue = b * a + blue * (1 - a);

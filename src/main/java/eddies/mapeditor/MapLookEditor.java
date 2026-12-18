@@ -878,6 +878,11 @@ final class MapLookEditor implements Editor {
   static final String COVER_HELP =
       "How much textures hide the owner's color below them: 100 hides it, 0 shows no texture."
           + " Thin strokes hide little either way; the fills Rock, Ice and Sand cover.";
+  static final String BORDER = "Border line px";
+  static final String BORDER_HELP =
+      "A line in the color you choose on the borders of the land territories and along the"
+          + " coasts, this wide; 0 for none. The lines in the map's picture stay dark: the editor"
+          + " finds the territories by them.";
 
   /** How the relief should look, with a part of the map showing it. */
   static final class ReliefOptions {
@@ -887,6 +892,9 @@ final class MapLookEditor implements Editor {
     private final JCheckBox texture = new JCheckBox("Texture on the land", true);
     private final JSpinner band;
     private final JSpinner cover;
+    private final JSpinner border;
+    private final JButton borderColor = new JButton();
+    private int borderRgb;
     private final JLabel preview = new JLabel();
     private final MapFiles files;
     private final Set<String> water;
@@ -905,6 +913,14 @@ final class MapLookEditor implements Editor {
       texture.setSelected(look.touches().contains(Touch.TEXTURE));
       band = Form.newNumber(look.band(), ReliefMaker.Look.WIDEST_BAND, b -> show());
       cover = Form.newNumber(look.cover(), 100, c -> show());
+      border = Form.newNumber(look.border(), ReliefMaker.Look.WIDEST_BORDER, b -> show());
+      border.setToolTipText("How wide the line on the land's borders is; 0 for none");
+      borderRgb = look.borderColor();
+      borderColor.setIcon(swatchOf(new Color(borderRgb)));
+      Theme.setTertiaryButtonStyle(borderColor);
+      borderColor.setToolTipText("The border line's color");
+      borderColor.getAccessibleContext().setAccessibleName("The border line's color");
+      borderColor.addActionListener(e -> chooseBorderColor());
       fills = Textures.fills(files);
       area = previewArea(files, water, fills.keySet());
       under = pictureOf(files, area);
@@ -946,13 +962,34 @@ final class MapLookEditor implements Editor {
       form.row(texture);
       form.number(BAND, BAND_HELP, band);
       form.number(COVER, COVER_HELP, cover);
+      form.number(BORDER, BORDER_HELP, border);
+      // the color on the width's line: they are one choice
+      border.getParent().add(Box.createHorizontalStrut(Theme.GAP_S));
+      border.getParent().add(borderColor);
       form.end();
+    }
+
+    private void chooseBorderColor() {
+      final JColorChooser chooser = new JColorChooser(new Color(borderRgb));
+      if (Dialogs.ask(borderColor, "Choose a colour", chooser, "Choose")) {
+        setBorderColor(chooser.getColor());
+      }
+    }
+
+    void setBorderColor(final Color color) {
+      borderRgb = color.getRGB() & 0xFFFFFF;
+      borderColor.setIcon(swatchOf(color));
+      show();
     }
 
     /** The look chosen. */
     ReliefMaker.Look look() {
       return new ReliefMaker.Look(
-          strength.getValue(), touches(), (Integer) band.getValue(), (Integer) cover.getValue());
+              strength.getValue(),
+              touches(),
+              (Integer) band.getValue(),
+              (Integer) cover.getValue())
+          .withBorder((Integer) border.getValue(), borderRgb);
     }
 
     Set<Touch> touches() {

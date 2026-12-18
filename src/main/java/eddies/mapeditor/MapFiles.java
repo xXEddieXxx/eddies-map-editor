@@ -934,6 +934,7 @@ record MapFiles(
     box.grow(REDRAW_MARGIN, REDRAW_MARGIN);
     final Rectangle whole = new Rectangle(image.getWidth(), image.getHeight());
     Rectangle within = box.intersection(whole);
+    final List<Point> known = known();
     while (true) {
       final Rectangle part = within;
       final Optional<String> noRoom =
@@ -941,7 +942,7 @@ record MapFiles(
       if (noRoom.isPresent()) {
         throw new IllegalStateException(noRoom.get());
       }
-      final DetectedMap found = MapPicture.detect(image, within, centers.values(), drawn);
+      final DetectedMap found = MapPicture.detect(image, within, known, drawn);
       // an area beyond the region is the territory's it lies in, so a new one gets it as neighbour
       final Map<DetectedTerritory, String> others = new HashMap<>();
       final List<DetectedTerritory> areas = new ArrayList<>();
@@ -966,6 +967,18 @@ record MapFiles(
       within.grow(within.width, within.height);
       within = within.intersection(whole);
     }
+  }
+
+  /**
+   * The points whose areas a search keeps however small: the territories' centers and Draw's land
+   * names, so an island named there is a territory, while islets without a name stay their sea
+   * zone's.
+   */
+  List<Point> known() {
+    return Stream.concat(
+            centers.values().stream(),
+            nameHints.stream().filter(h -> h.surface() == MapPicture.Surface.LAND).map(NameHint::at))
+        .toList();
   }
 
   /** Whether the area found within the box ends on its edge inside the picture: it was cut. */
