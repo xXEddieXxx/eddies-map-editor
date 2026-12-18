@@ -5,10 +5,29 @@ downloads; this file carries the words.
 
 ## 0.3.7
 
+### Added
+
+- **Several places moved at once.** With kinds ticked under Territories' **Places ▾**, hold
+  Shift and drag a box: the unit places, names, PUs and other places in it are chosen. Drag one
+  and all move together, as one step, or nudge them with the arrow keys. Shift+click adds a
+  place or takes it out; Esc or a click beside the places lets them go.
+- **All borders in a new width or color at once.** In Draw's steps 2 and 3 and in
+  Territories' **Borders**, the pill has **All** beside the color and the width: it draws
+  every border there is anew in them, thinner or wider, as one step. Draw takes the step's
+  borders, Territories asks for the land's or the sea zones'. Coast lines and lines that part
+  nothing stay as they are, and All pressed again in the same look changes nothing, or with lines
+  wider than about 8 px a few pixels. Lines that would cover a small territory are refused. The
+  relief stays as it is; only a lake inside a land shows the picture, so after sea zone borders
+  in such a lake were redrawn, press **Create relief** again.
+
 ### Fixed
 
 - **A base map that fails to load at once says so.** The line could stay at "Loading…"
   without *Try again*.
+- **A lake inside a land territory is water in the game.** TripleA fills a land territory's
+  whole outline in its owner's color, also over a sea zone that lies inside it, eg a lake, so
+  the game showed the lake as land. *Create relief* now paints such a lake with the picture's
+  water. For a map with a relief made before, press **Create relief** once more.
 
 ## 0.3.6 · 2026-12-18
 

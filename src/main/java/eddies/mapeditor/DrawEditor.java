@@ -417,6 +417,8 @@ final class DrawEditor implements Editor {
   // drawn in place, whose undo and redo give the step a new value; weakly, as undo may
   // forget the step
   private final Map<MapProject.Stroke, DrawAreas> pushes = new WeakHashMap<>();
+  // those of them that drew all borders anew, which is said otherwise when taken back
+  private final Set<MapProject.Stroke> redraws = Collections.newSetFromMap(new WeakHashMap<>());
   // the push checked last, while it is the last stroke
   private @Nullable MapProject.Stroke checked;
   // Border's tools, shared with Territories: the eraser's width, the shape's fields
@@ -513,6 +515,7 @@ final class DrawEditor implements Editor {
     // steps 2 and 3 each work on their side: sea never joins land by the eraser, no line of one
     // runs on over the other
     borders.eraseOnly(() -> Optional.of(stepSide()));
+    borders.redrawBy(this::redrawBorders);
     doneStep.setModel(done);
     doneStep.setText("Done: make territories");
     Theme.setPrimaryButtonStyle(doneStep);
@@ -2179,11 +2182,57 @@ final class DrawEditor implements Editor {
     if (lost.isPresent()) {
       areas = Optional.of(check.before());
       project.takeBack(check.step());
+      final boolean redrawn = redraws.contains(checked);
       tell.accept(
-          (enlargement ? "! Not enlarged: " : "! Not moved: ")
+          (enlargement ? "! Not enlarged: " : redrawn ? "! Not redrawn: " : "! Not moved: ")
               + (lost.get().isEmpty() ? "the territories could not be found anew." : lost.get())
-              + (enlargement ? " Choose a scale nearer 100 %." : " Push less far."));
+              + (enlargement
+                  ? " Choose a scale nearer 100 %."
+                  : redrawn ? " Choose thinner lines." : " Push less far."));
     }
+  }
+
+  /**
+   * The pill's All: every border line of the step's side drawn anew in the color and width chosen
+   * ({@link BorderTools#redrawAll}), one step, then checked as a push of Move borders is, as wide
+   * lines may swallow a small territory. The relief stays: it is made of the land, the terrain
+   * and the labels, and only in a lake inside a land of the picture, where a sea zone border
+   * keeps its old look until Create relief.
+   */
+  private void redrawBorders(final Surface side) {
+    commit();
+    final MapFiles files = project.getFiles();
+    if (files.picture().isEmpty() || files.land().isEmpty()) {
+      tell.accept("! " + noPicture.orElse("The map's picture is not ready yet: try again."));
+      return;
+    }
+    final Optional<DrawAreas> known = areas;
+    if (known.filter(a -> a.isOf(files)).isEmpty()
+        && MapFiles.refusedAfterCollecting(
+                free -> MapFiles.whyNoRoomForAreas(files.size(), free), freeMemory)
+            .isPresent()) {
+      tell.accept("! Not redrawn: there is not enough memory to find the borders.");
+      return;
+    }
+    final AtomicReference<DrawAreas> before = new AtomicReference<>();
+    borders.redrawAll(
+        () -> {
+          before.set(DrawAreas.of(project, files, known));
+          return BorderPush.Ground.of(before.get(), files.land().get(), side);
+        },
+        parts -> {
+          if (closed) {
+            return;
+          }
+          project.redrawDrawnBorders(parts);
+          final MapProject.Stroke stroke = project.drawnStrokes().getLast();
+          pushes.put(stroke, before.get());
+          redraws.add(stroke);
+          startCheck();
+          // step 1 shows no areas: they are looked for while the check waits for them
+          followAreas();
+          paint();
+        });
   }
 
   /** The current step checked, as a push or its redo. */
@@ -2193,7 +2242,9 @@ final class DrawEditor implements Editor {
     map.showProgress(
         enlargements.containsKey(lastStroke())
             ? "Checking the enlarged part…"
-            : "Checking the moved borders…");
+            : redraws.contains(lastStroke())
+                ? "Checking the redrawn borders…"
+                : "Checking the moved borders…");
     checkPush();
   }
 

@@ -160,6 +160,13 @@ the map's toolbar, and the two above the territories list.
       rows below the center**.
     - The place under the mouse shows in a deeper orange: the arrow keys move it by a pixel,
       with Shift by ten.
+    - **Several places at once**: hold Shift and drag a box from a spot without a place. The
+      places in it, of every kind shown, are chosen and show in the deeper orange. Drag one of
+      them and all move together, as one step; the arrow keys move them all while the mouse is
+      over the map. Shift+click takes a place into the choice or out of it, another box adds to
+      it. Esc or a click beside the places lets them go; so does any other change, an undo and a
+      kind ticked off. A drag without Shift moves the map, as always. While the file of one
+      chosen place does not read, none of them moves.
     - A convoy, blockade or kamikaze flag sits at the sea zone's center and moves with it until
       you drag the flag to a place of its own.
 

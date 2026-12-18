@@ -1188,6 +1188,18 @@ record MapFiles(
    * line's. The same whatever the box.
    */
   int[] numbersIn(final Rectangle box, final int reach, final Predicate<String> counts) {
+    return numbersIn(box, reach, counts, Optional.empty());
+  }
+
+  /**
+   * As {@link #numbersIn(Rectangle, int, Predicate)}, with the lines of this picture in the box,
+   * if given: the box of the map's picture while its lines are drawn anew.
+   */
+  int[] numbersIn(
+      final Rectangle box,
+      final int reach,
+      final Predicate<String> counts,
+      final Optional<BufferedImage> pictured) {
     // as far as a pixel of the box looks around, and one more behind what it finds
     final int margin = reach + 1;
     final Rectangle around = new Rectangle(box);
@@ -1222,6 +1234,12 @@ record MapFiles(
     final int w = around.width;
     final int[] owner = owners.getRGB(0, 0, w, around.height, null, 0, w);
     final boolean[] line = reach == 0 ? new boolean[owner.length] : linesIn(around);
+    if (reach > 0 && pictured.isPresent()) {
+      final boolean[] now = MapPicture.linesOf(pictured.get());
+      for (int y = 0; y < box.height; y++) {
+        System.arraycopy(now, y * box.width, line, (y + margin) * w + margin, box.width);
+      }
+    }
     // ground of none that counts and no line: a way over it parts nothing
     final boolean[] free = new boolean[owner.length];
     for (int p = 0; p < owner.length; p++) {
@@ -5020,6 +5038,34 @@ record MapFiles(
         ? Optional.empty()
         : Optional.of(
             "Not enough memory to draw the cells' borders on a map this big: about "
+                + (missing + 999_999) / 1_000_000
+                + " MB are missing. Save and open the map again, or start the editor's Java"
+                + " with more (-Xmx).");
+  }
+
+  /**
+   * Why all borders cannot be drawn anew now ({@link BorderPush#redrawn}), if so: it takes the
+   * rasters of a part of the map, the parts that changed, at most the picture (4 bytes a pixel),
+   * and the step's picture: a copy of it, or drawn in place the tiles changed and their first
+   * versions for undo, 8 bytes a pixel.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  Optional<String> whyNoRoomToRedrawBorders(final long freeBytes) {
+    final Dimension size = size();
+    final long pixels = (long) size.width * size.height;
+    // a part with what is looked at around it, and the outlines' rasters beside the push's
+    final long part = Math.min(pixels, 2L * BorderPush.REDRAW_PART * BorderPush.REDRAW_PART);
+    final long missing =
+        Math.max(
+            0,
+            pixels * (drawsInPlace() ? 12 : 8)
+                + (BorderPush.BYTES_PER_PIXEL + 32L) * part
+                - freeBytes);
+    return missing == 0
+        ? Optional.empty()
+        : Optional.of(
+            "Not enough memory to redraw the borders of a map this big: about "
                 + (missing + 999_999) / 1_000_000
                 + " MB are missing. Save and open the map again, or start the editor's Java"
                 + " with more (-Xmx).");

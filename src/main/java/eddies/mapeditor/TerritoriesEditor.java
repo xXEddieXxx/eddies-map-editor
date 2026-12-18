@@ -330,6 +330,7 @@ final class TerritoriesEditor implements Editor {
                 applyMode();
               }
             });
+    borders.redrawBy(this::redrawBorders);
     buildModes();
     // the map's right-click menu lays out the territory clicked, as the Places menu the chosen one
     map.onLayOut((layout, territory) -> layOut(layout, List.of(territory)));
@@ -568,7 +569,8 @@ final class TerritoriesEditor implements Editor {
     places.getAccessibleContext().setAccessibleName("Places");
     places.setToolTipText(
         "Places: show where the game draws units, names, flags and markers on every territory,"
-            + " drag one to move it; lay out units; create missing places; place decorations");
+            + " drag one to move it, Shift+drag a box to choose several and move them together;"
+            + " lay out units; create missing places; place decorations");
     places.addActionListener(
         e -> {
           // the click toggled it: the menu decides
@@ -2275,6 +2277,37 @@ final class TerritoriesEditor implements Editor {
         lines == 0
             ? "Make territories"
             : "Make territories (" + SearchList.count(lines, lines, "line", "lines") + ")");
+  }
+
+  /**
+   * The pill's All: every line between two lands, or two sea zones, drawn anew in the color and
+   * width chosen ({@link BorderTools#redrawAll}), one step. The outlines stay, as the lines stay
+   * where they are. Refused while lines drawn wait for Make territories, which part no
+   * territories yet. The relief stays: it is made of the outlines, and only in a lake inside a land of the
+   * picture, where a sea zone border keeps its old look until Create relief.
+   */
+  private void redrawBorders(final MapPicture.Surface side) {
+    final Optional<MapPicture.LineStyle> style = borderStyle().filter(s -> s.width() > 0);
+    if (style.isEmpty()) {
+      Dialogs.toast(page, "! The map's picture is not ready yet: try again.");
+      return;
+    }
+    commit();
+    if (!project.drawnStrokes().isEmpty()) {
+      Dialogs.toast(page, "! Not redrawn: make or undo the lines drawn first.");
+      return;
+    }
+    final BorderPush.Ground ground = project.redrawGround(side);
+    borders.redrawAll(
+        () -> ground,
+        parts -> {
+          project.redrawBorders(parts);
+          Dialogs.toast(
+              page,
+              (side == MapPicture.Surface.LAND ? "✓ Land" : "✓ Sea zone") + " borders redrawn",
+              "Undo",
+              project::undo);
+        });
   }
 
   // ---- move borders

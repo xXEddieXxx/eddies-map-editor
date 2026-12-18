@@ -181,6 +181,7 @@ final class MapProject {
   private boolean resizing;
   // while Create relief makes the whole relief in the background, wherever it was started
   private boolean makingRelief;
+  private boolean redrawingBorders;
   private static final Set<Path> STAGING_ROOTS = ConcurrentHashMap.newKeySet();
 
   static {
@@ -1942,6 +1943,83 @@ final class MapProject {
   }
 
   /**
+   * Draw's redraw of all borders of a side ({@link BorderPush#redrawn}): the parts into the
+   * picture held, in place in a big one, as one step and one stroke over the whole map, by which
+   * Draw checks it as it checks a push; no step without a part.
+   */
+  void redrawDrawnBorders(final List<BorderPush.Redrawn> parts) {
+    final Rectangle sheet = new Rectangle(current.files().size());
+    final MapFiles drawn = withRedrawn(parts);
+    if (drawn != current.files()) {
+      step(
+          new State(
+              game(),
+              drawn,
+              current.texts(),
+              withDrawn(new Drawn(List.of(new Stroke(Kind.MOVED, new Area(sheet), sheet))))));
+    }
+  }
+
+  /**
+   * Territories' redraw of all borders of a side ({@link BorderPush#redrawn}): the parts into the
+   * picture held, in place in a big one, as one step. The outlines, centers and places stay, as
+   * the lines stay where they are; so it is no stroke, and Make territories has nothing to do.
+   */
+  void redrawBorders(final List<BorderPush.Redrawn> parts) {
+    stepFiles(withRedrawn(parts));
+  }
+
+  /**
+   * Whether a step of these parts could be undone: on a picture drawn in place the first versions
+   * of its tiles count as the undo steps' pictures, and more than those may take
+   * ({@link #undoPictureBytes}) are forgotten at once.
+   */
+  boolean undoHolds(final List<BorderPush.Redrawn> parts) {
+    return !drawsInPlace()
+        || parts.stream()
+                .mapToLong(part -> 4L * part.part().getWidth() * part.part().getHeight())
+                .sum()
+            <= undoPictureBytes;
+  }
+
+  /** The files with the parts in the picture held, in place in a big one; no step. */
+  private MapFiles withRedrawn(final List<BorderPush.Redrawn> parts) {
+    final MapFiles files = current.files();
+    if (parts.isEmpty() || files.picture().isEmpty()) {
+      return files;
+    }
+    if (files.drawsInPlace()) {
+      final Optional<PictureTiles> held = files.pictureTiles();
+      final PictureTiles tiles = held.orElseGet(() -> PictureTiles.of(files.picture().get()));
+      PictureTiles changed = tiles;
+      for (final BorderPush.Redrawn part : parts) {
+        changed = changed.with(part.part(), part.at());
+      }
+      if (changed == tiles) {
+        return files;
+      }
+      if (held.isEmpty()) {
+        holdFirstTiles(tiles);
+      }
+      return current.files().withPictureTiles(changed);
+    }
+    final BufferedImage copy = MapPicture.copyOf(files.picture().get());
+    for (final BorderPush.Redrawn part : parts) {
+      final BufferedImage drawn = part.part();
+      copy.setRGB(
+          part.at().x,
+          part.at().y,
+          drawn.getWidth(),
+          drawn.getHeight(),
+          drawn.getRGB(0, 0, drawn.getWidth(), drawn.getHeight(), null, 0, drawn.getWidth()),
+          0,
+          drawn.getWidth());
+    }
+    drawnOn.put(copy, firstOf(files.picture().get()));
+    return files.withPicture(copy);
+  }
+
+  /**
    * Territories' Move borders: the borders within the reach pushed along the drag ({@link
    * BorderPush}) and the territories with them, as one step. The picture's lines move, in place
    * in a big picture; the outlines of the territories pushed are made anew where something changed
@@ -2159,32 +2237,62 @@ final class MapProject {
    */
   BorderPush.Ground pushGround(
       final MapPicture.Surface surface, final MapPicture.LineStyle style) {
+    return ground(surface, pushReach(style), Math.max(1, style.width()));
+  }
+
+  /**
+   * As {@link #pushGround}, for all borders drawn anew ({@link BorderPush#redrawn}): whatever the
+   * width of the lines there are, so the same before and after, and drawn again nothing changes.
+   * Only the coast's outermost pixels are not of the side; the rest of its line is told there, as
+   * in Draw.
+   */
+  BorderPush.Ground redrawGround(final MapPicture.Surface surface) {
+    // the border tools draw lines up to 12 wide
+    return ground(surface, 12 + 2, 1);
+  }
+
+  // reach: as far as a line's pixels lie from the outlines beside it; coast: a line's pixel as
+  // near to ground that is not the side's is the coast's
+  private BorderPush.Ground ground(
+      final MapPicture.Surface surface, final int reach, final int coast) {
     final MapFiles files = current.files();
     final Set<String> ofSide = new HashSet<>(MapXml.territories(game()));
     final Set<String> seaZones = MapXml.seaZones(game());
     ofSide.removeIf(name -> seaZones.contains(name) != (surface == MapPicture.Surface.SEA));
-    final int reach = pushReach(style);
-    return box -> {
-      final int[] numbers = files.numbersIn(box, reach, ofSide::contains);
-      final boolean[] side = new boolean[numbers.length];
-      final boolean[] open = new boolean[numbers.length];
-      final boolean[] line =
-          files
-              .picture()
-              .map(p -> MapPicture.linesOf(p.getSubimage(box.x, box.y, box.width, box.height)))
-              .orElse(open);
-      for (int p = 0; p < numbers.length; p++) {
-        open[p] = numbers[p] == 0 && !line[p];
+    return new BorderPush.Ground() {
+      @Override
+      public BorderPush.Part in(final Rectangle box) {
+        return in(
+            box,
+            Optional.empty(),
+            files
+                .picture()
+                .map(p -> MapPicture.linesOf(p.getSubimage(box.x, box.y, box.width, box.height)))
+                .orElseGet(() -> new boolean[box.width * box.height]));
       }
-      // a line's pixel as near as a line is wide to ground that is not the side's is the coast's
-      final boolean[] atCoast = MapPicture.dilated(open, box.width, Math.max(1, style.width()));
-      for (int p = 0; p < numbers.length; p++) {
-        if (line[p] && atCoast[p]) {
-          numbers[p] = 0;
+
+      @Override
+      public BorderPush.Part in(final Rectangle box, final BufferedImage pictured) {
+        return in(box, Optional.of(pictured), MapPicture.linesOf(pictured));
+      }
+
+      private BorderPush.Part in(
+          final Rectangle box, final Optional<BufferedImage> pictured, final boolean[] line) {
+        final int[] numbers = files.numbersIn(box, reach, ofSide::contains, pictured);
+        final boolean[] side = new boolean[numbers.length];
+        final boolean[] open = new boolean[numbers.length];
+        for (int p = 0; p < numbers.length; p++) {
+          open[p] = numbers[p] == 0 && !line[p];
         }
-        side[p] = numbers[p] != 0;
+        final boolean[] atCoast = MapPicture.dilated(open, box.width, coast);
+        for (int p = 0; p < numbers.length; p++) {
+          if (line[p] && atCoast[p]) {
+            numbers[p] = 0;
+          }
+          side[p] = numbers[p] != 0;
+        }
+        return new BorderPush.Part(side, numbers, numbers);
       }
-      return new BorderPush.Part(side, numbers, numbers);
     };
   }
 
@@ -3810,6 +3918,19 @@ final class MapProject {
   void setResizing(final boolean now) {
     if (resizing != now) {
       resizing = now;
+      listeners.forEach(Runnable::run);
+    }
+  }
+
+  /** Whether all borders of a side are drawn anew in the background ({@link BorderTools}). */
+  boolean isRedrawingBorders() {
+    return redrawingBorders;
+  }
+
+  /** Tells the tools that redrawing the borders started or ended, so they show it, eg the header. */
+  void setRedrawingBorders(final boolean now) {
+    if (redrawingBorders != now) {
+      redrawingBorders = now;
       listeners.forEach(Runnable::run);
     }
   }

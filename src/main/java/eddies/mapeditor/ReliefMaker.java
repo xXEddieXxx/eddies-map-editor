@@ -2,12 +2,16 @@ package eddies.mapeditor;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
+import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
+import java.awt.Shape;
+import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferInt;
 import java.awt.image.IndexColorModel;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -17,6 +21,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntBinaryOperator;
 import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -26,7 +32,9 @@ import java.util.stream.Stream;
  * A relief made from the territories' outlines, for a map maker without a paint program: a dark
  * line and a soft shadow along the coasts, wave lines in the sea beside them, and land raised a
  * little at its borders with light from the top left; see-through everywhere else, as the game
- * draws the relief over the map. A territory with a texture ({@link Textures}) has it under all
+ * draws the relief over the map. A sea zone inside a land territory's outline, eg a lake, has the
+ * picture's water under all that, as the game fills the land's whole outline in its owner's color.
+ * A territory with a texture ({@link Textures}) has it under all
  * that, so its borders stay, at the texture's own alpha: its see-through parts add nothing. Terrain
  * painted in Draw lies over the territories' textures, alike; a look's own border line over those;
  * Draw's labels and pictures over all.
@@ -41,6 +49,8 @@ final class ReliefMaker {
   private static final byte NONE = 0;
   private static final byte WATER = 1;
   private static final byte LAND = 2;
+  // water a land territory's outline holds, eg a lake: only where the kinds are told, water after
+  private static final byte LAKE = 3;
   // distances in fifths of a pixel (chamfer 5-7-11), at most 51 pixels in a byte
   private static final int UNIT = 5;
   private static final int FAR = 255;
@@ -167,14 +177,15 @@ final class ReliefMaker {
       final Look look,
       final Map<String, Textures.Fill> fills,
       final Optional<Textures.Terrain> terrain,
-      final Labels.Layer labels) {
+      final Labels.Layer labels,
+      final IntBinaryOperator pictured) {
     final Rectangle map = new Rectangle(relief.getWidth(), relief.getHeight());
     // a pixel's look depends on the outlines up to FAR away: what changed reaches that far, and
     // what is made needs that much around it
     final int reach = FAR / UNIT + 1;
     final Rectangle patch = grown(region, reach).intersection(map);
     final Rectangle area = grown(patch, reach).intersection(map);
-    final BufferedImage made = make(area, polygons, water, look, fills, terrain, labels);
+    final BufferedImage made = make(area, polygons, water, look, fills, terrain, labels, pictured);
     final BufferedImage copy =
         new BufferedImage(
             relief.getColorModel(), relief.copyData(null), relief.isAlphaPremultiplied(), null);
@@ -203,6 +214,8 @@ final class ReliefMaker {
    * @param fills the textured territories' fills, by territory
    * @param terrain the terrain painted in Draw, over the fills
    * @param labels the labels and pictures of Draw, over all the rest
+   * @param pictured the color of the map's picture at a pixel of the map ({@link #pictured}), for
+   *     a lake
    */
   static BufferedImage make(
       final Rectangle area,
@@ -211,11 +224,19 @@ final class ReliefMaker {
       final Look look,
       final Map<String, Textures.Fill> fills,
       final Optional<Textures.Terrain> terrain,
-      final Labels.Layer labels) {
+      final Labels.Layer labels,
+      final IntBinaryOperator pictured) {
     final Set<Touch> touches = look.touches();
     final int width = area.width;
     final int height = area.height;
     final byte[] kind = kinds(area, polygons, water);
+    final BitSet lake = new BitSet();
+    for (int i = 0; i < kind.length; i++) {
+      if (kind[i] == LAKE) {
+        lake.set(i);
+        kind[i] = WATER;
+      }
+    }
     final List<String> textured =
         polygons.keySet().stream()
             .filter(fills::containsKey)
@@ -246,6 +267,12 @@ final class ReliefMaker {
               for (int x = 0; x < width; x++) {
                 final int i = y * width + x;
                 final Pixel pixel = new Pixel(scale);
+                if (lake.get(i)) {
+                  // the game fills the land's outline over it: the picture's water comes back
+                  // where the picture is see-through, the sea of a drawn map
+                  final int shown = pictured.applyAsInt(x + area.x, y + area.y);
+                  pixel.paint(shown >>> 24 == 0 ? MapCanvas.SEA.getRGB() : shown, 1);
+                }
                 final float shows =
                     cover * inside(look.band(), kind[i], toBorder[i] & 0xFF, toLand[i] & 0xFF);
                 final int f = fillOf.length == 0 ? 0 : fillOf[i] & 0xFF;
@@ -287,11 +314,36 @@ final class ReliefMaker {
     return relief;
   }
 
-  /** Which pixels are water, land or neither; land borders are left out, so they are edges. */
+  /**
+   * The color of the map's picture at a pixel: of the picture held, else of its tile, read once;
+   * the sea color of a drawn map where neither has the pixel.
+   */
+  static IntBinaryOperator pictured(final MapFiles files) {
+    final int sea = MapCanvas.SEA.getRGB();
+    if (files.picture().isPresent()) {
+      final BufferedImage picture = files.picture().get();
+      return (x, y) ->
+          x < picture.getWidth() && y < picture.getHeight() ? picture.getRGB(x, y) : sea;
+    }
+    final int size = MapFiles.tileSize();
+    final Map<Point, Optional<BufferedImage>> tiles = new ConcurrentHashMap<>();
+    return (x, y) ->
+        tiles
+            .computeIfAbsent(
+                new Point(x / size, y / size),
+                at -> files.tile(at.x, at.y).flatMap(MapLookEditor::read))
+            .filter(tile -> x % size < tile.getWidth() && y % size < tile.getHeight())
+            .map(tile -> tile.getRGB(x % size, y % size))
+            .orElse(sea);
+  }
+
+  /**
+   * Which pixels are water, land, a lake or neither; land borders are left out, so they are edges.
+   */
   private static byte[] kinds(
       final Rectangle area, final Map<String, List<Polygon>> polygons, final Set<String> water) {
-    final byte[] gray = {0, (byte) 255, (byte) 128};
-    final IndexColorModel colors = new IndexColorModel(8, 3, gray, gray, gray);
+    final byte[] gray = {0, (byte) 255, (byte) 128, 64};
+    final IndexColorModel colors = new IndexColorModel(8, 4, gray, gray, gray);
     final BufferedImage kinds =
         new BufferedImage(
             area.width, area.height, BufferedImage.TYPE_BYTE_INDEXED, colors);
@@ -303,10 +355,13 @@ final class ReliefMaker {
         polygons.keySet().stream().filter(t -> meets(polygons.get(t), area)).toList();
     g.setColor(new Color(255, 255, 255));
     inArea.stream().filter(water::contains).forEach(t -> g.fill(MapFiles.filled(polygons, t)));
+    // all a land's outline holds, as the game fills it; the land is drawn over it next, so of
+    // this only the water inside stays
+    final List<String> land = inArea.stream().filter(t -> !water.contains(t)).toList();
+    g.setColor(new Color(64, 64, 64));
+    land.forEach(t -> g.fill(whole(polygons.get(t))));
     g.setColor(new Color(128, 128, 128));
-    inArea.stream()
-        .filter(t -> !water.contains(t))
-        .forEach(t -> g.fill(MapFiles.filled(polygons, t)));
+    land.forEach(t -> g.fill(MapFiles.filled(polygons, t)));
     g.setColor(Color.BLACK);
     inArea.stream()
         .filter(t -> !water.contains(t))
@@ -314,6 +369,13 @@ final class ReliefMaker {
         .forEach(g::drawPolygon);
     g.dispose();
     return ((DataBufferByte) kinds.getRaster().getDataBuffer()).getData();
+  }
+
+  // as MapFiles.filled draws its outlines, so the two fills end on the same pixels
+  private static Shape whole(final List<Polygon> outlines) {
+    final Path2D shape = new Path2D.Float(Path2D.WIND_EVEN_ODD);
+    outlines.forEach(outline -> shape.append(outline, false));
+    return shape;
   }
 
   /**

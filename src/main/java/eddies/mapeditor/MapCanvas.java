@@ -44,6 +44,7 @@ import java.net.URL;
 import java.io.Serial;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -233,6 +234,13 @@ final class MapCanvas extends JComponent {
   // the place the arrow keys moved last, which they go on moving until the mouse moves
   private transient @Nullable Place nudged;
   private transient Optional<Place> hoveredPlace = Optional.empty();
+  // the places chosen together, by a box or Shift+click: a drag or an arrow key moves them all;
+  // of this game and these files, so no change but their own move leaves them chosen
+  private transient Set<Place> chosen = Set.of();
+  private transient List<Object> chosenOf = List.of();
+  // the box a Shift+drag from no place draws to choose places, on the screen, and where it began
+  private transient @Nullable Point boxFrom;
+  private transient Optional<Rectangle> box = Optional.empty();
   // the misc picture a click places while decorations are edited
   private Optional<String> decorating = Optional.empty();
   // the Draw tool's labels and pictures over the map; while edited, the mouse and keys act on them
@@ -350,7 +358,12 @@ final class MapCanvas extends JComponent {
       int index,
       Point at,
       String territory,
-      boolean center) {}
+      boolean center) {
+    Place movedBy(final int dx, final int dy) {
+      return new Place(
+          marker, decoration, index, new Point(at.x + dx, at.y + dy), territory, center);
+    }
+  }
 
   /** Places that are no marker: a territory's units' and its center. */
   enum PlaceKind {
@@ -490,7 +503,11 @@ final class MapCanvas extends JComponent {
 
               @Override
               public boolean isEnabled() {
-                return drawingNow() || !stroke.isEmpty() || onEscape.isPresent();
+                return drawingNow()
+                    || !stroke.isEmpty()
+                    || boxFrom != null
+                    || !chosenShown().isEmpty()
+                    || onEscape.isPresent();
               }
 
               @Override
@@ -502,6 +519,13 @@ final class MapCanvas extends JComponent {
                   stroke = new LinkedHashSet<>();
                   strokeDropped = true;
                   repaint();
+                } else if (boxFrom != null) {
+                  boxFrom = null;
+                  box = Optional.empty();
+                  repaint();
+                } else if (!chosenShown().isEmpty()) {
+                  // the choice goes first, the mode stays
+                  choose(List.of());
                 } else {
                   onEscape.ifPresent(Runnable::run);
                 }
@@ -528,13 +552,17 @@ final class MapCanvas extends JComponent {
 
                 @Override
                 public boolean isEnabled() {
-                  return placeToNudge().isPresent() || overlayChosen().isPresent();
+                  return nudgesChosen()
+                      || placeToNudge().isPresent()
+                      || overlayChosen().isPresent();
                 }
 
                 @Override
                 public void actionPerformed(final ActionEvent e) {
                   final Optional<Place> place = placeToNudge();
-                  if (place.isPresent()) {
+                  if (nudgesChosen()) {
+                    moveChosen(dx * far, dy * far);
+                  } else if (place.isPresent()) {
                     nudge(place.get(), dx * far, dy * far);
                   } else {
                     overlayChosen()
@@ -598,17 +626,82 @@ final class MapCanvas extends JComponent {
 
   /** The place moved by so many pixels of the map, as one step; it follows further arrow keys. */
   private void nudge(final Place place, final int dx, final int dy) {
-    final Point to = new Point(place.at().x + dx, place.at().y + dy);
-    if (moveTo(place, to)) {
-      nudged =
-          new Place(
-              place.marker(),
-              place.decoration(),
-              place.index(),
-              to,
-              place.territory(),
-              place.center());
+    if (moveBy(List.of(place), dx, dy)) {
+      nudged = place.movedBy(dx, dy);
     }
+  }
+
+  /** Whether the arrow keys move the chosen places: while there are some and the mouse is here. */
+  private boolean nudgesChosen() {
+    return mouseOver && !chosenShown().isEmpty();
+  }
+
+  /** The places chosen together; none any more once the map changed but by their own move. */
+  private Set<Place> chosen() {
+    if (!chosen.isEmpty()
+        && (chosenOf.get(0) != project.game() || chosenOf.get(1) != project.getFiles())) {
+      chosen = Set.of();
+    }
+    return chosen;
+  }
+
+  private void choose(final Collection<Place> places) {
+    chosen = Set.copyOf(places);
+    chosenOf = List.of(project.game(), project.getFiles());
+    repaint();
+  }
+
+  /** The chosen places that show now: a kind ticked off or a mode left hides some. */
+  private List<Place> chosenShown() {
+    if (chosen().isEmpty()) {
+      return List.of();
+    }
+    final Set<Place> shown = new HashSet<>(places());
+    return chosen.stream().filter(shown::contains).toList();
+  }
+
+  /**
+   * Lets go of the chosen places that show no more, wherever what shows changes: a kind ticked
+   * off, a mode begun or left, another territory selected while its places are moved. Else a
+   * choice nobody sees would take the next click, or come back with the mode.
+   */
+  private void keepShownChosen() {
+    choose(chosenShown());
+  }
+
+  /** The shown places whose middle lies in the box on the screen, chosen with those before. */
+  private void chooseIn(final Rectangle onScreen) {
+    final Set<Place> all = new LinkedHashSet<>(chosenShown());
+    places().stream()
+        .filter(
+            place -> {
+              final Rectangle grip = grip(place);
+              return onScreen.contains(grip.getCenterX(), grip.getCenterY());
+            })
+        .forEach(all::add);
+    choose(all);
+  }
+
+  /** The place into the choice, or out of it when it is in. */
+  private void toggleChosen(final Place place) {
+    final Set<Place> all = new LinkedHashSet<>(chosenShown());
+    if (!all.remove(place)) {
+      all.add(place);
+    }
+    choose(all);
+  }
+
+  /** The chosen places moved together by so many pixels of the map, as one step; still chosen. */
+  private void moveChosen(final int dx, final int dy) {
+    final List<Place> group = chosenShown();
+    if (moveBy(group, dx, dy)) {
+      choose(group.stream().map(place -> place.movedBy(dx, dy)).toList());
+    }
+  }
+
+  /** Where the places chosen together are, on the map, eg for a test. */
+  List<Point> chosenPlaces() {
+    return chosenShown().stream().map(Place::at).toList();
   }
 
   /**
@@ -715,7 +808,7 @@ final class MapCanvas extends JComponent {
   void editPlaces() {
     stopEditingPlaces();
     editingPlaces = true;
-    repaint();
+    keepShownChosen();
   }
 
   /** Items drawn over the map, eg the Draw tool's labels, that the mouse chooses and moves. */
@@ -813,6 +906,7 @@ final class MapCanvas extends JComponent {
   void editDecorations(final String picture) {
     stopEditingPlaces();
     decorating = Optional.of(picture);
+    keepShownChosen();
   }
 
   /** A line dragged with the left button goes to onLine instead of moving the map. */
@@ -1234,7 +1328,9 @@ final class MapCanvas extends JComponent {
     stroke = new LinkedHashSet<>();
     setCursor(Cursor.getDefaultCursor());
     dragged = null;
-    repaint();
+    boxFrom = null;
+    box = Optional.empty();
+    keepShownChosen();
   }
 
   Optional<String> getSelected() {
@@ -1243,7 +1339,7 @@ final class MapCanvas extends JComponent {
 
   void setSelected(@Nullable final String territory) {
     selected = territory;
-    repaint();
+    keepShownChosen();
   }
 
   /** Shows the nation's land in this color until {@link #endPreview}, without a change. */
@@ -1259,10 +1355,15 @@ final class MapCanvas extends JComponent {
     repaint();
   }
 
+  /** Whether places show to drag: of every territory, the selected one's, or the decorations. */
+  private boolean showsPlaces() {
+    return editingPlaces || decorating.isPresent() || !everywhere.equals(ShownPlaces.NONE);
+  }
+
   /** Shows these places on every territory, to drag; {@link ShownPlaces#NONE} hides them. */
   void showPlaces(final ShownPlaces places) {
     everywhere = places;
-    repaint();
+    keepShownChosen();
   }
 
   /** Shows these territories together in the accent color, eg a nation's land; none for none. */
@@ -1408,7 +1509,10 @@ final class MapCanvas extends JComponent {
     return placeAt(event.getPoint())
         .map(
             place ->
-                place.marker().isPresent() || place.center()
+                chosen().size() > 1 && chosen.contains(place)
+                    ? chosen.size()
+                        + " places chosen: drag or arrow keys move them together, Esc lets go"
+                    : place.marker().isPresent() || place.center()
                     ? label(place)
                         + (followsCenter(place)
                             ? ": at the center and moved with it, until dragged to a place of its"
@@ -1504,6 +1608,16 @@ final class MapCanvas extends JComponent {
     places().stream()
         .filter(place -> onScreen(place).intersects(visible))
         .forEach(place -> paintPlace(g, place));
+    box.ifPresent(
+        choosing -> {
+          g.setColor(withAlpha(ACTIVE_PLACE, 0x30));
+          g.fill(choosing);
+          g.setColor(ACTIVE_PLACE);
+          g.setStroke(
+              new BasicStroke(
+                  1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10, new float[] {6, 4}, 0));
+          g.draw(choosing);
+        });
     paintVeil(g, visible);
     paintCut(g);
     paintHoveredBorder(g);
@@ -1949,9 +2063,8 @@ final class MapCanvas extends JComponent {
         .map(
             d -> {
               final Rectangle flag = scaled(d);
-              if (place.equals(dragged)) {
-                flag.translate(draggedBy.x, draggedBy.y);
-              }
+              final Point by = dragOf(place);
+              flag.translate(by.x, by.y);
               // zoomed far out the dot is the bigger one
               return flag.union(grip);
             })
@@ -1975,7 +2088,7 @@ final class MapCanvas extends JComponent {
   }
 
   private Rectangle grip(final Place place, final Optional<Rectangle> drawn) {
-    final Point by = place.equals(dragged) ? draggedBy : new Point();
+    final Point by = dragOf(place);
     // a name or value on the middle of its text, not on its left end, eg over a unit's square
     final Point at =
         drawn.map(d -> new Point(d.x + d.width / 2, d.y + d.height / 2)).orElse(place.at());
@@ -1987,6 +2100,14 @@ final class MapCanvas extends JComponent {
     final Dimension size = place.decoration().map(this::decorationSize).orElse(unitSize);
     return new Rectangle(
         x, y, (int) Math.round(size.width * zoom), (int) Math.round(size.height * zoom));
+  }
+
+  /** How far the place is dragged now, on the screen: the one grabbed and, chosen, the others. */
+  private Point dragOf(final Place place) {
+    return dragged != null
+            && (place.equals(dragged) || (chosen().contains(dragged) && chosen.contains(place)))
+        ? draggedBy
+        : new Point();
   }
 
   /** The size of the decoration's picture on the map; a small square for one that is missing. */
@@ -2248,39 +2369,55 @@ final class MapCanvas extends JComponent {
     return Optional.empty();
   }
 
-  /** Moves the place by so many pixels of the screen, as one step. */
-  private void move(final Place place, final Point by) {
-    moveTo(
-        place,
-        new Point(
-            place.at().x + (int) Math.round(by.x / zoom),
-            place.at().y + (int) Math.round(by.y / zoom)));
+  /**
+   * The places moved by so many pixels of the map, all as one step; false, and none moved, when
+   * the file of one of them does not read: places chosen together stay together.
+   */
+  private boolean moveBy(final Collection<Place> places, final int dx, final int dy) {
+    final boolean refused =
+        places.stream()
+            .filter(place -> place.decoration().isEmpty() && !place.center())
+            .map(place -> place.marker().map(Marker::getFile).orElse(MapFiles.PLACEMENTS))
+            .distinct()
+            .anyMatch(this::refusesPlaces);
+    if (refused) {
+      return false;
+    }
+    final Game game = project.game();
+    project.editFiles(
+        files -> {
+          MapFiles moved = files;
+          // the centers last: places not yet in a file are found from the center, and each is
+          // moved from where it shows now
+          for (final Place place : places.stream().filter(place -> !place.center()).toList()) {
+            moved = moved(moved, game, place.movedBy(dx, dy));
+          }
+          for (final Place place : places.stream().filter(Place::center).toList()) {
+            moved = moved(moved, game, place.movedBy(dx, dy));
+          }
+          return moved;
+        });
+    return true;
   }
 
-  /** The place at this point of the map, as one step; false when its file does not read. */
-  private boolean moveTo(final Place place, final Point to) {
+  /** The files with the place at the point it has here. */
+  private static MapFiles moved(final MapFiles files, final Game game, final Place place) {
     final String territory = place.territory();
     if (place.decoration().isPresent()) {
       final String picture = place.decoration().get();
-      final List<Point> moved = new ArrayList<>(decorations(picture));
-      moved.set(place.index(), to);
-      project.setDecorations(picture, moved);
+      final List<Point> moved =
+          new ArrayList<>(files.places().decorations().getOrDefault(picture, List.of()));
+      moved.set(place.index(), place.at());
+      return files.withDecorations(picture, moved);
     } else if (place.center()) {
-      project.setCenter(territory, to);
+      return files.withCenter(territory, place.at());
     } else if (place.marker().isPresent()) {
-      if (refusesPlaces(place.marker().get().getFile())) {
-        return false;
-      }
-      project.setMarkerPlace(place.marker().get(), territory, place.index(), to);
-    } else {
-      if (refusesPlaces(MapFiles.PLACEMENTS)) {
-        return false;
-      }
-      final List<Point> moved = new ArrayList<>(unitPlacesOf(territory));
-      moved.set(place.index(), to);
-      project.setUnitPlaces(territory, moved);
+      return files.withMarkerPlace(
+          game, place.marker().get(), territory, place.index(), place.at());
     }
-    return true;
+    final List<Point> moved = new ArrayList<>(files.unitPlaces(territory));
+    moved.set(place.index(), place.at());
+    return files.withUnitPlaces(territory, moved);
   }
 
   /**
@@ -2486,7 +2623,7 @@ final class MapCanvas extends JComponent {
       // what the game draws there, its outline, and the place itself as a dot: the map maker
       // sees the name, the value or the flag where the game puts it
       final Marker marker = place.marker().get();
-      final Point by = place.equals(dragged) ? draggedBy : new Point();
+      final Point by = dragOf(place);
       final Point at = new Point(place.at().x + (int) (by.x / zoom), place.at().y + (int) (by.y / zoom));
       final Rectangle drawn =
           project.getFiles().markerDrawn(project.game(), marker, place.territory(), at);
@@ -2536,6 +2673,7 @@ final class MapCanvas extends JComponent {
   private boolean isActive(final Place place) {
     return place.equals(dragged)
         || place.equals(nudged)
+        || chosen().contains(place)
         || (nudged == null && hoveredPlace.filter(place::equals).isPresent());
   }
 
@@ -3731,6 +3869,8 @@ final class MapCanvas extends JComponent {
     private boolean strokeMoved;
     // the press began a dragged line: once Esc dropped it, the rest of the drag does nothing
     private boolean lineDrag;
+    // the press began a box to choose places: once Esc dropped it, the drag does nothing more
+    private boolean boxDrag;
 
     @Override
     public void mousePressed(final MouseEvent e) {
@@ -3745,6 +3885,17 @@ final class MapCanvas extends JComponent {
           onStroke.isPresent() && SwingUtilities.isLeftMouseButton(e) ? e.getPoint() : null;
       strokeFrom = e.getPoint();
       strokeMoved = false;
+      // a plain drag from no place moves the map, as everywhere: the box takes Shift
+      boxDrag =
+          SwingUtilities.isLeftMouseButton(e)
+              && e.isShiftDown()
+              && dragged == null
+              && strokeAt == null
+              && drawingLine.isEmpty()
+              && !editsOverlay
+              && showsPlaces();
+      boxFrom = boxDrag ? e.getPoint() : null;
+      box = Optional.empty();
       lassoing =
           drawingLine.isPresent()
               && (closes || freehandFirst)
@@ -3770,8 +3921,20 @@ final class MapCanvas extends JComponent {
     @Override
     public void mouseReleased(final MouseEvent e) {
       if (dragged != null && !draggedBy.equals(new Point())) {
-        move(dragged, draggedBy);
+        final int dx = (int) Math.round(draggedBy.x / zoom);
+        final int dy = (int) Math.round(draggedBy.y / zoom);
+        if (chosen().contains(dragged)) {
+          moveChosen(dx, dy);
+        } else {
+          moveBy(List.of(dragged), dx, dy);
+        }
       }
+      if (box.isPresent()) {
+        chooseIn(box.get());
+        box = Optional.empty();
+      }
+      boxDrag = false;
+      boxFrom = null;
       if (overlayDragged.isPresent()) {
         final int item = overlayDragged.get();
         final Point by = overlayDraggedBy;
@@ -3892,6 +4055,19 @@ final class MapCanvas extends JComponent {
       final Optional<Place> place = placeAt(e.getPoint());
       final Optional<String> territory = territoryAt(e.getPoint());
       lastClick = new Point((int) (e.getX() / zoom), (int) (e.getY() / zoom));
+      if (SwingUtilities.isLeftMouseButton(e) && showsPlaces()) {
+        if (e.isShiftDown() && place.isPresent()) {
+          toggleChosen(place.get());
+          return;
+        }
+        if (place.isEmpty() && !chosenShown().isEmpty()) {
+          // only lets the chosen go: no unit place added by the way, and Shift missed keeps them
+          if (!e.isShiftDown()) {
+            choose(List.of());
+          }
+          return;
+        }
+      }
       final Optional<JPopupMenu> menu =
           SwingUtilities.isRightMouseButton(e) ? placesMenu(e.getPoint()) : Optional.empty();
       if (menu.isPresent()) {
@@ -3974,7 +4150,7 @@ final class MapCanvas extends JComponent {
         changed.add(lastSegment());
         repaint(changed);
       }
-      if (editingPlaces || decorating.isPresent() || !everywhere.equals(ShownPlaces.NONE)) {
+      if (showsPlaces()) {
         final Optional<Place> over = placeAt(e.getPoint());
         setCursor(
             over.isPresent()
@@ -4020,6 +4196,13 @@ final class MapCanvas extends JComponent {
       } else if (lineDrag) {
         // Esc dropped the line being dragged: the map stays where it is
         return;
+      } else if (boxDrag) {
+        if (boxFrom != null) {
+          final Rectangle choosing = new Rectangle(boxFrom);
+          choosing.add(e.getPoint());
+          box = Optional.of(choosing);
+          repaint();
+        }
       } else if (overlayDragged.isPresent() && dragFrom != null) {
         final Point now = e.getLocationOnScreen();
         overlayDraggedBy =

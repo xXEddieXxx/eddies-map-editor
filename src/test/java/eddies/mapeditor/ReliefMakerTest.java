@@ -8,15 +8,20 @@ import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.IntBinaryOperator;
 import java.util.stream.IntStream;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class ReliefMakerTest {
   private static final Rectangle MAP = new Rectangle(200, 150);
@@ -72,7 +77,7 @@ final class ReliefMakerTest {
         .isPositive();
   }
 
-  @DisplayName("A sea zone inside a land territory's outline, eg a lake, is sea: waves, no land")
+  @DisplayName("A sea zone inside a land territory's outline, eg a lake, is the picture's water")
   @Test
   void lakeInsideLandIsSea() {
     // given one land territory over the whole map with a lake inside its outline (issue #114)
@@ -90,15 +95,134 @@ final class ReliefMakerTest {
             new ReliefMaker.Look(50, EnumSet.allOf(Touch.class)),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE,
+            (x, y) -> 0xFF2060A0);
 
     // then
-    assertThat(IntStream.rangeClosed(63, 67).map(x -> alpha(relief, x, 75)).max().orElseThrow())
+    assertThat(IntStream.rangeClosed(63, 67).map(x -> relief.getRGB(x, 75)).distinct().count())
         .as("the outer wave 15 pixels off the lake's shore")
-        .isPositive();
-    assertThat(IntStream.rangeClosed(90, 110).map(x -> alpha(relief, x, 75)).max().orElseThrow())
-        .as("the lake's middle has no land's texture")
-        .isZero();
+        .isGreaterThan(1);
+    assertThat(IntStream.rangeClosed(90, 110).map(x -> relief.getRGB(x, 75)).distinct().boxed())
+        .as("the lake's middle covers the land's color the game fills over it, without texture")
+        .containsExactly(0xFF2060A0);
+    assertThat(alpha(relief, 20, 75))
+        .as("the land around it still shows through")
+        .isLessThan(40);
+  }
+
+  @TempDir Path folder;
+
+  private static final Map<String, List<Polygon>> LAKE_MAP =
+      Map.of(
+          "Land", List.of(rectangle(0, 0, 200, 150)),
+          "Lake", List.of(rectangle(50, 40, 150, 110)));
+
+  private static BufferedImage givenLakeRelief(final IntBinaryOperator pictured) {
+    return ReliefMaker.make(
+        MAP,
+        LAKE_MAP,
+        Set.of("Lake"),
+        new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class)),
+        Map.of(),
+        Optional.empty(),
+        Labels.Layer.NONE,
+        pictured);
+  }
+
+  @DisplayName("A lake takes its water from the map's tiles when the picture is not held")
+  @Test
+  void lakeFromTiles() throws Exception {
+    // given a map folder with the picture only in baseTiles, each tile in a color of its own
+    final int size = MapFiles.tileSize();
+    Files.createDirectories(folder.resolve("baseTiles"));
+    for (int column = 0; column < 2; column++) {
+      final BufferedImage tile = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+      for (int p = 0; p < size * size; p++) {
+        tile.setRGB(p % size, p / size, column == 0 ? 0x2060A0 : 0x30A060);
+      }
+      ImageIO.write(tile, "png", folder.resolve("baseTiles/" + column + "_0.png").toFile());
+    }
+    final MapFiles files =
+        MapFiles.none()
+            .withFolder(folder)
+            .withProperty("map.width", String.valueOf(2 * size))
+            .withProperty("map.height", String.valueOf(size));
+
+    // when
+    final IntBinaryOperator pictured = ReliefMaker.pictured(files);
+    final BufferedImage relief = givenLakeRelief(pictured);
+
+    // then
+    assertThat(files.picture()).as("no picture held").isEmpty();
+    assertThat(relief.getRGB(100, 75)).as("the lake as the first tile").isEqualTo(0xFF2060A0);
+    assertThat(pictured.applyAsInt(size + 3, 5)).as("the second tile").isEqualTo(0xFF30A060);
+    assertThat(pictured.applyAsInt(5, size + 3))
+        .as("no tile there: the sea of a drawn map")
+        .isEqualTo(MapCanvas.SEA.getRGB());
+  }
+
+  @DisplayName(
+      "A lake takes its water from the picture held; where that is see-through, the sea color")
+  @Test
+  void lakeFromHeldPicture() {
+    // given a picture with a see-through pixel in the lake
+    final BufferedImage picture = new BufferedImage(200, 150, BufferedImage.TYPE_INT_ARGB);
+    for (int p = 0; p < 200 * 150; p++) {
+      picture.setRGB(p % 200, p / 200, 0xFF2060A0);
+    }
+    picture.setRGB(100, 75, 0);
+    final MapFiles files = MapFiles.none().withPicture(picture);
+
+    // when
+    final BufferedImage relief = givenLakeRelief(ReliefMaker.pictured(files));
+
+    // then
+    assertThat(relief.getRGB(90, 75)).as("the picture's water").isEqualTo(0xFF2060A0);
+    assertThat(relief.getRGB(100, 75))
+        .as("no black where the picture is see-through")
+        .isEqualTo(MapCanvas.SEA.getRGB());
+  }
+
+  @DisplayName("A relief remade across a lake is the one made anew, the lake's water in place")
+  @Test
+  void remadeAcrossLake() {
+    // given a lake whose water differs from pixel to pixel, 20 pixels from a border that goes
+    final IntBinaryOperator pictured = (x, y) -> 0xFF000000 | x << 8 | y;
+    final Map<String, List<Polygon>> before =
+        Map.of(
+            "Land", List.of(rectangle(0, 0, 170, 150)),
+            "East", List.of(rectangle(170, 0, 200, 150)),
+            "Lake", List.of(rectangle(50, 40, 150, 110)));
+    final ReliefMaker.Look look = new ReliefMaker.Look(50, EnumSet.allOf(Touch.class));
+    final BufferedImage old =
+        ReliefMaker.make(
+            MAP, before, Set.of("Lake"), look, Map.of(), Optional.empty(), Labels.Layer.NONE,
+            pictured);
+
+    // when the border between the two lands is erased
+    final BufferedImage remade =
+        ReliefMaker.remade(
+            old,
+            new Rectangle(165, 0, 10, 150),
+            LAKE_MAP,
+            Set.of("Lake"),
+            look,
+            Map.of(),
+            Optional.empty(),
+            Labels.Layer.NONE,
+            pictured);
+
+    // then
+    final BufferedImage anew =
+        ReliefMaker.make(
+            MAP, LAKE_MAP, Set.of("Lake"), look, Map.of(), Optional.empty(), Labels.Layer.NONE,
+            pictured);
+    assertThat(anew.getRGB(100, 75)).as("the lake's own pixel").isEqualTo(0xFF00644B);
+    for (int y = 0; y < MAP.height; y++) {
+      for (int x = 0; x < MAP.width; x++) {
+        assertThat(remade.getRGB(x, y)).as("pixel %d, %d", x, y).isEqualTo(anew.getRGB(x, y));
+      }
+    }
   }
 
   @DisplayName("A part of the map is drawn as in the whole relief")
@@ -114,7 +238,7 @@ final class ReliefMakerTest {
             new ReliefMaker.Look(50, EnumSet.allOf(Touch.class)),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     assertThat(part.getRGB(10, 20))
         .as("the coast and the texture at the same place")
@@ -195,7 +319,7 @@ final class ReliefMakerTest {
             new ReliefMaker.Look(50, touches),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     // when
     final BufferedImage remade =
@@ -207,7 +331,8 @@ final class ReliefMakerTest {
             new ReliefMaker.Look(50, touches),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE,
+            (x, y) -> 0);
 
     // then
     final BufferedImage anew =
@@ -218,7 +343,7 @@ final class ReliefMakerTest {
             new ReliefMaker.Look(50, touches),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
     assertThat(old.getRGB(90, 70))
         .as("the border's shading was there")
         .isNotEqualTo(anew.getRGB(90, 70));
@@ -254,7 +379,7 @@ final class ReliefMakerTest {
             new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class)),
             Map.of(),
             Textures.terrain(files),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     // then
     int changedInside = 0;
@@ -331,11 +456,11 @@ final class ReliefMakerTest {
     // when
     final BufferedImage painted =
         ReliefMaker.make(
-            MAP, polygons, water, look, Map.of(), Textures.terrain(files), Labels.Layer.NONE);
+            MAP, polygons, water, look, Map.of(), Textures.terrain(files), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     // then
     final BufferedImage plain =
-        ReliefMaker.make(MAP, polygons, water, look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+        ReliefMaker.make(MAP, polygons, water, look, Map.of(), Optional.empty(), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
     assertThat(alpha(painted, 109, 70)).as("the sea beside the line is covered").isEqualTo(255);
     assertThat(alpha(painted, 110, 70))
         .as("the line between the sea zones, further from land than the band, as the sea")
@@ -370,12 +495,12 @@ final class ReliefMakerTest {
             look,
             Map.of("Strip", new Textures.Fill(red, new Point())),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     // then
     final BufferedImage plain =
         ReliefMaker.make(
-            MAP, polygons, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+            MAP, polygons, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
     for (int y = 0; y < MAP.height; y++) {
       for (int x = 0; x < MAP.width; x++) {
         assertThat(textured.getRGB(x, y)).as("pixel %d, %d", x, y).isEqualTo(plain.getRGB(x, y));
@@ -478,7 +603,7 @@ final class ReliefMakerTest {
             plain.withBorder(3, 0x8A1C1C),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
     final BufferedImage none =
         ReliefMaker.make(
             MAP,
@@ -487,12 +612,12 @@ final class ReliefMakerTest {
             plain.withBorder(0, 0x8A1C1C),
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     // then
     final BufferedImage before =
         ReliefMaker.make(
-            MAP, polygons, water, plain, Map.of(), Optional.empty(), Labels.Layer.NONE);
+            MAP, polygons, water, plain, Map.of(), Optional.empty(), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
     for (final Point on :
         List.of(new Point(89, 70), new Point(90, 70), new Point(91, 70), new Point(40, 70))) {
       assertThat(lined.getRGB(on.x, on.y))
@@ -534,7 +659,7 @@ final class ReliefMakerTest {
         new ReliefMaker.Look(50, EnumSet.allOf(Touch.class)).withBorder(5, 0x8A1C1C);
     final BufferedImage old =
         ReliefMaker.make(
-            map, before, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+            map, before, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
 
     // when
     final BufferedImage remade =
@@ -546,12 +671,13 @@ final class ReliefMakerTest {
             look,
             Map.of(),
             Optional.empty(),
-            Labels.Layer.NONE);
+            Labels.Layer.NONE,
+            (x, y) -> 0);
 
     // then
     final BufferedImage anew =
         ReliefMaker.make(
-            map, merged, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE);
+            map, merged, Set.of("Sea"), look, Map.of(), Optional.empty(), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
     assertThat(old.getRGB(90, 70)).as("the border's line was there").isEqualTo(0xFF8A1C1C);
     for (int y = 0; y < map.height; y++) {
       for (int x = 0; x < map.width; x++) {
@@ -589,7 +715,7 @@ final class ReliefMakerTest {
         new ReliefMaker.Look(50, EnumSet.noneOf(Touch.class)),
         Map.of("West", new Textures.Fill(texture, at)),
         Optional.empty(),
-        Labels.Layer.NONE);
+        Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
   }
 
   private static BufferedImage givenRelief(final Set<Touch> touches) {
@@ -600,13 +726,13 @@ final class ReliefMakerTest {
         new ReliefMaker.Look(50, touches),
         Map.of(),
         Optional.empty(),
-        Labels.Layer.NONE);
+        Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
   }
 
   private static BufferedImage givenRelief(
       final ReliefMaker.Look look, final Map<String, Textures.Fill> fills) {
     return ReliefMaker.make(
-        MAP, givenPolygons(), Set.of("Sea"), look, fills, Optional.empty(), Labels.Layer.NONE);
+        MAP, givenPolygons(), Set.of("Sea"), look, fills, Optional.empty(), Labels.Layer.NONE, (x, y) -> MapCanvas.SEA.getRGB());
   }
 
   /** Two land territories side by side, from x 40 to 90 and 90 to 140, in a sea. */

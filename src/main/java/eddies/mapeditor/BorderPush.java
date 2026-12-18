@@ -65,11 +65,32 @@ record BorderPush(
   // the most pixels of a part of the map looked at whole, to see whether an area is cut or two
   // still lie side by side
   static final long WIDE = 4_000_000;
+  // all lines are drawn anew part by part, each so many pixels across: whole tiles of the picture
+  static final int REDRAW_PART = 4 * MapFiles.tileSize();
+  // and looked at with so much around it, so a pixel comes out the same in whatever part it lies
+  private static final int REDRAW_MARGIN = 64;
+  // a line's middle farther than this from ground that is no line is a dark area's, which stays:
+  // the lines drawn here are at most 12 wide
+  private static final int WIDEST = 10;
+  // a part is drawn anew at most so often until nothing changes any more
+  private static final int SETTLES = 8;
+  // open ground of fewer pixels is a pocket and no area: the least Make territories ever keeps
+  private static final int POCKET = 30;
+  // a piece of ground under so many pixels in a part, going on beyond it, may be a pointed end
+  private static final int SMALL_END = 4 * WIDEST * WIDEST;
 
   /** The areas a push moves, of any part of the map: one side's, each with its number. */
   @FunctionalInterface
   interface Ground {
     Part in(Rectangle box);
+
+    /**
+     * The part while the picture's lines there are drawn anew, the box of the picture as it is by
+     * now: another than {@link #in(Rectangle)} for a ground that reads the picture's lines.
+     */
+    default Part in(final Rectangle box, final BufferedImage pictured) {
+      return in(box);
+    }
 
     /** Draw's: the areas of the step's side as Done would find them. */
     static Ground of(final DrawAreas areas, final BufferedImage land, final Surface surface) {
@@ -564,6 +585,366 @@ record BorderPush(
   }
 
   /**
+   * A part of the picture with its border lines drawn anew.
+   *
+   * @param at where the part starts in the picture
+   */
+  record Redrawn(Point at, BufferedImage part) {}
+
+  /**
+   * What drawing all borders anew gives.
+   *
+   * @param parts the parts that changed, whole tiles of the picture; none without such a line, or
+   *     when refused
+   * @param refused why nothing is redrawn, in plain words, if so: an area would be lost
+   */
+  record Redraw(List<Redrawn> parts, Optional<String> refused) {}
+
+  /**
+   * Every line of the picture between two of the ground's areas drawn anew in the style, where it
+   * is: thinner, wider, in another color. The coast's lines, a frame along the sheet's edge, the
+   * other side's lines and lines that part nothing stay, and so does every pixel that is no line
+   * and gets none. Drawn again in the same style nothing changes, or with wide lines a pixel
+   * here and there. Refused when two areas would run together, eg lines in a color that is no
+   * line's, or lines would cover an area. The map is worked through part by part, so a big one
+   * takes no more memory than a part's rasters ({@link #BYTES_PER_PIXEL}) and the parts that
+   * changed.
+   */
+  static Redraw redrawn(
+      final Ground ground, final BufferedImage picture, final MapPicture.LineStyle style) {
+    return redrawn(ground, picture, style, REDRAW_PART);
+  }
+
+  /** As {@link #redrawn(Ground, BufferedImage, MapPicture.LineStyle)}, in parts this big. */
+  static Redraw redrawn(
+      final Ground ground,
+      final BufferedImage picture,
+      final MapPicture.LineStyle style,
+      final int across) {
+    final Rectangle sheet = new Rectangle(picture.getWidth(), picture.getHeight());
+    final List<Rectangle> parts = new ArrayList<>();
+    for (int y = 0; y < sheet.height; y += across) {
+      for (int x = 0; x < sheet.width; x += across) {
+        parts.add(new Rectangle(x, y, across, across).intersection(sheet));
+      }
+    }
+    // how deep the coast's line and a frame are is counted over the whole map first: a part
+    // judging by itself would leave a step in the coast where the next judges otherwise
+    final long[][][] counted = new long[2][COAST + 1][2];
+    final BitSet lined = new BitSet();
+    for (int i = 0; i < parts.size(); i++) {
+      final Box in = new Box(around(parts.get(i), sheet), sheet);
+      final boolean[] line = MapPicture.linesOf(partOf(picture, in.at()));
+      if (any(line)) {
+        lined.set(i);
+        final boolean[] side = ground.in(in.at()).side();
+        count(in, parts.get(i), awayFromCoast(in, side), side, line, counted);
+      }
+    }
+    final int[] depths = depths(counted);
+    final List<Redrawn> redrawn = new ArrayList<>();
+    final List<String> refused = new ArrayList<>();
+    lined.stream()
+        .forEach(
+            i -> {
+              if (!refused.isEmpty()) {
+                return;
+              }
+              final Rectangle at = parts.get(i);
+              final Box in = new Box(around(at, sheet), sheet);
+              final BufferedImage pictured = partOf(picture, in.at());
+              final boolean[] side = ground.in(in.at()).side();
+              final boolean[] wasLine = MapPicture.linesOf(pictured);
+              final int[] first = pixels(pictured).clone();
+              final Pieces parted = openIn(in, side, wasLine);
+              // until it settles, so drawn again in the same style nothing changes: a second
+              // turn moves a pixel here and there, eg where three lines meet
+              for (int turn = 0; turn < SETTLES; turn++) {
+                final Part part = ground.in(in.at(), pictured);
+                final boolean[] line = MapPicture.linesOf(pictured);
+                final boolean[] fixed =
+                    fixed(awayFromCoast(in, part.side()), part.side(), line, depths);
+                if (!redrawIn(in, part, pictured, line, fixed, style)) {
+                  break;
+                }
+              }
+              // a pixel a line was drawn over and taken from again is as it was, not as its
+              // neighbour is
+              final boolean[] line = MapPicture.linesOf(pictured);
+              final int[] pixels = pixels(pictured);
+              for (int p = 0; p < pixels.length; p++) {
+                if (!wasLine[p] && !line[p]) {
+                  pixels[p] = first[p];
+                }
+              }
+              final Optional<String> lost = whyAreaLost(in, side, parted, pictured);
+              if (lost.isPresent()) {
+                refused.add(lost.get());
+                return;
+              }
+              final BufferedImage drawn =
+                  partOf(
+                      pictured,
+                      new Rectangle(at.x - in.at().x, at.y - in.at().y, at.width, at.height));
+              if (!samePixels(drawn, partOf(picture, at))) {
+                redrawn.add(new Redrawn(at.getLocation(), drawn));
+              }
+            });
+    return refused.isEmpty()
+        ? new Redraw(redrawn, Optional.empty())
+        : new Redraw(List.of(), Optional.of(refused.getFirst()));
+  }
+
+  private static Rectangle around(final Rectangle part, final Rectangle sheet) {
+    final Rectangle around = new Rectangle(part);
+    around.grow(REDRAW_MARGIN, REDRAW_MARGIN);
+    return around.intersection(sheet);
+  }
+
+  private static boolean any(final boolean[] set) {
+    for (final boolean one : set) {
+      if (one) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Pieces openIn(final Box in, final boolean[] side, final boolean[] line) {
+    final boolean[] open = new boolean[line.length];
+    for (int p = 0; p < open.length; p++) {
+      open[p] = side[p] && !line[p];
+    }
+    return Pieces.of(in, open, new int[open.length]);
+  }
+
+  /**
+   * Draws the side's lines between two areas anew in the part of the picture, in itself. The
+   * areas are the picture's own, the ground between its lines, each of the ground's number most
+   * of it has: so a line that lies a pixel or two beside where the ground's areas meet, eg
+   * beside outlines, still parts its two. Each line pixel is of the open ground nearest to it,
+   * measured as the line's squares are drawn; the new line goes where two areas meet so, the old
+   * one's middle: for an odd width on the pixels as far from both, for an even one around the
+   * corners between the pixels of the two. A pixel of the old line goes only around such a
+   * middle, and never where it parts two pieces of ground that get no new line, so no gap opens.
+   *
+   * @param fixed the line pixels that stay, eg the coast's
+   * @return whether a pixel changed
+   */
+  private static boolean redrawIn(
+      final Box in,
+      final Part ground,
+      final BufferedImage pictured,
+      final boolean[] line,
+      final boolean[] fixed,
+      final MapPicture.LineStyle style) {
+    final int w = in.at().width;
+    final int h = in.at().height;
+    final boolean[] side = ground.side();
+    final Pieces pieces = openIn(in, side, line);
+    final int[] numberOf = numbersOf(pieces, ground.numbers());
+    // each line pixel with the open ground nearest to it and how far that is, counted as a
+    // square grows
+    final int[] nearest = new int[line.length];
+    final int[] deep = new int[line.length];
+    final int[] queue = new int[line.length];
+    int end = 0;
+    for (int p = 0; p < line.length; p++) {
+      nearest[p] = pieces.of()[p] >= 0 ? p : -1;
+      if (nearest[p] >= 0) {
+        queue[end++] = p;
+      }
+    }
+    for (int next = 0; next < end; next++) {
+      final int p = queue[next];
+      for (int d = 0; d < 8; d++) {
+        final int q = around(in, p, d);
+        if (q >= 0 && nearest[q] < 0 && side[q] && line[q]) {
+          nearest[q] = nearest[p];
+          deep[q] = deep[p] + 1;
+          queue[end++] = q;
+        }
+      }
+    }
+    final int[] piece = new int[line.length];
+    final boolean[] mine = new boolean[line.length];
+    for (int p = 0; p < line.length; p++) {
+      piece[p] = nearest[p] >= 0 ? pieces.of()[nearest[p]] : -1;
+      mine[p] = piece[p] >= 0 && numberOf[piece[p]] != 0 && !fixed[p];
+    }
+    final int wide = Math.max(1, style.width());
+    // where a square of the new line is drawn: around the pixel, or for an even width around
+    // its upper left corner
+    final boolean[] drawn = new boolean[line.length];
+    final boolean[] middle = new boolean[line.length];
+    final boolean[] kept = new boolean[line.length];
+    for (int p = 0; p < line.length; p++) {
+      if (!line[p] || piece[p] < 0) {
+        continue;
+      }
+      for (int d = 0; d < 8; d++) {
+        final int q = around(in, p, d);
+        if (q < 0 || piece[q] < 0 || piece[q] == piece[p]) {
+          continue;
+        }
+        final int one = numberOf[piece[p]];
+        final int other = numberOf[piece[q]];
+        if (one == 0 || other == 0 || one == other) {
+          // the line between two pieces of ground that are one area, or none: no new line
+          // comes there, so it stays
+          kept[p] |= d < 4;
+        } else if (!mine[p]) {
+          // the coast's: it stays and parts the two
+          continue;
+        } else if (wide % 2 == 0 && d < 4) {
+          // both ends of the edge between the two pixels
+          middle[p] = true;
+          final int x = p % w + (d == 1 ? 1 : 0);
+          final int y = p / w + (d == 3 ? 1 : 0);
+          for (int corner = 0; corner < 2; corner++) {
+            final int cx = x + (d >= 2 ? corner : 0);
+            final int cy = y + (d < 2 ? corner : 0);
+            if (in.contains(cx, cy)) {
+              drawn[cy * w + cx] = true;
+            }
+          }
+        } else if (deep[q] == deep[p] - 1) {
+          // as far from both
+          middle[p] = true;
+          drawn[p] |= wide % 2 == 1;
+        } else if (d < 4 && deep[q] == deep[p] && q < p) {
+          // of two pixels side by side the later one, whatever the part of the map
+          middle[p] = true;
+          drawn[p] = true;
+        }
+      }
+    }
+    final boolean[] old = new boolean[line.length];
+    for (int p = 0; p < line.length; p++) {
+      // a middle farther from open ground is a dark area's, which stays
+      if (!middle[p] || deep[p] > WIDEST) {
+        continue;
+      }
+      for (int y = Math.max(0, p / w - deep[p]); y <= Math.min(h - 1, p / w + deep[p]); y++) {
+        for (int x = Math.max(0, p % w - deep[p]); x <= Math.min(w - 1, p % w + deep[p]); x++) {
+          final int t = y * w + x;
+          old[t] = line[t] && mine[t] && !kept[t];
+        }
+      }
+    }
+    // a pixel taken away gets the color of the nearest of its side that is no line and stays
+    final int[] pixels = pixels(pictured);
+    final int[] before = pixels.clone();
+    final int[] source = new int[line.length];
+    for (int p = 0; p < source.length; p++) {
+      source[p] = pieces.of()[p] >= 0 ? p : -1;
+    }
+    spread(in, source, p -> side[p] && old[p]);
+    for (int p = 0; p < source.length; p++) {
+      if (old[p] && source[p] >= 0) {
+        pixels[p] = pixels[source[p]];
+      }
+    }
+    final int rgb = style.color().getRGB();
+    for (int p = 0; p < line.length; p++) {
+      if (!drawn[p]) {
+        continue;
+      }
+      for (int y = Math.max(0, p / w - wide / 2); y < Math.min(h, p / w - wide / 2 + wide); y++) {
+        for (int x = Math.max(0, p % w - wide / 2); x < Math.min(w, p % w - wide / 2 + wide); x++) {
+          if (mine[y * w + x]) {
+            pixels[y * w + x] = rgb;
+          }
+        }
+      }
+    }
+    return !Arrays.equals(before, pixels);
+  }
+
+  // the pixel beside in one of eight directions, the first four across and down; -1 outside
+  private static int around(final Box in, final int p, final int direction) {
+    if (direction < 4) {
+      return in.beside(p, direction);
+    }
+    final int x = p % in.at().width + (direction % 2 == 0 ? -1 : 1);
+    final int y = p / in.at().width + (direction < 6 ? -1 : 1);
+    return in.contains(x, y) ? y * in.at().width + x : -1;
+  }
+
+  // per piece of open ground the ground's number most of its pixels have, of two the lower
+  private static int[] numbersOf(final Pieces pieces, final int[] numbers) {
+    final Map<Long, Integer> votes = new HashMap<>();
+    for (int p = 0; p < numbers.length; p++) {
+      if (pieces.of()[p] >= 0) {
+        votes.merge((long) pieces.of()[p] << 32 | numbers[p], 1, Integer::sum);
+      }
+    }
+    final int[] numberOf = new int[pieces.sizes().size()];
+    final int[] most = new int[numberOf.length];
+    votes.forEach(
+        (vote, count) -> {
+          final int piece = (int) (vote >> 32);
+          final int number = vote.intValue();
+          if (count > most[piece] || count == most[piece] && number < numberOf[piece]) {
+            most[piece] = count;
+            numberOf[piece] = number;
+          }
+        });
+    // a pocket, eg left between a line and the coast, is no area: what the ground has there
+    // changes with the lines around it, so its lines stay as they are
+    for (int piece = 0; piece < numberOf.length; piece++) {
+      if (pieces.sizes().get(piece) < POCKET && !pieces.goOn().get(piece)) {
+        numberOf[piece] = 0;
+      }
+    }
+    return numberOf;
+  }
+
+  // why the part as it is now loses an area, if so. Two pieces of open ground the lines parted
+  // are one: each is where most of what is left of it lies, as a line may move a pixel or two at
+  // a pointed end. Or of a piece that was no pocket less than a pocket is left: the lines cover
+  // it. Not counted is a small piece that goes on beyond the part, of which only a pointed end
+  // may lie here, and which the part beside this one sees more of
+  private static Optional<String> whyAreaLost(
+      final Box in, final boolean[] side, final Pieces parted, final BufferedImage now) {
+    final Pieces pieces = openIn(in, side, MapPicture.linesOf(now));
+    final Map<Long, Integer> left = new HashMap<>();
+    for (int p = 0; p < side.length; p++) {
+      if (pieces.of()[p] >= 0 && parted.of()[p] >= 0) {
+        left.merge((long) parted.of()[p] << 32 | pieces.of()[p], 1, Integer::sum);
+      }
+    }
+    final int[] home = new int[parted.sizes().size()];
+    final int[] most = new int[home.length];
+    final int[] still = new int[home.length];
+    Arrays.fill(home, -1);
+    left.forEach(
+        (pair, count) -> {
+          final int piece = (int) (pair >> 32);
+          still[piece] += count;
+          if (count > most[piece] || count == most[piece] && pair.intValue() < home[piece]) {
+            most[piece] = count;
+            home[piece] = pair.intValue();
+          }
+        });
+    final Set<Integer> homes = new HashSet<>();
+    for (int piece = 0; piece < home.length; piece++) {
+      final boolean end = parted.goOn().get(piece) && parted.sizes().get(piece) < SMALL_END;
+      if (end) {
+        continue;
+      }
+      if (parted.sizes().get(piece) >= POCKET && still[piece] < POCKET) {
+        return Optional.of("a territory would be covered. Choose thinner lines.");
+      }
+      if (home[piece] >= 0 && !homes.add(home[piece])) {
+        return Optional.of(
+            "two territories would run together. Choose thinner or darker lines.");
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
    * The lines to move in the box.
    *
    * @param old the pixels of the old lines to take away, filled from beside them
@@ -669,9 +1050,16 @@ record BorderPush(
    * as deep from there as most pixels are line.
    */
   private static boolean[] coastLines(final Box in, final boolean[] side, final boolean[] line) {
+    final int[][] away = awayFromCoast(in, side);
+    final long[][][] counted = new long[2][COAST + 1][2];
+    count(in, in.at(), away, side, line, counted);
+    return fixed(away, side, line, depths(counted));
+  }
+
+  // per pixel how far it is from the other side, 1 to COAST and 0 for farther, and how far from
+  // the sheet's edge, from 1
+  private static int[][] awayFromCoast(final Box in, final boolean[] side) {
     final int w = in.at().width;
-    final int h = in.at().height;
-    final boolean[] fixed = new boolean[side.length];
     final boolean[] other = otherSide(side);
     final int[] edge = new int[side.length];
     for (int p = 0; p < side.length; p++) {
@@ -690,22 +1078,49 @@ record BorderPush(
         }
       }
     }
-    for (final int[] away : List.of(coast, edge)) {
-      for (int k = 1; k <= COAST; k++) {
-        int all = 0;
-        int lines = 0;
-        for (int p = 0; p < away.length; p++) {
-          if (side[p] && away[p] == k) {
-            all++;
-            lines += line[p] ? 1 : 0;
+    return new int[][] {coast, edge};
+  }
+
+  // adds, per way and distance, how many of the side's pixels within the part of the map there
+  // are, and how many of them are line
+  private static void count(
+      final Box in,
+      final Rectangle within,
+      final int[][] away,
+      final boolean[] side,
+      final boolean[] line,
+      final long[][][] counted) {
+    for (int y = within.y - in.at().y; y < within.y - in.at().y + within.height; y++) {
+      for (int x = within.x - in.at().x; x < within.x - in.at().x + within.width; x++) {
+        final int p = y * in.at().width + x;
+        for (int way = 0; way < away.length && side[p]; way++) {
+          final int k = away[way][p];
+          if (k >= 1 && k <= COAST) {
+            counted[way][k][0]++;
+            counted[way][k][1] += line[p] ? 1 : 0;
           }
         }
-        if (2 * lines <= all) {
-          break;
-        }
-        for (int p = 0; p < away.length; p++) {
-          fixed[p] |= side[p] && away[p] == k && line[p];
-        }
+      }
+    }
+  }
+
+  // how deep the lines go per way: as far as most pixels are line
+  private static int[] depths(final long[][][] counted) {
+    final int[] depths = new int[counted.length];
+    for (int way = 0; way < counted.length; way++) {
+      for (int k = 1; k <= COAST && 2 * counted[way][k][1] > counted[way][k][0]; k++) {
+        depths[way] = k;
+      }
+    }
+    return depths;
+  }
+
+  private static boolean[] fixed(
+      final int[][] away, final boolean[] side, final boolean[] line, final int[] depths) {
+    final boolean[] fixed = new boolean[side.length];
+    for (int p = 0; p < side.length; p++) {
+      for (int way = 0; way < away.length; way++) {
+        fixed[p] |= side[p] && line[p] && away[way][p] >= 1 && away[way][p] <= depths[way];
       }
     }
     return fixed;

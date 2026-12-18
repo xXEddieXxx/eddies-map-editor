@@ -33,7 +33,8 @@ the territories, and a relief picture over it. Everything here goes into map.pro
        The picture above shows each choice.
        It starts as the relief was made last; Draw's **Relief** card in step 4 changes it later.
     3. Press **Create relief**. The relief is made from the outlines: coasts, waves and raised
-       land.
+       land. A sea zone inside a land territory, eg a lake, gets the picture's water: the game
+       fills the land in its owner's color over it, and the relief brings the water back.
     4. Leave **Show the relief** ticked, so the game draws it.
 
     **Load picture…** takes a picture as big as the map as the relief instead.

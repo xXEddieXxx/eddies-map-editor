@@ -14,25 +14,35 @@ import java.awt.image.BufferedImage;
 import java.util.List;
 import java.util.Optional;
 import eddies.mapeditor.MapPicture.Surface;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.swing.Box;
 import javax.swing.DefaultComboBoxModel;
+import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JSpinner;
 import javax.swing.JToggleButton;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingWorker;
 import javax.swing.text.DefaultFormatter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * The tools that draw border lines into the map's picture, shared by Draw's steps 2 and 3 and
  * Territories' Borders, so both draw alike: Pen, Line, Rectangle, Ellipse, Polygon, Shape (with
  * its fields) and Eraser (with its width); each line's ends brought to the borders near them. A
  * line clicked point by point is straight, rough or an arc as chosen ({@link LineShape}). Move
- * borders is in the row with them; who shows it arms it, as what it moves differs.
+ * borders is in the row with them; who shows it arms it, as what it moves differs. All draws every
+ * border there is anew in the color and width chosen ({@link #redrawAll}).
  */
+@Slf4j
 final class BorderTools {
   /** The tools that draw borders, in the order both toolbars show them. */
   static final List<Tool> TOOLS =
@@ -91,8 +101,20 @@ final class BorderTools {
   private final JSpinner lineWidth = new JSpinner(new SpinnerNumberModel(2, 1, 12, 1));
   private boolean widthChosen;
   private boolean settingWidth;
-  /** The color and width of the lines drawn: shown with the tools that draw them. */
+  /** The color and width of the lines drawn, and All: shown with the tools that draw them. */
   final JComponent lineLook = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_XS, 0));
+  // All: every border there is drawn anew in the color and width chosen
+  private final JButton all = new JButton("All");
+  // what All does for a side, its owner's: what the borders part differs
+  private Consumer<Surface> redraw = side -> {};
+
+  /** Work in the background, its result handed on the Swing thread; empty when it failed. */
+  interface Background {
+    <T> void run(Callable<T> work, Consumer<Optional<T>> done);
+  }
+
+  /** How All works in the background; a test runs it at once. */
+  Background inBackground = BorderTools::inBackground;
 
   /**
    * @param style the picture's line style, which every line is drawn in
@@ -141,6 +163,11 @@ final class BorderTools {
     lineLook.setOpaque(false);
     lineLook.add(lineColor);
     lineLook.add(lineWidth);
+    all.setToolTipText(
+        "Draws all borders there are anew in this color and width, as one step. Coast lines stay");
+    all.getAccessibleContext().setAccessibleName("Redraw all borders in this color and width");
+    all.addActionListener(e -> chooseRedraw());
+    lineLook.add(all);
     shapeTools.setOpaque(false);
     shape.setToolTipText("The shape a click draws");
     shape.getAccessibleContext().setAccessibleName("Shape");
@@ -323,6 +350,111 @@ final class BorderTools {
   void chooseLineLook(final String color, final int width) {
     lineColor.setSelectedItem(color);
     lineWidth.setValue(Math.clamp(width, 1, 12));
+  }
+
+  /** What All does for a side: its owner knows what the borders part and what follows. */
+  void redrawBy(final Consumer<Surface> owner) {
+    redraw = owner;
+  }
+
+  // All: the side the tools work on, else the one chosen in a small menu
+  private void chooseRedraw() {
+    final Optional<Surface> side = erasedSide.get();
+    if (side.isPresent()) {
+      redraw.accept(side.get());
+      return;
+    }
+    final JPopupMenu menu = new JPopupMenu();
+    final JMenuItem land = new JMenuItem("All land borders");
+    land.addActionListener(e -> redraw.accept(Surface.LAND));
+    menu.add(land);
+    final JMenuItem sea = new JMenuItem("All sea zone borders");
+    sea.addActionListener(e -> redraw.accept(Surface.SEA));
+    menu.add(sea);
+    menu.show(all, 0, all.getHeight());
+  }
+
+  /** Presses All for the side, eg for a test. */
+  void redrawAll(final Surface side) {
+    redraw.accept(side);
+  }
+
+  /**
+   * Every border line between two areas of the ground drawn anew in the color and width chosen
+   * ({@link BorderPush#redrawn}), in the background, the header saying so; taken only if the map
+   * did not change meanwhile. Said in a toast when nothing is redrawn: the borders look so
+   * already, an area would be lost, or the step could not be undone.
+   *
+   * @param ground the areas of the side, worked out in the background
+   * @param take makes the step of the parts that changed, on the Swing thread
+   */
+  void redrawAll(
+      final Callable<BorderPush.Ground> ground, final Consumer<List<BorderPush.Redrawn>> take) {
+    final MapFiles files = project.getFiles();
+    // the sea zones are the game's
+    final Object game = project.game();
+    final Optional<BufferedImage> picture = files.picture();
+    final Optional<MapPicture.LineStyle> lines = styled().filter(s -> s.width() > 0);
+    if (picture.isEmpty() || lines.isEmpty()) {
+      Dialogs.toast(page, "! The map's picture is not ready yet: try again.");
+      return;
+    }
+    if (project.isRedrawingBorders()) {
+      Dialogs.toast(page, "! The borders are still being redrawn.");
+      return;
+    }
+    final Optional<String> noRoom =
+        MapFiles.refusedAfterCollecting(files::whyNoRoomToRedrawBorders, MapFiles::freeMemory);
+    if (noRoom.isPresent()) {
+      Dialogs.toast(page, "! " + noRoom.get());
+      return;
+    }
+    project.setRedrawingBorders(true);
+    inBackground.run(
+        () -> BorderPush.redrawn(ground.call(), picture.get(), lines.get()),
+        redraw -> {
+          project.setRedrawingBorders(false);
+          if (redraw.isEmpty()) {
+            Dialogs.toast(page, "! The borders could not be redrawn: see the log.");
+          } else if (project.getFiles() != files || project.game() != game) {
+            Dialogs.toast(page, "! Borders not redrawn: the map changed meanwhile.");
+          } else if (redraw.get().refused().isPresent()) {
+            Dialogs.toast(page, "! Not redrawn: " + redraw.get().refused().get());
+          } else if (redraw.get().parts().isEmpty()) {
+            Dialogs.toast(page, "! Nothing redrawn: the borders look like this already.");
+          } else if (!project.undoHolds(redraw.get().parts())) {
+            // else the step's own undo would be forgotten at once, and Draw could not take it back
+            Dialogs.toast(
+                page,
+                "! Not redrawn: on a map this big so many borders at once could not be undone.");
+          } else {
+            take.accept(redraw.get().parts());
+          }
+        });
+  }
+
+  private static <T> void inBackground(
+      final Callable<T> work, final Consumer<Optional<T>> done) {
+    new SwingWorker<T, Void>() {
+      @Override
+      protected T doInBackground() throws Exception {
+        return work.call();
+      }
+
+      @Override
+      protected void done() {
+        try {
+          done.accept(Optional.of(get()));
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+          done.accept(Optional.empty());
+        } catch (final ExecutionException e) {
+          // also when the memory did not reach after all
+          log.warn("Could not redraw the borders", e.getCause());
+          done.accept(Optional.empty());
+        }
+      }
+    }.execute();
   }
 
   /**

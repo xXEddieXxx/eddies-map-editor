@@ -1021,7 +1021,8 @@ final class MapLookEditor implements Editor {
               look(),
               fills,
               Textures.terrain(files),
-              Labels.Layer.of(files)),
+              Labels.Layer.of(files),
+              (x, y) -> under.getRGB(x - area.x, y - area.y)),
           0,
           0,
           null);
@@ -1084,7 +1085,8 @@ final class MapLookEditor implements Editor {
         look,
         Textures.fills(files),
         Textures.terrain(files),
-        Labels.Layer.of(files));
+        Labels.Layer.of(files),
+        ReliefMaker.pictured(files));
   }
 
   /**
@@ -1155,7 +1157,7 @@ final class MapLookEditor implements Editor {
     return picture;
   }
 
-  private static Optional<BufferedImage> read(final Path file) {
+  static Optional<BufferedImage> read(final Path file) {
     try {
       return Optional.ofNullable(ImageIO.read(file.toFile()));
     } catch (final IOException e) {

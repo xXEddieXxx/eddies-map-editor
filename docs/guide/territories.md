@@ -40,7 +40,8 @@ chosen territory in place of the list.
 ??? task "Move where the game draws units and names"
 
     1. Press **Places ▾** above the map and tick a kind, for example **Unit places** or **Names**.
-    2. Drag a place to where the game should draw it.
+    2. Drag a place to where the game should draw it. To move several at once, hold Shift and
+       drag a box around them, then drag one of them or press the arrow keys.
     3. Right click a unit place for more, for example **Remove this unit place**.
     4. For every territory at once, choose **Lay out unit places** or **Create missing places**
        in the same menu.
@@ -63,7 +64,15 @@ chosen territory in place of the list.
        next task. The relief is hidden so the lines show;
        lines take the width and colour most of the picture's lines have, or those chosen in
        the pill: black or a dark grey, brown, red or blue, 1 to 12 px (dark only, as
-       territories are found by their dark lines).
+       territories are found by their dark lines). **All** beside them draws every border there
+       is anew in that color and width: choose **All land borders** or **All sea zone
+       borders**. The territories stay as they are; so do the coast's lines and lines that part
+       nothing, eg one ending in the open. It is one step, and waits until lines you drew are
+       made territories or undone. Pressed again in the same look it changes nothing and says
+       so (with lines wider than about 8 px a few pixels may change). Lines that would cover
+       a small territory are refused. The relief stays as it is; only a lake inside a land
+       shows the picture, so after sea zone borders in such a lake were redrawn, press
+       **Create relief** again.
     2. Draw across the picture. A line joins existing borders where it ends near them. The
        **Eraser** takes a line away where you drag, or a whole border with a click.
     3. Press **Make territories** in the pill over the map; it counts the lines drawn since
@@ -249,7 +258,9 @@ chosen territory in place of the list.
     **Borders, step by step**
 
     - Choose a Borders tool. The relief is hidden so the lines show; lines take the width and
-      colour most of the picture's lines have.
+      colour most of the picture's lines have, or those chosen in the pill. **All** in the pill
+      draws all land borders or all sea zone borders anew in them; coast lines and lines that
+      part nothing stay.
     - Draw across the picture. A line joins existing borders where it ends near them. The Eraser
       takes a line away where you drag.
     - Choose Make territories. The territories enclosed by the new lines are found; the rest

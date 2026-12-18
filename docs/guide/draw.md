@@ -235,7 +235,14 @@ territory or undoing Done.
        the color and the width in pixels of the lines drawn next: at first those of the
        picture's lines, then **Black** or a dark grey, brown, red or blue. Only dark colors,
        as the editor finds the territories by their dark lines; borders in any color and width
-       come with the relief (Map look, **Create relief**). A line that **Move** pushes is drawn
+       come with the relief (Map look, **Create relief**). **All** beside them draws every
+       border of the step there is anew in that color and width, thinner or wider, as one step:
+       in step 2 the borders between territories, in step 3 those between sea zones. The coast,
+       a frame along the map's edge and the other step's lines stay as they are, and so does a
+       line that parts nothing: one that ends in the open or lies inside one territory. On a big
+       map it takes some seconds, on a very big one a minute or two; the header says *redrawing the borders…* and you can go on
+       looking, a change meanwhile drops it. Lines so wide that a small territory would be covered
+       are refused and said. A line that **Move** pushes is drawn
        anew like the picture's lines. A line's ends are brought to
        a border, the coast or the map's edge near them; one ending far from any stays open and
        divides nothing until a further line brings it to a border. A rectangle, ellipse, polygon or shape is

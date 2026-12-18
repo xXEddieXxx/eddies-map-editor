@@ -1124,7 +1124,8 @@ public final class MapMakerWindow extends JFrame {
                             look.get(),
                             Textures.fills(files),
                             Textures.terrain(files),
-                            Labels.Layer.of(files))),
+                            Labels.Layer.of(files),
+                            ReliefMaker.pictured(files))),
         remade -> {
           if (remade.isEmpty()) {
             // the relief's tiles could not be put together
@@ -2468,6 +2469,9 @@ public final class MapMakerWindow extends JFrame {
   static Optional<String> busyNote(final MapProject project) {
     if (project.isResizing()) {
       return Optional.of("resizing the map…");
+    }
+    if (project.isRedrawingBorders()) {
+      return Optional.of("redrawing the borders…");
     }
     return project.isMakingRelief() ? Optional.of("making the relief…") : Optional.empty();
   }

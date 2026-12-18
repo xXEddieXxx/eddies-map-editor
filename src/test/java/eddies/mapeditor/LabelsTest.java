@@ -286,7 +286,7 @@ final class LabelsTest {
         new ReliefMaker.Look(50, EnumSet.noneOf(ReliefMaker.Touch.class)),
         Map.of(),
         Optional.empty(),
-        layer);
+        layer, (x, y) -> MapCanvas.SEA.getRGB());
   }
 
   @DisplayName("A river reads back from its line in the labels file; one of a single point does not")
