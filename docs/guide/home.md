@@ -76,5 +76,7 @@ opens a map here.
     - **The map's parts** folds the map folder's files in three groups: **Pictures** (baseTiles,
       reliefTiles, flags, units…), **On the map** (polygons.txt and the place files) and **Beside
       the map** (map.yml, the game, map.properties…). Each shows ✓ when it is there and the tool
-      that makes it; reliefTiles opens Create relief… in its last look, a file without a tool
-      opens Files.
+      that makes it; reliefTiles opens Create relief… in its last look, smallMap and
+      preview.png have **Create** (**Create again** when there), which opens Map look or Publish and makes them there from
+      the map, the first version kept as a backup,
+      a file without a tool opens Files.

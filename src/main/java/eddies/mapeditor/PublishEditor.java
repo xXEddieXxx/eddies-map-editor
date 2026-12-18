@@ -14,7 +14,6 @@ import java.awt.FlowLayout;
 import java.awt.Rectangle;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
-import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,7 +39,6 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
-import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.border.Border;
 import lombok.extern.slf4j.Slf4j;
@@ -67,6 +65,11 @@ final class PublishEditor implements Editor {
   // how long Write it marks the Description box
   private static final int MARK_MILLIS = 1500;
   private static final int PREVIEW_WIDTH = 240;
+  static final String PREVIEW = "preview";
+  static final String PREVIEW_TIP =
+      "Makes preview.png from the map as players see it when the game starts, land in its"
+          + " owners' colors under the relief. One that is there keeps its first version as a"
+          + " backup";
   // MapDescriptionYaml.MAX_MAP_NAME_LENGTH
   private static final int NAME_MAX_LENGTH = MapFolder.MAP_NAME_MAX_LENGTH;
   private static final String GUIDE =
@@ -211,6 +214,14 @@ final class PublishEditor implements Editor {
   public void showing() {
     // files may have changed in another tool or outside, eg a .bak of a save
     fill();
+  }
+
+  /** {@link #PREVIEW}: the preview picture made from the map, as the list's Create does. */
+  @Override
+  public void show(final String item) {
+    if (PREVIEW.equals(item)) {
+      root().ifPresent(this::makePreview);
+    }
   }
 
   @Override
@@ -508,9 +519,10 @@ final class PublishEditor implements Editor {
     row.text().setText(item.status().mark() + " " + item.text());
     row.text()
         .setForeground(item.done() ? Theme.getSecondaryTextColor() : item.status().color());
-    final Optional<String> verb = item.done() ? Optional.empty() : fixVerb(item);
+    final Optional<String> verb = fixVerb(item);
     row.fix().setVisible(verb.isPresent());
     row.fix().setText(verb.orElse(""));
+    row.fix().setToolTipText(item.id() == Id.PREVIEW ? PREVIEW_TIP : null);
     row.hint().setVisible(!item.done() && !item.hint().isEmpty());
     row.hint()
         .setText(
@@ -696,8 +708,14 @@ final class PublishEditor implements Editor {
     return wanted.isEmpty() ? "my_map" : wanted;
   }
 
-  /** What the line's button says; none for a line fixed in a field beside the list. */
-  private static Optional<String> fixVerb(final Item item) {
+  /**
+   * What the line's button says; none for a line fixed in a field beside the list, and none for
+   * one that is done, but the preview picture, which the editor makes anew from the map.
+   */
+  static Optional<String> fixVerb(final Item item) {
+    if (item.done()) {
+      return item.id() == Id.PREVIEW ? Optional.of("Create again") : Optional.empty();
+    }
     return switch (item.id()) {
       case CHECK -> Optional.of(item.status() == Status.TODO ? "Check" : "Show");
       case MAP_YML -> Optional.of("Create or open map.yml");
@@ -705,7 +723,7 @@ final class PublishEditor implements Editor {
       case VERSION -> Optional.of("Set version 1");
       case DESCRIPTION ->
           Optional.of(item.status() == Status.PROBLEM ? "Shorten it" : "Write it");
-      case PREVIEW -> Optional.of("Make it from the map");
+      case PREVIEW -> Optional.of("Create");
       case FOLDER -> Optional.of("Show folder");
       case LEFTOVERS -> Optional.of("Export as zip without them…");
     };
@@ -753,32 +771,27 @@ final class PublishEditor implements Editor {
     back.start();
   }
 
-  /** The map as players see it, shrunk, as its preview.png; in the background as it may be big. */
+  /**
+   * The map as players see it when the game starts (the Game view: land in its owners' colors
+   * under the relief, units), shrunk, as its preview.png; one there keeps its first version.
+   */
   private void makePreview(final Path root) {
     final MapFiles files = project.getFiles();
-    new SwingWorker<Boolean, Void>() {
-      @Override
-      protected Boolean doInBackground() throws IOException {
-        final Optional<BufferedImage> shown = files.shownPicture();
-        if (shown.isPresent()) {
-          MapFolder.writePreview(root, shown.get());
-        }
-        return shown.isPresent();
-      }
-
-      @Override
-      protected void done() {
-        try {
-          if (!get()) {
-            Dialogs.toast(page, "! The map has no picture yet to make the preview from");
-          }
-        } catch (final Exception e) {
-          log.warn("Could not write the preview", e);
-          Dialogs.warn(page, "Preview picture", "Could not write it.\n" + e.getMessage());
-        }
-        refresh();
-      }
-    }.execute();
+    if (files.size().width <= 0 || !(files.hasOutlines() || files.hasPictureOrRelief())) {
+      Dialogs.toast(page, "! The map has no picture yet to make the preview from");
+      return;
+    }
+    MapShot.take(
+        page,
+        project,
+        Optional.empty(),
+        MapShot.Request.whole(files, MapFolder.PREVIEW_WIDTH),
+        picture -> MapFolder.writePreview(root, picture),
+        () -> {
+          Dialogs.toast(
+              page, "✓ The preview picture shows the map as players see it at the start");
+          refresh();
+        });
   }
 
   private void showFolder(final Path root) {

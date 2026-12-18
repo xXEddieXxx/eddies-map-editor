@@ -36,6 +36,18 @@ the description and picture the list of maps shows, and the steps to upload it.
     2. Type what the list of maps should show about the map.
     3. Watch the count of characters: 3000 at most. The preview shows it as TripleA does.
 
+??? task "Make the preview picture"
+
+    1. Press **Create** on the checklist's preview picture line.
+    2. The editor writes preview.png from the map as players see it at the start: land in its
+       owners' colours under the relief, 960 pixels wide. It shows above the description.
+    3. After changes to the map press **Create again**. A preview that was there, eg one drawn
+       by hand, keeps its first version in the editor's Backups folder.
+
+    The description itself shows no picture from the map's folder: the list of maps takes only
+    its text and preview.png. A picture in it needs a web address (`<img src="https://…">`);
+    make one with **Save the map as shown…** in the [map picture menu](menus.md) and upload it.
+
 ??? task "Upload the map"
 
     1. Go to **Upload**: the steps to publish, each with a link.
@@ -59,9 +71,10 @@ the description and picture the list of maps shows, and the steps to upload it.
     - **Before you upload**: the checklist, "n of m are ready": checked since the last change, a
       name, a version, the description, the preview picture, the folder's name as the upload
       guide asks it, no backup files in the folder. Each ○ has a button that does it, for
-      example **Set version 1** or **Check**. **Write it** on the description line goes to the
-      Description box below, which it marks for a moment with the cursor in it; **Shorten it**
-      when the file is too long.
+      example **Set version 1** or **Check**; the preview picture's is **Create**, and **Create
+      again** once there is one, which makes it from the map. **Write it** on the description
+      line goes to the Description box below, which it marks for a moment with the cursor in it;
+      **Shorten it** when the file is too long.
     - **Description**: what the list of maps shows about the map (description.html), with a
       preview as TripleA shows it and the count of characters, 3000 at most.
     - **Upload**: the steps to publish, each with a link. Sign up at GitHub, create a repository

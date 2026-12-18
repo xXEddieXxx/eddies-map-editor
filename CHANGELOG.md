@@ -7,6 +7,17 @@ downloads; this file carries the words.
 
 ### Added
 
+- **A picture of the map as you see it.** The map's **Map picture** menu has **Save the map as
+  shown…**: the whole map or the part in view as a PNG, as wide as you say, in the view the map
+  has (Game, Owners, Political, Values), with relief, owners' colors, names and units, without
+  the tools' marks. For the description, a forum or a guide; a map of any size. Game notes'
+  **&lt;img&gt;** has **Make a picture of the map…**: the whole map as players see it at the
+  start, put into the notes.
+- **Create for the pictures the editor can make.** Publish's preview picture line has
+  **Create**, then **Create again**; Home's *The map's parts* has them for preview.png and the
+  small map. The preview now shows the map as players see it at the start, land in its owners'
+  colors under the relief, and is made for a map of any size, as is the small map. A picture
+  that was there keeps its first version as a backup.
 - **Several places moved at once.** With kinds ticked under Territories' **Places ▾**, hold
   Shift and drag a box: the unit places, names, PUs and other places in it are chosen. Drag one
   and all move together, as one step, or nudge them with the arrow keys. Shift+click adds a

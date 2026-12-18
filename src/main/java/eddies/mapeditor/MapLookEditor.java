@@ -93,6 +93,7 @@ final class MapLookEditor implements Editor {
   private static final int SCREENSHOT_TITLE_DEFAULT = 15;
   /** The item that opens Create relief…, eg from the View menu or Home: {@link #show}. */
   static final String RELIEF = "relief";
+  static final String SMALL_MAP = "smallMap";
   private static final String POINTER_TIP =
       "The map's own pointer is misc/cursor.gif; this is the point of it that clicks.";
 
@@ -169,9 +170,15 @@ final class MapLookEditor implements Editor {
     return page;
   }
 
-  /** {@link #RELIEF}: Create relief…, filled with the last look, as its button would. */
+  /**
+   * {@link #RELIEF}: Create relief…, filled with the last look, as its button would;
+   * {@link #SMALL_MAP}: the small map made anew, as Update the small map does.
+   */
   @Override
   public void show(final String item) {
+    if (SMALL_MAP.equals(item)) {
+      updateSmallMap();
+    }
     if (RELIEF.equals(item) && project.getFiles().hasOutlines() && !project.isMakingRelief()) {
       // once the page shows, so the dialog stands over it
       SwingUtilities.invokeLater(this::createRelief);
@@ -700,11 +707,17 @@ final class MapLookEditor implements Editor {
     new SwingWorker<Boolean, Void>() {
       @Override
       protected Boolean doInBackground() throws IOException {
-        final Optional<BufferedImage> shown = files.shownPicture();
-        if (shown.isPresent()) {
-          MapFolder.writeSmallMap(folder, () -> shown);
+        if (!files.hasPictureOrRelief() || files.size().width <= 0) {
+          return false;
         }
-        return shown.isPresent();
+        // shrunk tile by tile, so a map too big to hold whole gets its small map too
+        final MapShot.Scaled shown =
+            MapShot.Scaled.of(
+                files,
+                MapShot.Request.whole(files, MapFolder.SMALL_MAP_WIDTH),
+                EnumSet.allOf(MapShot.Layer.class));
+        MapFolder.writeSmallMap(folder, () -> Optional.of(shown.withRelief()));
+        return true;
       }
 
       @Override

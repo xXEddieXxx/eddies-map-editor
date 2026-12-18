@@ -68,8 +68,8 @@ import org.triplea.yaml.YamlWriter;
  */
 @UtilityClass
 class MapFolder {
-  private static final int SMALL_MAP_WIDTH = 250;
-  private static final int PREVIEW_WIDTH = 960;
+  static final int SMALL_MAP_WIDTH = 250;
+  static final int PREVIEW_WIDTH = 960;
   private static final int UNIT_SIZE = 48;
   // the file name endings and sizes of the game's flags, eg flags/Germans_small.png
   private static final Map<String, Integer> FLAG_SIZES =

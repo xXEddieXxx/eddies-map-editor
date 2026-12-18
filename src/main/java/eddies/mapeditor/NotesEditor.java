@@ -12,11 +12,14 @@ import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.Serial;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -25,6 +28,7 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JToggleButton;
@@ -174,17 +178,25 @@ final class NotesEditor implements Editor {
             });
   }
 
-  /**
-   * A picture chosen goes into the map's doc/images, where the game finds the pictures of notes,
-   * and its tag at the caret; written at once, outside undo, as other imports.
-   */
-  private void addPicture() {
+  /** A picture from a file or of the map itself; told why not for a map not saved yet. */
+  private void choosePicture(final JButton under) {
     final Optional<Path> folder = project.getFiles().folder();
     if (folder.isEmpty()) {
       Dialogs.toast(page, "! Save the map first: its pictures go into its folder");
       return;
     }
     final Path images = folder.get().resolve(DOC_IMAGES);
+    final JPopupMenu from = new JPopupMenu();
+    from.add("Choose a picture file…").addActionListener(e -> addPicture(images));
+    from.add("Make a picture of the map…").addActionListener(e -> addMapPicture(images));
+    from.show(under, 0, under.getHeight());
+  }
+
+  /**
+   * A picture chosen goes into the map's doc/images, where the game finds the pictures of notes,
+   * and its tag at the caret; written at once, outside undo, as other imports.
+   */
+  private void addPicture(final Path images) {
     MapMakerWindow.chooseFileToOpen(page, "Choose a picture", images, "png", "jpg", "gif")
         .ifPresent(
             file -> {
@@ -194,6 +206,38 @@ final class NotesEditor implements Editor {
                 Dialogs.warn(page, "Picture not added", file + " could not be copied: " + e);
               }
             });
+  }
+
+  /**
+   * A picture of the whole map in the Game view, as players see it at the start ({@link
+   * MapShot}), made into doc/images and linked at the caret like a file chosen.
+   */
+  private void addMapPicture(final Path images) {
+    // no map shows beside the notes: the whole map, as players see it at the start
+    MapShot.ask(page, project.getFiles().size(), Optional.empty(), "Add")
+        .ifPresent(request -> addMapPicture(images, request));
+  }
+
+  void addMapPicture(final Path images, final MapShot.Request request) {
+    final AtomicReference<String> link = new AtomicReference<>("");
+    MapShot.take(
+        page,
+        project,
+        Optional.empty(),
+        request,
+        picture -> link.set(mapPictureIn(images, picture)),
+        () -> wrap("<img src=\"" + link.get() + "\"/>", ""));
+  }
+
+  /** The picture as a file in the folder that replaces none there; its name, as an img names it. */
+  static String mapPictureIn(final Path images, final BufferedImage picture) throws IOException {
+    String free = "map.png";
+    for (int i = 2; Files.exists(images.resolve(free)); i++) {
+      free = "map-" + i + ".png";
+    }
+    Files.createDirectories(images);
+    MapShot.write(picture, images.resolve(free));
+    return free;
   }
 
   /**
@@ -230,7 +274,11 @@ final class NotesEditor implements Editor {
     tags.add(Theme.newIconButton("•", "List", () -> wrap("<ul>\n  <li>", "</li>\n</ul>")));
     tags.add(Theme.newIconButton("¶", "Line break (Shift+Enter)", this::lineBreak));
     tags.add(tagButton("<a>", "Link…", this::addLink));
-    tags.add(tagButton("<img>", "Picture…, copied into doc/images", this::addPicture));
+    tags.add(
+        tagButton(
+            "<img>",
+            "Picture…: a file, or a picture of the map; put into doc/images",
+            this::choosePicture));
 
     final JPanel views = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
     views.setOpaque(false);
@@ -264,6 +312,14 @@ final class NotesEditor implements Editor {
     toolbar.add(tags, BorderLayout.WEST);
     toolbar.add(right, BorderLayout.EAST);
     return toolbar;
+  }
+
+  /** As the other, its action handed the button, eg to show a menu under it. */
+  private static JButton tagButton(
+      final String tag, final String tip, final Consumer<JButton> action) {
+    final JButton[] button = new JButton[1];
+    button[0] = tagButton(tag, tip, () -> action.accept(button[0]));
+    return button[0];
   }
 
   /** An icon button showing its tag, as wide as the tag's letters, which 28 px cut off. */

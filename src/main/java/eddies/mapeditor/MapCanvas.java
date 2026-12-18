@@ -82,6 +82,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.ToolTipManager;
+import javax.swing.UIManager;
 import javax.swing.text.JTextComponent;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.map.data.elements.Game;
@@ -160,6 +161,9 @@ final class MapCanvas extends JComponent {
   private static final int STROKE_STEP = 4;
 
   private final transient MapProject project;
+  // a canvas made for one picture of the map (picture): the map's picture and relief come from
+  // here, at the picture's size, and the editor's marks stay out
+  private final transient Optional<MapShot.Scaled> still;
   // the tiles seen last, enough for a screen at any zoom; a big map has far more than fit memory
   private final transient Map<Point, Optional<Image>> tiles = newRecentlyUsed(200);
   private final transient Map<Point, Optional<Image>> reliefTiles = newRecentlyUsed(200);
@@ -439,10 +443,7 @@ final class MapCanvas extends JComponent {
       Point center) {}
 
   MapCanvas(final MapProject project) {
-    // its squares cover all of it: a repaint of the map starts here, not at what lies under it
-    setOpaque(true);
-    this.project = project;
-    lineCheckTimer.setRepeats(false);
+    this(project, Optional.empty());
     // a new picture may change the map's size
     project.onChange(
         () -> {
@@ -457,6 +458,15 @@ final class MapCanvas extends JComponent {
           revalidate();
           repaint();
         });
+  }
+
+  // a still listens to no change: it is painted once and let go, and the project would keep it
+  private MapCanvas(final MapProject project, final Optional<MapShot.Scaled> still) {
+    // its squares cover all of it: a repaint of the map starts here, not at what lies under it
+    setOpaque(true);
+    this.project = project;
+    this.still = still;
+    lineCheckTimer.setRepeats(false);
     ToolTipManager.sharedInstance().registerComponent(this);
     final MouseAdapter mouse = new Mouse();
     addMouseListener(mouse);
@@ -2289,12 +2299,18 @@ final class MapCanvas extends JComponent {
     if (picture.isPresent()) {
       g.drawImage(picture.get(), on.x, on.y, on.width, on.height, null);
     } else if (marker == Marker.NAME || marker == Marker.VALUE || marker == Marker.COMMENT) {
-      final String text =
-          marker == Marker.VALUE ? String.valueOf(MapXml.production(game, territory)) : territory;
-      g.setFont(MapFiles.NAME_FONT.deriveFont((float) (MapFiles.NAME_FONT.getSize2D() * zoom)));
-      g.setColor(Color.BLACK);
-      final int baseline = on.y + (int) Math.round(g.getFontMetrics().getAscent());
-      g.drawString(text, on.x, baseline);
+      // not in a picture of the map where the game's font is too small to read: a value of 2 px
+      // would be a speck in it; the names are drawn readable apart (readableNames)
+      if (still.isEmpty() || namesAsInGame()) {
+        final String text =
+            marker == Marker.VALUE
+                ? String.valueOf(MapXml.production(game, territory))
+                : territory;
+        g.setFont(MapFiles.NAME_FONT.deriveFont((float) (MapFiles.NAME_FONT.getSize2D() * zoom)));
+        g.setColor(Color.BLACK);
+        final int baseline = on.y + (int) Math.round(g.getFontMetrics().getAscent());
+        g.drawString(text, on.x, baseline);
+      }
     } else {
       // a marker the game has no picture for either: its letter in a badge of the game's size
       g.setColor(BADGE);
@@ -2722,6 +2738,65 @@ final class MapCanvas extends JComponent {
     return star;
   }
 
+  /**
+   * A picture of the map as a canvas shows it, without the editor's marks (selection, problems,
+   * changes, places, tools): painted by a canvas of its own in the other's view, so nothing is
+   * drawn a second way. On the Swing thread; what takes long is made before, in {@code scaled}.
+   *
+   * @param like the canvas whose view counts (Game, Owners…, picture, relief, units at the
+   *     start); without one the Game view, as players see the map at the start
+   */
+  static BufferedImage picture(
+      final MapProject project, final Optional<MapCanvas> like, final MapShot.Scaled scaled) {
+    final MapCanvas still = new MapCanvas(project, Optional.of(scaled));
+    like.ifPresent(
+        shown -> {
+          still.mode = shown.mode;
+          still.showPicture = shown.showPicture;
+          still.startingUnits = shown.startingUnits;
+          still.baseTilesOnly = shown.baseTilesOnly;
+        });
+    final Rectangle area = scaled.area();
+    final Dimension size = scaled.size();
+    still.zoom = size.width / (double) area.width;
+    still.setSize(still.getPreferredSize());
+    // a canvas outside a window has no font of its own, the badges need one
+    still.setFont(UIManager.getFont("Label.font"));
+    final BufferedImage picture =
+        new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = picture.createGraphics();
+    final int x = (int) Math.round(area.x * still.zoom);
+    final int y = (int) Math.round(area.y * still.zoom);
+    g.translate(-x, -y);
+    g.setClip(x, y, size.width, size.height);
+    still.paintComponent(g);
+    g.dispose();
+    return picture;
+  }
+
+  /**
+   * What of the map's files such a picture draws, so nothing else is read and shrunk for it: the
+   * picture unless the canvas hides it, the relief over it where the game and the canvas draw it.
+   */
+  static Set<MapShot.Layer> layers(final MapFiles files, final Optional<MapCanvas> like) {
+    if (like.filter(shown -> !shown.showPicture).isPresent()) {
+      return Set.of();
+    }
+    return files.showsRelief() && like.filter(shown -> shown.baseTilesOnly).isEmpty()
+        ? EnumSet.allOf(MapShot.Layer.class)
+        : Set.of(MapShot.Layer.PICTURE);
+  }
+
+  /** The part of the map in view, in the map's pixels. */
+  Rectangle inView() {
+    final Rectangle shown = getVisibleRect();
+    return new Rectangle(
+        (int) (shown.x / zoom),
+        (int) (shown.y / zoom),
+        (int) Math.ceil(shown.width / zoom),
+        (int) Math.ceil(shown.height / zoom));
+  }
+
   /** One square of the screen's colors and outlines, at the square's place in the map. */
   private BufferedImage newLayerSquare(final Point square, final double screenScale) {
     final int pixels = (int) Math.ceil(LAYER_SIZE * screenScale);
@@ -2984,6 +3059,10 @@ final class MapCanvas extends JComponent {
   private boolean paintPicture(final Graphics2D g) {
     final MapFiles files = project.getFiles();
     final Optional<BufferedImage> loaded = files.picture();
+    if (still.isPresent()) {
+      still.get().picture().ifPresent(made -> paintOver(g, made, still.get().area()));
+      return still.get().picture().isPresent();
+    }
     if (loaded.isEmpty() && files.tile(0, 0).isEmpty()) {
       return false;
     }
@@ -3004,6 +3083,10 @@ final class MapCanvas extends JComponent {
    * smaller copy, made with the picture's.
    */
   private void paintRelief(final Graphics2D g) {
+    if (still.isPresent()) {
+      still.get().relief().ifPresent(made -> paintOver(g, made, still.get().area()));
+      return;
+    }
     if (zoom <= OVERVIEW_ZOOM) {
       final Dimension map = project.getFiles().size();
       if (reliefOverview != null) {
@@ -3017,6 +3100,10 @@ final class MapCanvas extends JComponent {
     } else {
       paintTiles(g, this::reliefTile);
     }
+  }
+
+  private static void paintOver(final Graphics2D g, final BufferedImage made, final Rectangle at) {
+    g.drawImage(made, at.x, at.y, at.width, at.height, null);
   }
 
   /** The tiles in the visible part; false when there is none. */
@@ -3311,7 +3398,8 @@ final class MapCanvas extends JComponent {
     }
     final boolean isSelected = territory.equals(selected) || isMarked;
     // a territory with a problem stands out in red, as the legend says
-    final boolean problem = !isSelected && problemTerritories().contains(territory);
+    final boolean problem =
+        !isSelected && still.isEmpty() && problemTerritories().contains(territory);
     // over a picture its own lines are the borders: a thin outline beside them only doubles them
     if (isMarked && canalMarks) {
       // on a white halo, so it reads on any picture
@@ -3523,7 +3611,7 @@ final class MapCanvas extends JComponent {
     } else if (mode == MapMode.VALUES) {
       paintBadge(g, look.values(), x, y);
     }
-    if (look.changed()) {
+    if (look.changed() && still.isEmpty()) {
       g.setColor(Theme.getAccentColor());
       g.fillOval(x - 4, y + 10, 8, 8);
     }

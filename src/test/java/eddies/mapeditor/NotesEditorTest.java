@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.prefs.Preferences;
 import java.util.stream.Stream;
+import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -193,6 +195,90 @@ final class NotesEditorTest {
         .isEqualTo("the map's own");
     assertThat(again).as("the same picture once").isEqualTo("preview-2.png");
     assertThat(own).as("one there already, as it is").isEqualTo("preview.png");
+  }
+
+  @DisplayName("A picture of the map goes into doc/images under a free name, linked in the notes")
+  @Test
+  void mapPictureLinked(@TempDir final Path maps) throws Exception {
+    // given a saved map whose doc/images has a map.png of its own
+    final MapProject project =
+        MapProject.newMap("Island Wars", MapPictureTest.givenPicture(), List.of("Red"), maps)
+            .project();
+    final Path images =
+        Files.createDirectories(project.getFiles().folder().orElseThrow().resolve("doc/images"));
+    Files.writeString(images.resolve("map.png"), "the map maker's own");
+    final NotesEditor[] notes = new NotesEditor[1];
+    SwingUtilities.invokeAndWait(() -> notes[0] = new NotesEditor(project));
+    final String link = "<img src=\"map-2.png\"/>";
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () ->
+            notes[0].addMapPicture(images, MapShot.Request.whole(project.getFiles(), 200)));
+    for (int i = 0; i < 200 && !textOf(notes[0]).contains(link); i++) {
+      Thread.sleep(50);
+    }
+
+    // then
+    assertThat(textOf(notes[0])).as("the link at the caret").contains(link);
+    final BufferedImage made = ImageIO.read(images.resolve("map-2.png").toFile());
+    assertThat(List.of(made.getWidth(), made.getHeight()))
+        .as("the map's picture, 200 wide, in doc/images")
+        .containsExactly(200, 150);
+    assertThat(Files.readString(images.resolve("map.png")))
+        .as("the picture that was there is kept")
+        .isEqualTo("the map maker's own");
+  }
+
+  @DisplayName("A map changed while its picture is made gets no picture and no link, and is told")
+  @Test
+  void mapPictureNotOfAChangedMap(@TempDir final Path maps) throws Exception {
+    // given the notes of a saved map, in a window
+    final MapProject project =
+        MapProject.newMap("Island Wars", MapPictureTest.givenPicture(), List.of("Red"), maps)
+            .project();
+    final Path images = project.getFiles().folder().orElseThrow().resolve("doc/images");
+    final NotesEditor[] notes = new NotesEditor[1];
+    final JRootPane window = new JRootPane();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          notes[0] = new NotesEditor(project);
+          window.setSize(1100, 700);
+          window.getContentPane().add(notes[0].page());
+          window.doLayout();
+        });
+    final String before = textOf(notes[0]);
+    final String[] told = {""};
+
+    // when a step is made right after the picture is asked for
+    SwingUtilities.invokeAndWait(
+        () -> {
+          notes[0].addMapPicture(images, MapShot.Request.whole(project.getFiles(), 200));
+          project.addNation("Blue");
+        });
+    for (int i = 0; i < 200 && !told[0].startsWith("!"); i++) {
+      Thread.sleep(50);
+      SwingUtilities.invokeAndWait(
+          () ->
+              told[0] =
+                  Toast.shown(window.getLayeredPane())
+                      .map(toast -> toast.getAccessibleContext().getAccessibleDescription())
+                      .orElse(""));
+    }
+
+    // then
+    assertThat(told[0])
+        .as("told once the picture's long part ended")
+        .isEqualTo("! The map changed meanwhile: no picture made. Try again.");
+    assertThat(images.resolve("map.png")).as("nothing written").doesNotExist();
+    assertThat(textOf(notes[0])).as("no link").isEqualTo(before);
+  }
+
+  private static String textOf(final NotesEditor notes) throws Exception {
+    final String[] text = new String[1];
+    SwingUtilities.invokeAndWait(
+        () -> text[0] = find(notes.page(), CodeArea.class).orElseThrow().getText());
+    return text[0];
   }
 
   private static MapProject givenMinimap(final String notes) {

@@ -29,6 +29,7 @@ import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -364,6 +365,108 @@ final class PublishTest {
     assertThat(item(publish.items(), Id.CHECK).status())
         .as("the check was of the map before the change")
         .isEqualTo(Status.TODO);
+  }
+
+  @DisplayName(
+      "Create makes the preview picture from the map as players see it; Create again keeps the"
+          + " first one as .bak")
+  @Test
+  void createsThePreview() throws Exception {
+    // given a map without a preview picture, Territory 1 owned by Red
+    final MapProject project = givenSavedMap();
+    final Path preview = givenRoot().resolve("preview.png");
+    Files.delete(preview);
+    final PublishEditor[] publish = new PublishEditor[1];
+    SwingUtilities.invokeAndWait(
+        () -> {
+          publish[0] = new PublishEditor(project, () -> {}, () -> {});
+          publish[0].showing();
+        });
+
+    // when
+    final String first = givenButtonClicked(publish[0], "Create", "Create again");
+    final BufferedImage made = ImageIO.read(preview.toFile());
+    final byte[] firstBytes = Files.readAllBytes(preview);
+    Files.writeString(preview, "drawn by hand");
+    SwingUtilities.invokeAndWait(publish[0]::showing);
+    givenButtonClicked(publish[0], "Create again", "Create again");
+    for (int i = 0; i < 200 && Files.size(preview) != firstBytes.length; i++) {
+      Thread.sleep(50);
+    }
+
+    // then
+    assertThat(first).as("the line is done, and the picture can be made anew").isEqualTo("✓");
+    assertThat(made.getRGB(20, 90) & 0xFFFFFF)
+        .as("land in its owner's color, as the game shows it at the start")
+        .isEqualTo(project.nationColor("Red").getRGB() & 0xFFFFFF);
+    assertThat(Files.readAllBytes(preview)).as("made anew from the map").isEqualTo(firstBytes);
+    assertThat(MapFolder.backupOf(preview))
+        .as("the one drawn by hand is kept")
+        .hasContent("drawn by hand");
+  }
+
+  @DisplayName("Home's Create for the preview picture makes it in Publish; the buttons say what")
+  @Test
+  void showsAndMakesThePreview() throws Exception {
+    // given a map without a preview picture
+    final MapProject project = givenSavedMap();
+    final Path preview = givenRoot().resolve("preview.png");
+    Files.delete(preview);
+    final PublishEditor[] publish = new PublishEditor[1];
+    final String[] tip = new String[1];
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          publish[0] = new PublishEditor(project, () -> {}, () -> {});
+          publish[0].showing();
+          tip[0] =
+              givenAll(publish[0].page(), JButton.class)
+                  .filter(button -> button.isVisible() && button.getText().equals("Create"))
+                  .findFirst()
+                  .orElseThrow()
+                  .getToolTipText();
+          publish[0].show(PublishEditor.PREVIEW);
+        });
+    for (int i = 0; i < 200 && !Files.exists(preview); i++) {
+      Thread.sleep(50);
+    }
+
+    // then
+    assertThat(tip[0])
+        .as("Create says what it makes from what, and that nothing is lost")
+        .contains("as players see it when the game starts")
+        .contains("first version as a backup");
+    assertThat(ImageIO.read(preview.toFile()).getWidth())
+        .as("the preview made from the map, as wide as the map of 400")
+        .isEqualTo(400);
+  }
+
+  /**
+   * Clicks the checklist's button of this name and waits until the preview's line shows the next
+   * one; the line's mark then.
+   */
+  private static String givenButtonClicked(
+      final PublishEditor publish, final String name, final String next) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () ->
+            givenAll(publish.page(), JButton.class)
+                .filter(button -> button.isVisible() && button.getText().equals(name))
+                .findFirst()
+                .orElseThrow()
+                .doClick());
+    final String[] mark = {""};
+    for (int i = 0; i < 200 && mark[0].isEmpty(); i++) {
+      Thread.sleep(50);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            final Item line = item(publish.items(), Id.PREVIEW);
+            if (PublishEditor.fixVerb(line).equals(Optional.of(next))) {
+              mark[0] = line.status().mark();
+            }
+          });
+    }
+    return mark[0];
   }
 
   @DisplayName("The description previews as the list of maps shows it: name, picture, text")

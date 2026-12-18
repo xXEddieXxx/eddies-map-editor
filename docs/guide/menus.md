@@ -72,6 +72,13 @@ the map's toolbar, and the two above the territories list.
     - **Make territories again…** looks for territories in the whole picture again. Only a
       picture loaded here can be searched; a map opened from its folder has tiles instead.
     - **Resize map…** is described under [Map look](map-look.md).
+    - **Save the map as shown…** writes a picture of the map as it shows here, as a PNG: in the
+      view it has now, with the relief, the owners' colours, names and units, without the marks
+      of the tools; a text too small to read at the picture's size is left out. Choose **The
+      whole map** or **The part in view** (off while the whole map is in view) and the **Width
+      in pixels**; the line below says the picture's size and the most the width can be, the
+      part's own. Then say where to save it. For the description, a forum or a guide. A big map
+      takes a few seconds.
     - **Save the map's picture as a file…** writes the whole picture, without the relief, as one
       PNG, put together from the tiles. For a paint program; then Load another picture or Redraw
       borders. A map too big to hold is written row by row, at any size.

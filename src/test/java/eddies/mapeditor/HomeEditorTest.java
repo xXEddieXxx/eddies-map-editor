@@ -8,6 +8,7 @@ import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Point;
 import java.awt.image.BufferedImage;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -413,6 +414,38 @@ final class HomeEditorTest {
         .as("the relief leads to Create relief…, a part without a tool to Files")
         .contains("Create relief…: reliefTiles", "Files: baseTiles/");
     assertThat(opened).as("place.txt is made in Territories").containsExactly("Territories");
+  }
+
+  @DisplayName("The map's parts: the pictures the editor makes from the map have Create")
+  @Test
+  void partsCreateTheMapsPictures() throws Exception {
+    // given a saved map with its small map, its preview picture taken away
+    final MapProject project =
+        MapProject.newMap("Island Wars", MapPictureTest.givenPicture(), List.of("Red"), maps)
+            .project();
+    Files.delete(MapFolder.rootOf(project.getFolder().orElseThrow()).resolve("preview.png"));
+    final HomeEditor home = givenHome(project);
+
+    // when
+    givenAll(home.page(), JButton.class)
+        .filter(b -> b.getText().equals("▸ The map's parts"))
+        .findFirst()
+        .orElseThrow()
+        .doClick();
+
+    // then
+    assertThat(
+            givenAll(home.page(), JButton.class)
+                .map(b -> b.getAccessibleContext().getAccessibleName()))
+        .as("the missing preview is created, the small map there created again")
+        .contains("Create: preview.png", "Create again: smallMap");
+    assertThat(
+            givenAll(home.page(), JButton.class)
+                .filter(b -> b.getText().startsWith("Create") && !b.getText().contains("relief"))
+                .map(JButton::getToolTipText))
+        .as("each says where it is made and that the first version is kept")
+        .hasSize(2)
+        .allMatch(tip -> tip.startsWith("Opens ") && tip.contains("first version as a backup"));
   }
 
   @DisplayName("The map's parts: a saved relief leads to Change the relief…, as the View menu")

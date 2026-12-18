@@ -44,6 +44,9 @@ final class PlacesChoiceTest {
       shown = shown.with(kind);
     }
     canvas.showPlaces(shown);
+    // an opened map's tiles would be read in the background, past the end of the test, and its
+    // folder then not deleted
+    canvas.hidePicture();
     // a paint takes the unit size the places are drawn in
     final Graphics2D g = new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB).createGraphics();
     canvas.paint(g);

@@ -546,6 +546,13 @@ final class MapView extends JPanel {
         "Makes the whole map bigger or smaller: picture, borders and places. Units keep their"
             + " size, so a bigger map gives them more room");
     resize.addActionListener(e -> MapMakerWindow.resizeMap(this));
+    pictureMenu.addSeparator();
+    final JMenuItem asShown = pictureMenu.add("Save the map as shown…");
+    asShown.setToolTipText(
+        "To show the map to others: a picture of what you see here, in this view, with the"
+            + " owners' colors, relief, names and units, the whole map or the part in view, as"
+            + " wide as you say");
+    asShown.addActionListener(e -> saveAsShown());
     final JMenuItem saveAs = pictureMenu.add("Save the map's picture as a file…");
     saveAs.setToolTipText(
         "The whole picture, without the relief, put together from its tiles in baseTiles: to"
@@ -565,6 +572,33 @@ final class MapView extends JPanel {
     picture.setComponentPopupMenu(pictureMenu);
     picture.addActionListener(e -> pictureMenu.show(picture, 0, picture.getHeight()));
     return picture;
+  }
+
+  /** Asks which part and how wide, then where to, and writes the map as this view shows it. */
+  private void saveAsShown() {
+    final Optional<MapShot.Request> request =
+        MapShot.ask(this, project.getFiles().size(), Optional.of(canvas.inView()), "Save…");
+    final Optional<Path> chosen =
+        request.flatMap(
+            asked ->
+                FileChooser.builder()
+                    .parent((Frame) SwingUtilities.getAncestorOfClass(Frame.class, this))
+                    .title("Save the map as shown")
+                    .mode(FileDialog.SAVE)
+                    .directory(Path.of(System.getProperty("user.home")))
+                    .fileName(project.name().replaceAll("[^A-Za-z0-9_-]+", "_") + "-map.png")
+                    .fileExtension(".png")
+                    .build()
+                    .chooseFile());
+    chosen.ifPresent(
+        file ->
+            MapShot.take(
+                this,
+                project,
+                Optional.of(canvas),
+                request.get(),
+                picture -> MapShot.write(picture, file),
+                () -> Dialogs.toast(this, "✓ Saved the map as shown as " + file)));
   }
 
   /**

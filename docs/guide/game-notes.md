@@ -23,9 +23,12 @@ the game does.
     1. Put the cursor where it should go.
     2. For a link, press **&lt;a&gt;** (its tool tip says Link…) and give the address and the
        words.
-    3. For a picture, press **&lt;img&gt;** (Picture…) and choose a picture file.
+    3. For a picture, press **&lt;img&gt;** (Picture…) and choose **Choose a picture file…**, or
+       **Make a picture of the map…** for one the editor makes: the whole map as players see it
+       at the start, as wide as you say. For a part of the map or another view, use **Save the
+       map as shown…** in the [map picture menu](menus.md) and choose that file.
 
-    The picture is copied into doc/images beside the notes and linked from there, so the map
+    The picture is put into doc/images beside the notes and linked from there, so the map
     carries it.
 
 ??? task "See the notes as the game shows them"
@@ -49,8 +52,9 @@ the game does.
     - **•** makes a list item of the line.
     - **¶** a line break (Shift+Enter).
     - **&lt;a&gt;** (Link…) asks for the address and the words.
-    - **&lt;img&gt;** (Picture…) chooses a picture file; it is copied into doc/images beside the notes and
-      linked from there, so the map carries it.
+    - **&lt;img&gt;** (Picture…) has **Choose a picture file…** and **Make a picture of the map…**;
+      the picture is put into doc/images beside the notes and linked from there, so the map
+      carries it.
     - **Text** shows the HTML alone, wide.
     - **Split** shows the HTML on the left and the preview on the right.
     - **Preview** shows the notes as the game shows them, alone.

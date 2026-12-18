@@ -8,6 +8,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
+import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridLayout;
 import java.awt.Window;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -401,6 +403,61 @@ final class MapLookTest {
             List.of("Red"),
             folder.resolve("blank"))
         .project();
+  }
+
+  @DisplayName(
+      "The small map made anew, also from Home: the picture with its relief shrunk from the"
+          + " tiles, no owners' colors, the one that was there kept as a backup")
+  @Test
+  void smallMapMadeAnewFromTiles() throws Exception {
+    // given a saved map with a relief, Territory 1 owned by Red, opened again: only tiles, its
+    // picture over the limit held to draw into, and a small map drawn by hand
+    final MapProject made = givenSavedMapWithRed();
+    made.edit(game -> MapXml.withOwner(game, "Territory 1", "Red"));
+    final BufferedImage relief = new BufferedImage(400, 300, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = relief.createGraphics();
+    g.setColor(Color.MAGENTA);
+    g.fillRect(120, 20, 40, 40);
+    g.dispose();
+    made.setRelief(relief);
+    made.save();
+    final long usual = MapFiles.setUndoPictureLimit(1000);
+    try {
+      final MapProject project = MapProject.open(made.getXmlFile().orElseThrow());
+      project.holdPicture(project.getFiles().tilesPictureToDrawInto().orElseThrow());
+      final Path smallMap = project.getFolder().orElseThrow().resolve("smallMap.png");
+      Files.writeString(smallMap, "drawn by hand");
+      final MapLookEditor[] look = new MapLookEditor[1];
+
+      // when
+      SwingUtilities.invokeAndWait(
+          () -> {
+            look[0] = new MapLookEditor(project);
+            look[0].show(MapLookEditor.SMALL_MAP);
+          });
+      for (int i = 0; i < 200 && Files.size(smallMap) < 100; i++) {
+        Thread.sleep(50);
+      }
+      final BufferedImage small = ImageIO.read(smallMap.toFile());
+
+      // then
+      assertThat(project.getFiles().relief()).as("the relief only in tiles").isEmpty();
+      assertThat(small.getWidth()).as("the small map's width").isEqualTo(250);
+      assertThat(new Color(small.getRGB(187, 163)))
+          .as("the picture's sea")
+          .isEqualTo(new Color(60, 110, 200));
+      assertThat(new Color(small.getRGB(87, 25)))
+          .as("the relief's square over the picture")
+          .isEqualTo(Color.MAGENTA);
+      assertThat(new Color(small.getRGB(12, 56)))
+          .as("the land as the picture has it: the game fills in the owners' colors itself")
+          .isEqualTo(new Color(230, 180, 180));
+      assertThat(MapFolder.backupOf(smallMap))
+          .as("the one drawn by hand is kept")
+          .hasContent("drawn by hand");
+    } finally {
+      MapFiles.setUndoPictureLimit(usual);
+    }
   }
 
   private MapProject givenSavedMapWithRed() throws Exception {

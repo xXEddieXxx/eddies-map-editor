@@ -396,7 +396,8 @@ final class HomeEditor implements Editor {
 
   /**
    * "▸ The map's parts": the map folder's parts in their groups ({@link MapGuide#grouped}), each
-   * with the tool that makes it; the relief's opens Create relief… in its last look.
+   * with the tool that makes it; the relief's opens Create relief… in its last look, and the
+   * pictures the editor makes itself from the map (the small map, the preview) have Create.
    */
   private void fillParts() {
     if (!MapGuide.hasAnatomy(project)) {
@@ -420,16 +421,39 @@ final class HomeEditor implements Editor {
   private JComponent partRow(final Part part) {
     final JLabel name = new JLabel(part.name());
     name.setToolTipText(part.purpose());
-    final JButton tool =
-        part.name().startsWith("reliefTiles")
-            ? tertiary(
-                part.present() ? "Change the relief…" : "Create relief…",
-                () -> MapMakerWindow.openTool(page, "Map look", MapLookEditor.RELIEF))
-            : Optional.ofNullable(part.tool())
-                .map(title -> tertiary(title, () -> openTool.accept(title)))
-                .orElseGet(() -> tertiary("Files", () -> openTool.accept("Files")));
+    final JButton tool = partTool(part);
     tool.getAccessibleContext().setAccessibleName(tool.getText() + ": " + part.name());
     return row(mark(part.present() ? Status.DONE : Status.TODO), name, tool);
+  }
+
+  private JButton partTool(final Part part) {
+    if (part.name().startsWith("reliefTiles")) {
+      return tertiary(
+          part.present() ? "Change the relief…" : "Create relief…",
+          () -> MapMakerWindow.openTool(page, "Map look", MapLookEditor.RELIEF));
+    }
+    // pictures the editor makes itself from the map, a first version kept
+    final String create = part.present() ? "Create again" : "Create";
+    if (part.name().startsWith("smallMap")) {
+      final JButton small =
+          tertiary(
+              create, () -> MapMakerWindow.openTool(page, "Map look", MapLookEditor.SMALL_MAP));
+      small.setToolTipText(
+          "Opens Map look and makes the small map there from the map's picture and relief. One"
+              + " that is there keeps its first version as a backup");
+      return small;
+    }
+    if (part.name().equals(MapFolder.PREVIEW_FILE)) {
+      final JButton preview =
+          tertiary(
+              create,
+              () -> MapMakerWindow.openTool(page, PublishEditor.TITLE, PublishEditor.PREVIEW));
+      preview.setToolTipText("Opens Publish. " + PublishEditor.PREVIEW_TIP);
+      return preview;
+    }
+    return Optional.ofNullable(part.tool())
+        .map(title -> tertiary(title, () -> openTool.accept(title)))
+        .orElseGet(() -> tertiary("Files", () -> openTool.accept("Files")));
   }
 
   /** The one main action: the next step, why, and the button that does it. */
