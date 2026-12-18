@@ -52,6 +52,8 @@ downloads; this file carries the words.
   so a game with such a nation stopped at its turn with "No territory attachment for SZ …".
   The editor now refuses the name and lists a nation that has it among the problems. The
   guide's Nations page lists the names TripleA has flags and units for.
+- **A base map that fails to load at once says so.** The line could stay at "Loading…"
+  without *Try again*.
 - **A border can be drawn in pieces.** In Draw, a border line that ends in the open is no
   longer refused: it stays, and the next line goes on from its end.
 - **Small islands and lakes can be territories.** In Draw, an island too small to be found was

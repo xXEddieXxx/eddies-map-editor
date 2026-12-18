@@ -649,12 +649,15 @@ final class NewMapWizard extends JPanel {
   void useArea(final GeoData.Preset chosen) {
     area = chosen;
     final CompletableFuture<List<GeoData.Country>> waited = borders();
-    tryAgain.setVisible(!today.isSelected() && waited.isCompletedExceptionally());
-    if (!waited.isDone() || waited.isCompletedExceptionally()) {
+    // asked once: a load that ends between two looks would leave "Loading…" for good
+    final boolean done = waited.isDone();
+    final boolean notLoaded = done && waited.isCompletedExceptionally();
+    tryAgain.setVisible(!today.isSelected() && notLoaded);
+    if (!done || notLoaded) {
       inArea = List.of();
       // short, so Try again fits beside it
       baseMapLine.setText(waitingLine(waited));
-      if (waited.isDone()) {
+      if (done) {
         updateButtons();
         return;
       }
