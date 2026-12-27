@@ -264,7 +264,7 @@ final class TerritoryEffectsEditor implements Editor {
     details.end();
   }
 
-  /** The title and where the effect is used at the left, its picture at the right. */
+  /** The title, where the effect is used, how the game shows it, and its picture below. */
   private JPanel header(final String effect) {
     final JPanel left = new JPanel();
     left.setLayout(new BoxLayout(left, BoxLayout.Y_AXIS));
@@ -295,14 +295,17 @@ final class TerritoryEffectsEditor implements Editor {
                         files.shows(MapData.PROPERTY_MAP_USETERRITORYEFFECTMARKERS, false),
                         used.stream().anyMatch(t -> !placed.getOrDefault(t, List.of()).isEmpty())))
                 + "</div></html>");
-    for (final JComponent part : List.of(title, usedRow, inGame)) {
+    for (final JComponent part :
+        List.of(
+            title,
+            usedRow,
+            inGame,
+            (JComponent) Box.createVerticalStrut(Theme.GAP_S),
+            pictureRow(effect))) {
       part.setAlignmentX(JComponent.LEFT_ALIGNMENT);
       left.add(part);
     }
-    final JPanel header = new JPanel(new BorderLayout(Theme.GAP_L, 0));
-    header.add(left, BorderLayout.CENTER);
-    header.add(pictureColumn(effect), BorderLayout.EAST);
-    return header;
+    return left;
   }
 
   /**
@@ -354,10 +357,13 @@ final class TerritoryEffectsEditor implements Editor {
         + (territories.size() > NAMES_SHOWN ? ", …" : "");
   }
 
-  // the explanation's width: the header's left side beside the picture column
+  // the explanation's width, and the most a picture takes: maps show an effect's values as a
+  // wide strip of text, eg 357 x 30
   private static final int SHOWN_WIDTH = 480;
+  private static final int PICTURE_MAX_HEIGHT = 60;
 
-  private JPanel pictureColumn(final String effect) {
+  /** The effect's picture, a dashed square where the map has none, and Choose… beside it. */
+  private JPanel pictureRow(final String effect) {
     final Optional<Path> file = pictureFile(effect);
     final JLabel shown =
         file.flatMap(TerritoryEffectsEditor::readPicture)
@@ -368,36 +374,36 @@ final class TerritoryEffectsEditor implements Editor {
                   none.setBorder(
                       BorderFactory.createDashedBorder(Theme.getSecondaryTextColor(), 3, 2));
                   none.setToolTipText("No picture in the map's folder");
+                  none.setPreferredSize(
+                      new Dimension(UIScale.scale(PICTURE_SIZE), UIScale.scale(PICTURE_SIZE)));
                   return none;
                 });
-    final Dimension size = new Dimension(UIScale.scale(PICTURE_SIZE), UIScale.scale(PICTURE_SIZE));
-    shown.setPreferredSize(size);
-    shown.setMaximumSize(size);
-    shown.setAlignmentX(JComponent.CENTER_ALIGNMENT);
     final JButton choose = new JButton("Choose…");
     Theme.setSecondaryButtonStyle(choose);
-    choose.setAlignmentX(JComponent.CENTER_ALIGNMENT);
     choose.setEnabled(file.isPresent());
     choose.setToolTipText(
         file.isPresent()
-            ? "Copies a picture into the map's folder as the effect's, about 30 pixels"
+            ? "Copies a picture into the map's folder as the effect's: about 30 pixels high, a"
+                + " small icon or a strip with the effect's values"
             : "Save the map first: the picture goes into its folder.");
     choose.addActionListener(e -> file.ifPresent(this::importPicture));
-    final JPanel column = new JPanel();
-    column.setLayout(new BoxLayout(column, BoxLayout.Y_AXIS));
-    column.add(shown);
-    column.add(Box.createVerticalStrut(Theme.GAP_XS));
-    column.add(choose);
-    return column;
+    // one line also in a narrow pane, where a flow would wrap Choose… out of sight
+    final JPanel row = new JPanel();
+    row.setLayout(new BoxLayout(row, BoxLayout.X_AXIS));
+    row.add(shown);
+    row.add(Box.createHorizontalStrut(Theme.GAP_S));
+    row.add(choose);
+    return row;
   }
 
-  /** The picture within 30 px, keeping its shape. */
-  private static Image fitted(final BufferedImage picture) {
+  /** The picture as it is, shrunk only where it is wider or higher than the header has room. */
+  static Image fitted(final BufferedImage picture) {
     final double scale =
         Math.min(
             1,
-            UIScale.scale(PICTURE_SIZE)
-                / (double) Math.max(picture.getWidth(), picture.getHeight()));
+            Math.min(
+                UIScale.scale(SHOWN_WIDTH) / (double) picture.getWidth(),
+                UIScale.scale(PICTURE_MAX_HEIGHT) / (double) picture.getHeight()));
     return scale == 1
         ? picture
         : picture.getScaledInstance(

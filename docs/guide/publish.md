@@ -51,9 +51,14 @@ the description and picture the list of maps shows, and the steps to upload it.
 ??? task "Upload the map"
 
     1. Go to **Upload**: the steps to publish, each with a link.
-    2. Sign up at GitHub and create a repository named like the map's folder.
-    3. Install Git and upload the folder with Git GUI as the guide shows.
+    2. Sign up at GitHub and create a repository there, empty and named like the map's folder.
+    3. Save the map, paste the repository's address into the field, eg
+       `https://github.com/your-name/my_map`, and press **Upload**. Say **Upload** again in
+       the dialog: the folder leaves your computer. Git asks you to log in to GitHub the first
+       time. Without Git on the computer the step is a link to install it instead; open
+       Publish again afterwards.
     4. Ask for the map to be added with a Map Registration issue.
+    5. For an update press **Raise**, save and press **Upload** again.
 
     Later updates go into the map's repository at triplea-maps, after which players are told
     their map is out of date.
@@ -77,11 +82,15 @@ the description and picture the list of maps shows, and the steps to upload it.
       **Shorten it** when the file is too long.
     - **Description**: what the list of maps shows about the map (description.html), with a
       preview as TripleA shows it and the count of characters, 3000 at most.
-    - **Upload**: the steps to publish, each with a link. Sign up at GitHub, create a repository
-      named like the map's folder, install Git, upload the folder with Git GUI as the guide
-      shows, ask for the map to be added with a Map Registration issue, and later updates go
-      into the map's repository at triplea-maps, after which players are told their map is out
-      of date.
+    - **Upload**: the steps to publish, each with a link. Sign up at GitHub, create an empty
+      repository named like the map's folder, then the repository's address and **Upload**:
+      the editor uploads the map's folder as it is saved with the Git on your computer,
+      without backup files and Draw's layers, each upload named by the map's version. The
+      address of the last upload stays filled in. Git does the logging in; the editor sees no
+      password. What Git says when it cannot upload is shown as it is. Without Git the steps
+      are to install it, or to upload with Git GUI as the guide shows. Then ask for the map
+      to be added with a Map Registration issue; later updates go into the map's repository
+      at triplea-maps, after which players are told their map is out of date.
 
     **Export as zip…** in the File menu packs the folder for an upload by hand, without the
     `.bak` files an older version of the editor left there.

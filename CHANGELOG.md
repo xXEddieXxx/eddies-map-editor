@@ -3,7 +3,42 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.8
+## 0.3.9
+
+### Added
+
+- **Draw a map from a file of your own** (#118). Draw a map's **Base map** has **A file…**
+  beside today's countries, states and provinces and a year: a GeoJSON or an SVG, eg a map of
+  the historic counties of the British Isles from Wikimedia Commons. Its regions come with
+  their land, borders and names; **Names from** says what in the file names them. An SVG's
+  background, a rectangle over the whole drawing such as its sea, is left out, also in Draw's
+  *A base map…*, and a name Inkscape wrote as "#Kent" is "Kent".
+
+- **Upload from Publish** (#123). With Git on the computer, Publish's **Upload** steps have a
+  field for the address of your GitHub repository and **Upload**: the editor uploads the
+  map's folder as it is saved, without backup files and Draw's layers, and names the upload by
+  the map's version. For an update: **Raise**, save, **Upload**. Git does the logging in; the
+  editor sees no password. Creating the repository and the Map Registration issue stay yours.
+- **An icon of its own** (#121). The editor's window shows TripleA's icon with a pencil on a
+  blue disc, so the editor and the game, open side by side, are told apart on the task bar.
+
+### Fixed
+
+- **An effect's picture at its own size** (#119). Terrain effects squeezed an effect's picture
+  into a small square; a strip with the effect's values, eg 357 × 30, could not be read. It
+  now shows as it is, under the explanation, with **Choose…** beside it.
+- **Check works with TripleA 2026-12.** With the TripleA release of 26 December installed,
+  Check (F6) and Play could not start the game to try its first round. They do again, with
+  that release and the ones before it.
+- **A base map on a big sheet keeps its regions** (#117). On a big sheet, eg the British
+  Isles at 7850 × 12300, only the land came, without the regions' borders and names: the
+  editor asked for far more memory than drawing them takes, and said so only in a note that
+  was gone in a moment. It now asks for what they take, under half. A sheet too big for
+  the base map's borders is told at its size, before **Create map**; and where Draw has to
+  refuse them, it draws no land either and says why in a dialog that stays. *Another TripleA
+  map…* likewise lays in no picture when its borders would not follow.
+
+## 0.3.8 · 2026-12-18
 
 ### Added
 
@@ -18,25 +53,7 @@ downloads; this file carries the words.
   small map. The preview now shows the map as players see it at the start, land in its owners'
   colors under the relief, and is made for a map of any size, as is the small map. A picture
   that was there keeps its first version as a backup.
-- **Draw a map from a file of your own** (#118). Draw a map's **Base map** has **A file…**
-  beside today's countries, states and provinces and a year: a GeoJSON or an SVG, eg a map of
-  the historic counties of the British Isles from Wikimedia Commons. Its regions come with
-  their land, borders and names; **Names from** says what in the file names them. An SVG's
-  background, a rectangle over the whole drawing such as its sea, is left out, also in Draw's
-  *A base map…*, and a name Inkscape wrote as "#Kent" is "Kent".
 
-### Fixed
-
-- **Check works with TripleA 2026-12.** With the TripleA release of 26 December installed,
-  Check (F6) and Play could not start the game to try its first round. They do again, with
-  that release and the ones before it.
-- **A base map on a big sheet keeps its regions** (#117). On a big sheet, eg the British
-  Isles at 7850 × 12300, only the land came, without the regions' borders and names: the
-  editor asked for far more memory than drawing them takes, and said so only in a note that
-  was gone in a moment. It now asks for what they take, under half. A sheet too big for
-  the base map's borders is told at its size, before **Create map**; and where Draw has to
-  refuse them, it draws no land either and says why in a dialog that stays. *Another TripleA
-  map…* likewise lays in no picture when its borders would not follow.
 ## 0.3.7 · 2026-12-18
 
 ### Added

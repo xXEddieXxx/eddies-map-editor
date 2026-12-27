@@ -38,7 +38,7 @@ Effects such as forest or mountain: how units fight and move in the territories 
 
     1. Save the map first if it is new: the picture goes into its folder.
     2. Choose the effect in the list.
-    3. Press **Choose…** under the effect's picture and pick a picture file. It is copied into
+    3. Press **Choose…** beside the effect's picture and pick a picture file. It is copied into
        the map's `territoryEffects` folder as the effect's.
 
     **In the game** under the effect's title says how the player then sees it.
@@ -63,8 +63,10 @@ Effects such as forest or mountain: how units fight and move in the territories 
     - **Name** as the game file names it; a marker picture of that name in the map's
       `territoryEffects` folder is drawn on the territories that have the effect. "No picture in
       the map's folder" says there is none yet; "Save the map first: the picture goes into its
-      folder" while the map is new. **Choose…** copies a picture into the folder as the
-      effect's.
+      folder" while the map is new.
+    - **The picture**, under **In the game**, at its own size, also a wide strip with the
+      effect's values; a dashed square while there is none. **Choose…** beside it copies a
+      picture into the folder as the effect's.
     - **In battle and on the move**: what the effect does to units, each line a unit type with
       its change, for example attack −1 or movement cost 2. **Choose…** picks the unit types; ×
       takes a line away.

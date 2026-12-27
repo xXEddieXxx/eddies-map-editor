@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.text.ParseException;
 import java.util.ArrayList;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import javax.swing.AbstractButton;
+import javax.swing.ImageIcon;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
 import javax.swing.JList;
@@ -291,5 +293,23 @@ final class TerritoryEffectsEditorTest {
         .as("refused and kept typed, then renamed, one undo back")
         .containsExactly(
             List.of(FOREST), "red north 1", true, List.of("woods"), List.of(FOREST));
+  }
+
+  @DisplayName("An effect's picture is shown at its own size, also a wide strip with text")
+  @Test
+  void showsAWidePictureAtItsSize() {
+    // given a picture as maps show an effect's values, and one far bigger than the header
+    final BufferedImage strip = new BufferedImage(357, 30, BufferedImage.TYPE_INT_ARGB);
+    final BufferedImage huge = new BufferedImage(2000, 400, BufferedImage.TYPE_INT_ARGB);
+
+    // when
+    final ImageIcon shown = new ImageIcon(TerritoryEffectsEditor.fitted(strip));
+    final ImageIcon shrunk = new ImageIcon(TerritoryEffectsEditor.fitted(huge));
+
+    // then
+    assertThat(shown.getIconWidth()).as("not squeezed into a small square").isEqualTo(357);
+    assertThat(shown.getIconHeight()).as("nor its height changed").isEqualTo(30);
+    assertThat(shrunk.getIconWidth()).as("a huge one keeps its shape").isEqualTo(300);
+    assertThat(shrunk.getIconHeight()).as("and leaves the header small").isEqualTo(60);
   }
 }

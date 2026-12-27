@@ -7,6 +7,7 @@ import games.strategy.triplea.EngineImageLoader;
 import games.strategy.triplea.ui.mapdata.MapData;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Desktop;
@@ -14,8 +15,11 @@ import java.awt.Dimension;
 import java.awt.FileDialog;
 import java.awt.FlowLayout;
 import java.awt.Frame;
+import java.awt.Graphics2D;
+import java.awt.Image;
 import java.awt.Point;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.awt.event.ActionEvent;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
@@ -26,6 +30,7 @@ import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.geom.Area;
+import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.URI;
@@ -103,6 +108,8 @@ public final class MapMakerWindow extends JFrame {
 
   @Serial private static final long serialVersionUID = 1L;
 
+  // the same on every theme: the task bar is not the editor's
+  private static final Color ICON_BLUE = new Color(0x2563EB);
   private static final int INSPECTOR_WIDTH = 340;
   private static final int INSPECTOR_MAX_WIDTH = 480;
   private static final int INSPECTOR_MIN_WIDTH = 300;
@@ -204,13 +211,15 @@ public final class MapMakerWindow extends JFrame {
 
   MapMakerWindow() {
     super("Eddie's Map Editor");
-    // TripleA's icon in all its sizes, so the title bar and the task bar each take a sharp one
+    // in all its sizes, so the title bar and the task bar each take a sharp one
     setIconImages(
         IntStream.of(16, 32, 48, 64, 128, 256)
             .mapToObj(
                 size ->
-                    EngineImageLoader.loadImage(
-                        "icons", "triplea_icon_" + size + "_" + size + ".png"))
+                    ownIcon(
+                        EngineImageLoader.loadImage(
+                            "icons", "triplea_icon_" + size + "_" + size + ".png"),
+                        size))
             .toList());
     setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
     addWindowListener(
@@ -234,6 +243,34 @@ public final class MapMakerWindow extends JFrame {
     newHeaderButtons();
     bindKeys();
     showStart();
+  }
+
+  /**
+   * The editor's icon: TripleA's with a blue disc at the lower right, a white pencil on it, so the
+   * editor and the game, open side by side, are told apart on the task bar.
+   */
+  static BufferedImage ownIcon(final Image tripleA, final int size) {
+    final BufferedImage icon = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = icon.createGraphics();
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    g.setRenderingHint(
+        RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+    g.drawImage(tripleA, 0, 0, size, size, null);
+    final double disc = size * 0.6;
+    final double at = size - disc;
+    final double rim = Math.max(1, size / 32.0);
+    g.setColor(Color.WHITE);
+    g.fill(new Ellipse2D.Double(at, at, disc, disc));
+    g.setColor(ICON_BLUE);
+    g.fill(new Ellipse2D.Double(at + rim, at + rim, disc - 2 * rim, disc - 2 * rim));
+    // the title bar's 16 px take the disc alone: a pencil that small is a smudge
+    if (size >= 32) {
+      g.setColor(Color.WHITE);
+      g.translate(at + disc * 0.22, at + disc * 0.22);
+      SvgIcon.of("pencil").ifPresent(pencil -> pencil.paint(g, disc * 0.56));
+    }
+    g.dispose();
+    return icon;
   }
 
   /** Starts the editor on its own, with TripleA's settings and look. */

@@ -7,8 +7,10 @@ import eddies.mapeditor.MapMakerWindow.Check;
 import eddies.mapeditor.MapMakerWindow.Pill;
 import eddies.mapeditor.MapMakerWindow.Primary;
 import eddies.mapeditor.Theme.Status;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
@@ -31,6 +33,27 @@ import org.junit.jupiter.api.Test;
 import org.triplea.map.data.elements.Game;
 
 final class MapMakerWindowTest {
+
+  @DisplayName("The editor's icon is TripleA's with a blue disc at the lower right")
+  @Test
+  void ownIconDiffersFromTripleAs() {
+    // given TripleA's icon, here all red
+    final BufferedImage tripleA = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
+    final Graphics2D g = tripleA.createGraphics();
+    g.setColor(Color.RED);
+    g.fillRect(0, 0, 64, 64);
+    g.dispose();
+
+    // when
+    final BufferedImage icon = MapMakerWindow.ownIcon(tripleA, 64);
+
+    // then
+    assertThat(new Color(icon.getRGB(8, 8))).as("TripleA's icon stays").isEqualTo(Color.RED);
+    final Color disc = new Color(icon.getRGB(56, 44));
+    assertThat(disc.getBlue())
+        .as("the disc that tells the editor from the game")
+        .isGreaterThan(disc.getRed());
+  }
 
   @DisplayName("The pill shows only with content: the problems known, or that Check found none")
   @Test

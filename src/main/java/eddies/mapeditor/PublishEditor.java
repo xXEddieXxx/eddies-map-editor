@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
@@ -39,6 +40,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.border.Border;
 import lombok.extern.slf4j.Slf4j;
@@ -119,6 +121,10 @@ final class PublishEditor implements Editor {
   private final CodeArea description = new CodeArea();
   private final GameNotesView preview = new GameNotesView();
   private final JLabel descriptionLength = Theme.newSecondaryLabel("");
+  // kept across the page's layouts: an address typed stays, a running upload keeps its button off
+  private final JTextField address = new JTextField(28);
+  private final JButton upload = new JButton("Upload");
+  private boolean git;
   private final JComponent descriptionPanes;
   // the description as its file has it: typed text that differs is still to be written
   private String writtenDescription = "";
@@ -157,6 +163,13 @@ final class PublishEditor implements Editor {
     for (final Id id : Id.values()) {
       rows.put(id, newRow(id));
     }
+    address.getAccessibleContext().setAccessibleName("Address of the map's repository");
+    address.setToolTipText("The address of the repository you created, as the browser shows it");
+    Theme.setSecondaryButtonStyle(upload);
+    upload.setToolTipText(
+        "Uploads the map's folder as it is saved, without backup files and Draw's layers. Git"
+            + " asks you to log in to GitHub the first time.");
+    upload.addActionListener(e -> root().ifPresent(root -> upload(root, address.getText().strip())));
     final JScrollPane scrolled = SwingComponents.newJScrollPane(form);
     scrolled.setMaximumSize(new Dimension(UIScale.scale(MAX_WIDTH), Integer.MAX_VALUE));
     // a box gives it its maximum width at most, from the left
@@ -212,6 +225,11 @@ final class PublishEditor implements Editor {
 
   @Override
   public void showing() {
+    // asked of Git when the tool opens, not at every step: each answer is a program run
+    git = git || MapGit.installed();
+    if (git && address.getText().isBlank()) {
+      root().flatMap(MapGit::remote).ifPresent(address::setText);
+    }
     // files may have changed in another tool or outside, eg a .bak of a save
     fill();
   }
@@ -914,10 +932,15 @@ final class PublishEditor implements Editor {
   // ---- the way to the players
 
   private void showUpload(final Path root) {
+    final String folder = folderName(root.getFileName().toString());
     form.section(
         "Upload",
-        "TripleA's maps are kept at GitHub. The editor does not upload: these are the steps of"
-            + " TripleA's guide, which shows each click.");
+        "TripleA's maps are kept at GitHub. "
+            + (git
+                ? "The editor uploads the map's folder there with the Git on this computer;"
+                    + " signing up and the repository are yours to make."
+                : "With Git installed the editor uploads the map's folder there; until then"
+                    + " these are the steps of TripleA's guide, which shows each click."));
     step(
         1,
         "Sign up at GitHub, where TripleA's maps are kept.",
@@ -925,32 +948,115 @@ final class PublishEditor implements Editor {
         "https://github.com/");
     step(
         2,
-        "Create a repository there, named like the map's folder: <b>"
-            + SearchList.escape(folderName(root.getFileName().toString()))
+        "Create a repository there, empty and named like the map's folder: <b>"
+            + SearchList.escape(folder)
             + "</b>.",
         "New repository",
         "https://github.com/new");
+    int next = 3;
+    if (git) {
+      address.putClientProperty(
+          "JTextField.placeholderText", "https://github.com/your-name/" + folder);
+      form.row(
+          leftAligned(
+              new JLabel(next++ + ". Upload the map's folder to it:"),
+              Box.createHorizontalStrut(Theme.GAP_S),
+              address,
+              Box.createHorizontalStrut(Theme.GAP_S),
+              upload));
+    } else {
+      step(
+          next++,
+          "Install Git, the program that uploads the folder, then open Publish again.",
+          "git-scm.com",
+          "https://git-scm.com/downloads");
+      step(
+          next++,
+          "Or upload the map's folder with Git GUI, without the .bak files; the guide shows how.",
+          "The guide",
+          GUIDE + "#5-use-git-gui-to-upload-your-map");
+    }
     step(
-        3,
-        "Install Git, the program that uploads the folder.",
-        "git-scm.com",
-        "https://git-scm.com/downloads");
-    step(
-        4,
-        "Upload the map's folder with Git GUI, without the .bak files; the guide shows how.",
-        "The guide",
-        GUIDE + "#5-use-git-gui-to-upload-your-map");
-    step(
-        5,
+        next++,
         "Ask for your map to be added to TripleA's maps: a new issue, <i>Map Registration</i>.",
         "New issue",
         "https://github.com/triplea-game/triplea/issues/new/choose");
     step(
-        6,
-        "Later updates go into your map's repository at triplea-maps; players are then told that"
-            + " their map is out of date.",
+        next,
+        "Later updates go into your map's repository at triplea-maps"
+            + (git ? ": Raise the version, then Upload to its address" : "")
+            + "; players are then told that their map is out of date.",
         "triplea-maps",
         "https://github.com/triplea-maps");
+  }
+
+  /**
+   * Uploads in the background what is saved, once the map maker agreed: it leaves the computer.
+   * What Git says when it fails is shown as it is.
+   */
+  private void upload(final Path root, final String to) {
+    if (to.isEmpty()) {
+      Dialogs.toast(page, "! Paste the address of your repository first");
+      return;
+    }
+    commit();
+    if (project.hasUnsavedChanges()) {
+      Dialogs.toast(page, "! Save the map first: the upload takes the files as they are saved");
+      return;
+    }
+    if (!Dialogs.confirm(
+        page,
+        "Upload the map",
+        "The map's folder goes to " + to + " as it is saved, without backup files and"
+            + " Draw's layers.\nEveryone can see what is in a public repository."
+            + MapGit.remote(root)
+                .filter(before -> !before.equals(to))
+                .map(before -> "\nThe folder uploaded to " + before + " until now.")
+                .orElse(""),
+        "Upload")) {
+      return;
+    }
+    final String message = uploadMessage(version.getText());
+    upload.setEnabled(false);
+    upload.setText("Uploading…");
+    new SwingWorker<Optional<String>, Void>() {
+      @Override
+      protected Optional<String> doInBackground() {
+        try {
+          MapGit.upload(root, to, message);
+          return Optional.empty();
+        } catch (final IOException e) {
+          log.info("Git did not upload the map", e);
+          return Optional.of(e.getMessage());
+        }
+      }
+
+      @Override
+      protected void done() {
+        upload.setEnabled(true);
+        upload.setText("Upload");
+        Optional<String> failed;
+        try {
+          failed = get();
+        } catch (final InterruptedException | ExecutionException e) {
+          failed = Optional.of(Optional.ofNullable(e.getCause()).orElse(e).toString());
+        }
+        failed.ifPresentOrElse(
+            why -> Dialogs.warn(page, "Upload", "Git could not upload the map.\n" + lastLines(why)),
+            () -> Dialogs.toast(page, "✓ Uploaded to " + to));
+      }
+    }.execute();
+  }
+
+  /** The upload's name in the repository's history: the version it brings. */
+  static String uploadMessage(final String version) {
+    return version.isBlank() ? "Map update" : "Version " + version.strip();
+  }
+
+  // the end is where git says what went wrong; the lines before are its progress
+  private static String lastLines(final String said) {
+    final List<String> lines = said.lines().toList();
+    return String.join("\n", lines.subList(Math.max(0, lines.size() - 8), lines.size()));
   }
 
   private void step(final int number, final String text, final String link, final String url) {

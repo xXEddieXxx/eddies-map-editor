@@ -2,6 +2,7 @@ package eddies.mapeditor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import eddies.mapeditor.MapChecks.Problem;
 import eddies.mapeditor.MapFolder.MapDetails;
@@ -302,6 +303,69 @@ final class PublishTest {
 
   // ---- the tool
 
+  @DisplayName("Publish offers Upload with the address of the last upload, named by the version")
+  @Test
+  void offersUpload() throws Exception {
+    assumeTrue(MapGit.installed(), "needs git");
+    // given a map uploaded once
+    final MapProject project = givenSavedMap();
+    MapGit.git(maps, "init", "--bare", "remote.git");
+    final String address = maps.resolve("remote.git").toString();
+    MapGit.upload(givenRoot(), address, PublishEditor.uploadMessage("1"));
+
+    // when
+    final PublishEditor publish = new PublishEditor(project, () -> {}, () -> {});
+    publish.showing();
+
+    // then
+    assertThat(givenAll(publish.page(), JTextField.class).map(JTextField::getText))
+        .as("the address is filled in for the update")
+        .contains(address);
+    assertThat(givenAll(publish.page(), JButton.class).map(JButton::getText))
+        .as("the step that uploads")
+        .contains("Upload");
+    assertThat(MapGit.git(maps.resolve("remote.git"), "log", "--format=%s").strip())
+        .as("the upload is named by the map's version")
+        .isEqualTo("Version 1");
+    assertThat(PublishEditor.uploadMessage(" ")).as("no version yet").isEqualTo("Map update");
+  }
+
+  @DisplayName("Upload takes nothing while the map has unsaved changes, nor without an address")
+  @Test
+  void uploadsOnlyWhatIsSaved() throws Exception {
+    assumeTrue(MapGit.installed(), "needs git");
+    // given a saved map with a step not saved, and a repository to upload to
+    final MapProject project = givenSavedMap();
+    MapGit.git(maps, "init", "--bare", "remote.git");
+    final PublishEditor publish = new PublishEditor(project, () -> {}, () -> {});
+    publish.showing();
+    final JButton upload =
+        givenAll(publish.page(), JButton.class)
+            .filter(button -> button.getText().equals("Upload"))
+            .findFirst()
+            .orElseThrow();
+    final JTextField address =
+        givenAll(publish.page(), JTextField.class)
+            .filter(
+                field ->
+                    "Address of the map's repository"
+                        .equals(field.getAccessibleContext().getAccessibleName()))
+            .findFirst()
+            .orElseThrow();
+
+    // when
+    upload.doClick();
+    address.setText(maps.resolve("remote.git").toString());
+    project.addNation("Green");
+    upload.doClick();
+
+    // then
+    assertThat(Files.exists(givenRoot().resolve(".git")))
+        .as("neither click started Git in the map's folder")
+        .isFalse();
+    assertThat(address.getText()).as("the address typed stays").contains("remote.git");
+  }
+
   @DisplayName("The Publish tool writes name, version and description at once, with .bak")
   @Test
   void writesFromTheTool() throws Exception {
@@ -390,7 +454,10 @@ final class PublishTest {
     Files.writeString(preview, "drawn by hand");
     SwingUtilities.invokeAndWait(publish[0]::showing);
     givenButtonClicked(publish[0], "Create again", "Create again");
-    for (int i = 0; i < 200 && Files.size(preview) != firstBytes.length; i++) {
+    // while the new picture replaces the old, there is for a moment none
+    for (int i = 0;
+        i < 200 && (!Files.exists(preview) || preview.toFile().length() != firstBytes.length);
+        i++) {
       Thread.sleep(50);
     }
 
