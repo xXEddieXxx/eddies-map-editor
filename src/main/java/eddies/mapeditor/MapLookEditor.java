@@ -1,23 +1,37 @@
 package eddies.mapeditor;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.util.UIScale;
+import eddies.mapeditor.MakerIcon.Glyph;
+import eddies.mapeditor.MarkerPictures.Sign;
+import eddies.mapeditor.ReliefMaker.Touch;
 import games.strategy.triplea.Constants;
 import games.strategy.triplea.ui.mapdata.MapData;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Graphics;
-import java.awt.GridLayout;
 import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.GridLayout;
+import java.awt.Image;
+import java.awt.Insets;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.geom.Line2D;
+import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -28,13 +42,15 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
-import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
 import javax.swing.Icon;
 import javax.swing.ImageIcon;
@@ -45,18 +61,18 @@ import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JProgressBar;
 import javax.swing.JRadioButton;
 import javax.swing.JSlider;
 import javax.swing.JSpinner;
 import javax.swing.ListCellRenderer;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.map.data.elements.Game;
 import org.triplea.swing.SwingComponents;
-import eddies.mapeditor.MakerIcon.Glyph;
-import eddies.mapeditor.ReliefMaker.Touch;
 
 /**
  * How the game draws the map, as map.properties sets it: the size of the units, whether the map
@@ -66,8 +82,9 @@ import eddies.mapeditor.ReliefMaker.Touch;
 @Slf4j
 final class MapLookEditor implements Editor {
   private static final int TEXT_WIDTH = 400;
-  // the page's width at most, so the cards do not stretch over a wide window
-  private static final int MAX_WIDTH = 1040;
+  // a card's least width: the widest row, six dice side by side, fits
+  private static final int CARD_WIDTH = 440;
+  private static final int DICE_PER_BLOCK = 6;
   private static final Dimension PREVIEW = new Dimension(480, 320);
   private static final int SWATCH = 20;
   // TripleA draws land without owner in the color of a nation named Neutral
@@ -100,7 +117,7 @@ final class MapLookEditor implements Editor {
   private final Runnable goToTerritories;
   private final Runnable paintTextures;
   private final Form form = new Form(TEXT_WIDTH);
-  // the four sections, two side by side when wide enough
+  // the cards, in three groups
   private final Form cards = new Form(TEXT_WIDTH);
   private final JPanel page = new JPanel(new BorderLayout());
   // while the form is filled from the map, its fields tell no changes
@@ -132,13 +149,8 @@ final class MapLookEditor implements Editor {
     this.goToTerritories = goToTerritories;
     this.paintTextures = paintTextures;
     cards.setBorder(BorderFactory.createEmptyBorder());
-    final JComponent scrolled = SwingComponents.newJScrollPane(form);
-    scrolled.setMaximumSize(new Dimension(UIScale.scale(MAX_WIDTH), Integer.MAX_VALUE));
-    // a box gives it its maximum width at most, from the left
-    final JPanel capped = new JPanel();
-    capped.setLayout(new BoxLayout(capped, BoxLayout.X_AXIS));
-    capped.add(scrolled);
-    page.add(capped, BorderLayout.CENTER);
+    // the whole width: the cards take as many columns as fit
+    page.add(SwingComponents.newJScrollPane(form), BorderLayout.CENTER);
     project.onChange(Panels.whenShown(page, this::fill));
     fill();
   }
@@ -192,26 +204,615 @@ final class MapLookEditor implements Editor {
     try {
       form.clear();
       cards.clear();
-      cards.columns();
+      // what the game draws first, then the pictures a map brings, then the rarer settings
+      cards.cards("What the game draws", CARD_WIDTH);
       onTheMap();
       units();
       relief();
       scrolling();
+      cards.cards("The map's own pictures", CARD_WIDTH);
+      puLook(cards);
+      pictures(cards);
+      cards.cards("Beside the map", CARD_WIDTH);
+      cards.section("Small map");
+      smallMap(cards);
+      cards.section("Exported map picture");
+      screenshot(cards);
       cards.end();
       form.row(cards);
-      form.more("look.smallMap", "Small map (5)", this::smallMap);
-      form.more("look.title", "Exported map picture (4)", this::screenshot);
-      form.more(
-          "look.pointer",
-          "Mouse pointer (2)",
-          f -> {
-            f.number("Point left", tipped(number(MapData.PROPERTY_MAP_CURSOR_HOTSPOT_X, 0, 256)));
-            f.number("Point down", tipped(number(MapData.PROPERTY_MAP_CURSOR_HOTSPOT_Y, 0, 256)));
-          });
       form.end();
     } finally {
       filling = false;
     }
+  }
+
+  /**
+   * The pictures of the PU values the game's territories have, each to choose, and Make pictures…
+   * for all at once.
+   */
+  private void puLook(final Form f) {
+    f.section(
+        "PU look",
+        "The game draws a territory's PUs as a plain number, or as the picture the map has for"
+            + " the value (PUs/3.png for 3 PUs).");
+    final Optional<Path> folder = project.getFiles().folder();
+    if (folder.isEmpty()) {
+      f.note("Save the map first: the pictures go into its folder.");
+      return;
+    }
+    final List<Integer> values = puValues();
+    if (values.isEmpty()) {
+      f.note("No territory gives PUs yet: set them in Territories.");
+      return;
+    }
+    final JButton make = new JButton("Make pictures…");
+    Theme.setSecondaryButtonStyle(make);
+    make.setToolTipText("Draws a picture for every value: a coin, a box or the number alone");
+    make.addActionListener(e -> makePuPictures(folder.get(), values));
+    f.row(fitting(make));
+    f.row(
+        pictureTable(
+            values.stream()
+                .map(
+                    value ->
+                        new Slot(
+                            value + (value == 1 ? " PU" : " PUs"),
+                            folder.get().resolve(PuPictures.FOLDER).resolve(value + ".png")))
+                .toList(),
+            3));
+  }
+
+  /** The values of the game's territories, each once, smallest first: those the game looks for. */
+  private List<Integer> puValues() {
+    return MapFolder.picturesFor(PuPictures.FOLDER, project.game()).stream()
+        .map(file -> Integer.valueOf(file.substring(0, file.indexOf('.'))))
+        .toList();
+  }
+
+  private void makePuPictures(final Path folder, final List<Integer> values) {
+    final PuPictures.Style[] style = {PuPictures.Style.FIRST};
+    final JPanel preview = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
+    final Runnable show =
+        () -> {
+          preview.removeAll();
+          values.stream()
+              .limit(8)
+              .forEach(v -> preview.add(new JLabel(new ImageIcon(PuPictures.draw(style[0], v)))));
+          preview.revalidate();
+          preview.repaint();
+        };
+    final JComboBox<PuPictures.Kind> kind = new JComboBox<>(PuPictures.Kind.values());
+    kind.addActionListener(
+        e -> {
+          style[0] =
+              new PuPictures.Style(
+                  (PuPictures.Kind) kind.getSelectedItem(),
+                  style[0].fill(),
+                  style[0].number(),
+                  style[0].size());
+          show.run();
+        });
+    final JSpinner size = new JSpinner(new SpinnerNumberModel(style[0].size(), 12, 96, 2));
+    size.addChangeListener(
+        e -> {
+          style[0] =
+              new PuPictures.Style(
+                  style[0].kind(), style[0].fill(), style[0].number(), (Integer) size.getValue());
+          show.run();
+        });
+    final Form fields = new Form(360);
+    fields.field("Shape", kind);
+    fields.field(
+        "Its colour",
+        colorChoice(
+            "the shape's colour",
+            style[0].fill(),
+            c -> {
+              style[0] =
+                  new PuPictures.Style(style[0].kind(), c, style[0].number(), style[0].size());
+              show.run();
+            }));
+    fields.field(
+        "The number's colour",
+        colorChoice(
+            "the number's colour",
+            style[0].number(),
+            c -> {
+              style[0] =
+                  new PuPictures.Style(style[0].kind(), style[0].fill(), c, style[0].size());
+              show.run();
+            }));
+    fields.number("Size in pixels", size);
+    fields.row(preview);
+    fields.note("Pictures there are replaced; the first version of each is kept as a backup.");
+    fields.end();
+    show.run();
+    if (!Dialogs.ask(page, "Make PU pictures", fields, "Make")) {
+      return;
+    }
+    try {
+      PuPictures.write(folder, style[0], values);
+      Dialogs.toast(
+          page,
+          "✓ " + values.size() + (values.size() == 1 ? " PU picture" : " PU pictures")
+              + " made, in PUs/");
+    } catch (final IOException e) {
+      Dialogs.warn(page, "PU pictures", "Could not write them.\n" + e.getMessage());
+    }
+    project.showAgain();
+  }
+
+  /** A swatch with Change…, telling the color chosen. */
+  private JPanel colorChoice(final String what, final Color first, final Consumer<Color> chosen) {
+    final Color[] shown = {first};
+    final JLabel swatch = new JLabel(swatchOf(first));
+    final JButton change = new JButton("Change…");
+    Theme.setSecondaryButtonStyle(change);
+    change.setToolTipText("Another colour for " + what);
+    change.getAccessibleContext().setAccessibleName("Change " + what);
+    change.addActionListener(
+        e -> {
+          final JColorChooser chooser = new JColorChooser(shown[0]);
+          if (Dialogs.ask(change, "Choose a colour", chooser, "Choose")) {
+            shown[0] = chooser.getColor();
+            swatch.setIcon(swatchOf(shown[0]));
+            chosen.accept(shown[0]);
+          }
+        });
+    return fitting(swatch, change);
+  }
+
+  /**
+   * The other elements a map can show with pictures of its own, by what they are instead of by
+   * their folders and file names; the least for each is to choose a picture file.
+   */
+  private void pictures(final Form f) {
+    f.section(
+        "Markers and mouse pointer",
+        "Where the map has a picture for one of these, the game shows it in place of its own.");
+    final Optional<Path> folder = project.getFiles().folder();
+    if (folder.isEmpty()) {
+      f.note("Save the map first: the pictures go into its folder.");
+      pointer(f);
+      return;
+    }
+    final Path misc = folder.get().resolve("misc");
+    f.row(
+        pictureTable(
+            List.of(
+                new Slot("Victory city", misc.resolve("vc.png"), Sign.STAR, GOLD, 32),
+                new Slot("Blockade zone", misc.resolve("blockade.png"), Sign.BARRED, SIGN_RED, 32),
+                new Slot(
+                    "Cannot withdraw",
+                    misc.resolve("non-withdrawable.png"),
+                    Sign.CROSS,
+                    SIGN_RED,
+                    32),
+                new Slot(
+                    "Cannot withdraw, small",
+                    misc.resolve("non-withdrawable_small.png"),
+                    Sign.CROSS,
+                    SIGN_RED,
+                    16),
+                new Slot("Mouse pointer", misc.resolve("cursor.gif"), Sign.ARROW, Color.WHITE, 32),
+                new Slot("Error sign", misc.resolve("error.gif"), Sign.ERROR, SIGN_RED, 24),
+                new Slot("Warning sign", misc.resolve("warning.gif"), Sign.WARNING, GOLD, 24)),
+            2));
+    pointer(f);
+    f.section("Dice in battles", "A picture for each side: as thrown, as a hit and ignored.");
+    // a line per side: thrown, a hit, ignored
+    final List<Slot> dice =
+        MapFolder.picturesFor("dice", project.game()).stream()
+            .map(
+                file -> {
+                  final String side = file.substring(0, file.indexOf('.')).replace("_", ", ");
+                  return new Slot(
+                      side.contains(",") ? side.replace("hit", "a hit") : side + ", thrown",
+                      folder.get().resolve("dice").resolve(file));
+                })
+            .toList();
+    final JButton makeDice = new JButton("Make dice…");
+    Theme.setSecondaryButtonStyle(makeDice);
+    makeDice.setToolTipText("Draws every side: as thrown, as a hit and ignored, in your colours");
+    makeDice.addActionListener(e -> makeDice(dice));
+    makeDice.setEnabled(!dice.isEmpty());
+    f.row(fitting(makeDice));
+    f.row(diceTable(dice));
+    f.section(
+        "Territory names as pictures",
+        "A picture drawn in place of a territory's name, eg in a lettering of its own.");
+    final List<String> territories = MapXml.territories(project.game());
+    // the file the game looks for, territory by territory
+    final List<String> files = MapFolder.picturesFor("territoryNames", project.game());
+    final Path names = folder.get().resolve("territoryNames");
+    final long there = files.stream().filter(namesIn(names)::contains).count();
+    final List<Slot> nameSlots = nameSlots(names, territories, files);
+    final JButton choose = new JButton("Choose for a territory…");
+    Theme.setSecondaryButtonStyle(choose);
+    choose.setToolTipText("A picture drawn in place of the territory's name");
+    choose.addActionListener(
+        e ->
+            Dialogs.pick(
+                    page,
+                    "A territory's name as a picture",
+                    "The picture is drawn in place of its name.",
+                    territories,
+                    t -> t,
+                    "Choose picture…")
+                .ifPresent(
+                    t ->
+                        nameSlots.stream()
+                            .filter(slot -> slot.what().equals(t))
+                            .findFirst()
+                            .ifPresentOrElse(
+                                slot -> choosePicture(slot.file()),
+                                () ->
+                                    Dialogs.toast(
+                                        page, "! " + t + " cannot be a file's name"))));
+    final JButton makeNames = new JButton("Make for all…");
+    Theme.setSecondaryButtonStyle(makeNames);
+    makeNames.setToolTipText("Draws every territory's name as a picture, in your colour and size");
+    makeNames.addActionListener(e -> makeNames(nameSlots, territories.size()));
+    if (nameSlots.isEmpty()) {
+      choose.setEnabled(false);
+      makeNames.setEnabled(false);
+      makeNames.setToolTipText("The map has no territories yet");
+    }
+    f.row(
+        fitting(
+            Theme.newSecondaryLabel(there + " of " + territories.size() + " have one"),
+            choose,
+            makeNames));
+  }
+
+  private void makeDice(final List<Slot> dice) {
+    final Color[] colors = {Color.WHITE, SIGN_RED, new Color(0x9E9E9E)};
+    final int[] size = {MarkerPictures.DIE_SIZE, 16, 64};
+    make(
+        "Make dice",
+        List.of("Thrown", "A hit", "Ignored"),
+        colors,
+        size,
+        dice,
+        slot -> MarkerPictures.dieOf(slot.file().getFileName().toString(), colors, size[0]),
+        dice.stream().limit(9).toList());
+  }
+
+  /**
+   * A slot for each territory whose name picture is a file of the folder: a name with a character
+   * a file cannot have, or one that leads out of the folder, eg in a map from elsewhere, has none.
+   *
+   * @param files the file the game looks for, territory by territory
+   */
+  static List<Slot> nameSlots(
+      final Path folder, final List<String> territories, final List<String> files) {
+    final List<Slot> slots = new ArrayList<>();
+    for (int i = 0; i < files.size(); i++) {
+      try {
+        final Path file = folder.resolve(files.get(i)).normalize();
+        if (folder.normalize().equals(file.getParent())) {
+          slots.add(new Slot(territories.get(i), file));
+        }
+      } catch (final InvalidPathException e) {
+        // no file of that name on this computer
+      }
+    }
+    return List.copyOf(slots);
+  }
+
+  private void makeNames(final List<Slot> names, final int territories) {
+    final int leftOut = territories - names.size();
+    final Color[] colors = {new Color(0x202020)};
+    final int[] size = {14, 8, 72};
+    make(
+        "Make name pictures"
+            + (leftOut == 0 ? "" : " (" + leftOut + " left out: no file can have the name)"),
+        List.of("Colour"),
+        colors,
+        size,
+        names,
+        slot -> MarkerPictures.name(slot.what(), colors[0], size[0]),
+        names.stream().limit(3).toList());
+  }
+
+  private void makeSign(final Slot slot) {
+    final Color[] colors = {slot.color()};
+    final int[] size = {slot.size(), 12, 96};
+    make(
+        "Make: " + slot.what(),
+        List.of("Colour"),
+        colors,
+        size,
+        List.of(slot),
+        s -> MarkerPictures.sign(slot.sign().orElseThrow(), colors[0], size[0]),
+        List.of(slot));
+  }
+
+  /**
+   * Asks for the colors and the size with a preview, then writes each slot's picture; one there
+   * keeps its first version as a backup.
+   *
+   * @param colors the colors to start with, changed as chosen
+   * @param size the size to start with, changed as chosen, its least and its most
+   */
+  private void make(
+      final String title,
+      final List<String> colorNames,
+      final Color[] colors,
+      final int[] size,
+      final List<Slot> slots,
+      final Function<Slot, BufferedImage> drawn,
+      final List<Slot> previewed) {
+    final JPanel preview = new JPanel(new FlowLayout(FlowLayout.LEFT, Theme.GAP_S, 0));
+    final Runnable show =
+        () -> {
+          preview.removeAll();
+          previewed.forEach(slot -> preview.add(new JLabel(new ImageIcon(drawn.apply(slot)))));
+          preview.revalidate();
+          preview.repaint();
+        };
+    final Form fields = new Form(360);
+    for (int i = 0; i < colors.length; i++) {
+      final int which = i;
+      fields.field(
+          colorNames.get(i),
+          colorChoice(
+              "the colour: " + colorNames.get(i),
+              colors[i],
+              c -> {
+                colors[which] = c;
+                show.run();
+              }));
+    }
+    final JSpinner pixels = new JSpinner(new SpinnerNumberModel(size[0], size[1], size[2], 1));
+    pixels.addChangeListener(
+        e -> {
+          size[0] = (Integer) pixels.getValue();
+          show.run();
+        });
+    fields.number("Size in pixels", pixels);
+    fields.row(preview);
+    fields.note(
+        slots.size() == 1
+            ? "A picture there is replaced; its first version is kept as a backup."
+            : slots.size()
+                + " pictures. Those there are replaced; the first version of each is kept as a"
+                + " backup.");
+    fields.end();
+    show.run();
+    if (!Dialogs.ask(page, title, fields, "Make")) {
+      return;
+    }
+    try {
+      write(slots, drawn);
+      Dialogs.toast(
+          page,
+          "✓ "
+              + (slots.size() == 1 ? "Picture" : slots.size() + " pictures")
+              + " made, in "
+              + slots.getFirst().file().getParent().getFileName()
+              + "/");
+    } catch (final IOException e) {
+      Dialogs.warn(page, title, "Could not write them.\n" + e.getMessage());
+    }
+    project.showAgain();
+  }
+
+  /** Each slot's picture written as its file; one there keeps its first version as a backup. */
+  static void write(final List<Slot> slots, final Function<Slot, BufferedImage> drawn)
+      throws IOException {
+    for (final Slot slot : slots) {
+      MapFolder.writePicture(drawn.apply(slot), slot.file());
+    }
+  }
+
+  private void pointer(final Form f) {
+    f.number("Pointer: point left", tipped(number(MapData.PROPERTY_MAP_CURSOR_HOTSPOT_X, 0, 256)));
+    f.number("Pointer: point down", tipped(number(MapData.PROPERTY_MAP_CURSOR_HOTSPOT_Y, 0, 256)));
+  }
+
+  // listed once: asking the disk for each territory's file is slow on a map of thousands
+  private static Set<String> namesIn(final Path folder) {
+    try (Stream<Path> files = Files.list(folder)) {
+      return files.map(file -> file.getFileName().toString()).collect(Collectors.toSet());
+    } catch (final IOException e) {
+      // no such folder yet
+      return Set.of();
+    }
+  }
+
+  /**
+   * An element whose picture a map can bring, and the file the game looks for.
+   *
+   * @param sign what Make… draws for it; without, it has no maker of its own
+   * @param color the color and
+   * @param size the size Make… starts with
+   */
+  record Slot(String what, Path file, Optional<Sign> sign, Color color, int size) {
+    Slot(final String what, final Path file) {
+      this(what, file, Optional.empty(), Color.BLACK, 0);
+    }
+
+    Slot(
+        final String what,
+        final Path file,
+        final Sign sign,
+        final Color color,
+        final int size) {
+      this(what, file, Optional.of(sign), color, size);
+    }
+  }
+
+  private static final Color GOLD = new Color(0xE8C24A);
+  private static final Color SIGN_RED = new Color(0xC62828);
+
+  /**
+   * The slots as tiles with their names beside them, so many to a line: calmer than a line of
+   * buttons for each.
+   */
+  private JPanel pictureTable(final List<Slot> slots, final int perLine) {
+    final JPanel table = new JPanel(new GridBagLayout());
+    table.setOpaque(false);
+    for (int i = 0; i < slots.size(); i++) {
+      final GridBagConstraints at = new GridBagConstraints();
+      at.gridy = i / perLine;
+      at.anchor = GridBagConstraints.LINE_START;
+      at.insets = new Insets(Theme.GAP_XS, 0, 0, Theme.GAP_S);
+      table.add(tile(slots.get(i)), at);
+      at.insets = new Insets(Theme.GAP_XS, 0, 0, Theme.GAP_XL);
+      table.add(new JLabel(slots.get(i).what()), at);
+    }
+    // a column that takes what is left, so the table stays at the left
+    final GridBagConstraints rest = new GridBagConstraints();
+    rest.gridy = 0;
+    rest.weightx = 1;
+    table.add(Box.createGlue(), rest);
+    return table;
+  }
+
+  /**
+   * The slot as a square button: the map's picture, or a dashed square with a plus where the game
+   * draws its own. A click chooses a picture; a slot with a maker asks which, Choose… or Make….
+   */
+  private JButton tile(final Slot slot) {
+    final Optional<ImageIcon> picture = FilesEditor.thumbnail(slot.file());
+    final JButton tile = new JButton(new TileIcon(picture.map(ImageIcon::getImage)));
+    tile.putClientProperty(
+        FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON);
+    tile.setMargin(new Insets(2, 2, 2, 2));
+    tile.getAccessibleContext().setAccessibleName("Choose the picture of " + slot.what());
+    tile.setToolTipText(
+        slot.what()
+            + ": "
+            + (picture.isPresent() ? "the map's picture, " : "the game's own. The map's would be ")
+            + slot.file().getParent().getFileName()
+            + "/"
+            + slot.file().getFileName()
+            + ". Click to change it");
+    if (slot.sign().isEmpty()) {
+      tile.addActionListener(e -> choosePicture(slot.file()));
+      return tile;
+    }
+    final JPopupMenu menu = new JPopupMenu();
+    menu.add("Choose a picture…").addActionListener(e -> choosePicture(slot.file()));
+    menu.add("Make a simple one…").addActionListener(e -> makeSign(slot));
+    tile.setComponentPopupMenu(menu);
+    tile.addActionListener(e -> menu.show(tile, 0, tile.getHeight()));
+    return tile;
+  }
+
+  /** A tile's face: the picture in the middle of a square, or the square dashed with a plus. */
+  private record TileIcon(Optional<Image> picture) implements Icon {
+    private static final int SIZE = 40;
+
+    @Override
+    public void paintIcon(final Component on, final Graphics g, final int x, final int y) {
+      final Graphics2D g2 = (Graphics2D) g.create();
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+      final int size = getIconWidth();
+      final RoundRectangle2D square =
+          new RoundRectangle2D.Double(x + 0.5, y + 0.5, size - 1, size - 1, 8, 8);
+      if (picture.isPresent()) {
+        g2.setColor(Theme.getSeparatorColor());
+        g2.draw(square);
+        final Image shown = picture.get();
+        g2.drawImage(
+            shown,
+            x + (size - shown.getWidth(null)) / 2,
+            y + (size - shown.getHeight(null)) / 2,
+            null);
+      } else {
+        g2.setColor(Theme.getSecondaryTextColor());
+        g2.setStroke(
+            new BasicStroke(
+                1, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 1, new float[] {3, 3}, 0));
+        g2.draw(square);
+        g2.setStroke(new BasicStroke(1.5f));
+        final double middle = size / 2.0;
+        g2.draw(new Line2D.Double(x + middle - 5, y + middle, x + middle + 5, y + middle));
+        g2.draw(new Line2D.Double(x + middle, y + middle - 5, x + middle, y + middle + 5));
+      }
+      g2.dispose();
+    }
+
+    @Override
+    public int getIconWidth() {
+      return UIScale.scale(SIZE);
+    }
+
+    @Override
+    public int getIconHeight() {
+      return UIScale.scale(SIZE);
+    }
+  }
+
+  /**
+   * A line each for thrown, a hit and ignored, a tile per side: the dice as they lie. Six sides to
+   * a block, so the dice of a game with more, eg 12, stay inside the card.
+   */
+  private JPanel diceTable(final List<Slot> slots) {
+    final JPanel table = new JPanel(new GridBagLayout());
+    table.setOpaque(false);
+    final List<String> lines = List.of("Thrown", "A hit", "Ignored");
+    final int sides = slots.size() / lines.size();
+    final GridBagConstraints at = new GridBagConstraints();
+    at.insets = new Insets(Theme.GAP_XS, 0, 0, Theme.GAP_S);
+    for (int first = 0; first < sides; first += DICE_PER_BLOCK) {
+      final int top = first / DICE_PER_BLOCK * (lines.size() + 1);
+      final int end = Math.min(sides, first + DICE_PER_BLOCK);
+      // the sides' numbers above their tiles
+      at.gridy = top;
+      at.anchor = GridBagConstraints.CENTER;
+      for (int side = first; side < end; side++) {
+        at.gridx = 1 + side - first;
+        table.add(Theme.newSecondaryLabel(String.valueOf(side + 1)), at);
+      }
+      at.anchor = GridBagConstraints.LINE_START;
+      for (int line = 0; line < lines.size(); line++) {
+        at.gridy = top + 1 + line;
+        at.gridx = 0;
+        table.add(Theme.newSecondaryLabel(lines.get(line)), at);
+        // the slots come side by side: thrown, a hit, ignored
+        for (int side = first; side < end; side++) {
+          at.gridx = 1 + side - first;
+          table.add(tile(slots.get(side * lines.size() + line)), at);
+        }
+      }
+    }
+    at.gridx = DICE_PER_BLOCK + 1;
+    // a column that takes what is left, so the table stays at the left
+    at.gridy = 0;
+    at.weightx = 1;
+    table.add(Box.createGlue(), at);
+    return table;
+  }
+
+  /** Writes the picture chosen as the file; the one there before keeps its first version. */
+  private void choosePicture(final Path file) {
+    final Optional<Path> chosen =
+        MapMakerWindow.chooseFileToOpen(
+            page,
+            "Choose a picture",
+            MapFolder.chooserStart(
+                project.getFiles().folder(), file.getParent().getFileName().toString()),
+            "png",
+            "gif",
+            "jpg");
+    if (chosen.isEmpty()) {
+      return;
+    }
+    try {
+      MapFolder.importPicture(chosen.get(), file);
+    } catch (final IOException e) {
+      Dialogs.warn(
+          page,
+          "Picture",
+          "Could not take " + chosen.get().getFileName() + ".\n" + e.getMessage());
+      return;
+    }
+    // the map and this page show it
+    project.showAgain();
   }
 
   private void onTheMap() {
@@ -685,7 +1286,7 @@ final class MapLookEditor implements Editor {
             + " sea and on the coasts. A save leaves a small map that is there as it is.");
     update.setEnabled(project.getFolder().isPresent());
     update.addActionListener(e -> updateSmallMap());
-    f.row(update);
+    f.row(fitting(update));
   }
 
   /**

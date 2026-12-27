@@ -784,7 +784,7 @@ final class FilesEditor implements Editor {
   }
 
   /** The picture shrunk to fit a row, empty when it does not read. */
-  private static Optional<ImageIcon> thumbnail(final Path file) {
+  static Optional<ImageIcon> thumbnail(final Path file) {
     try {
       final BufferedImage picture = ImageIO.read(file.toFile());
       if (picture == null) {

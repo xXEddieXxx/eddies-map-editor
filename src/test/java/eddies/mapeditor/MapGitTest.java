@@ -75,6 +75,110 @@ final class MapGitTest {
         .containsExactly("Version 2", "Version 1");
   }
 
+  @DisplayName(
+      "Get the newest brings what another folder uploaded; the state tells the last upload")
+  @Test
+  void downloadsWhatAnotherUploaded() throws IOException {
+    // given a map uploaded, cloned elsewhere, and changed and uploaded from there
+    final Path repository = givenRepository();
+    final Path map = givenMap();
+    MapGit.upload(map, repository.toString(), "Version 1");
+    MapGit.git(folder, "clone", repository.toString(), "elsewhere");
+    final Path elsewhere = folder.resolve("elsewhere");
+    final boolean nothingNew = MapGit.download(map);
+    Files.writeString(elsewhere.resolve("map.yml"), "map_name: My map\nversion: 2\n");
+    MapGit.upload(elsewhere, repository.toString(), "Version 2");
+    Files.writeString(map.resolve("notes.txt"), "mine, not uploaded");
+
+    // when
+    final boolean changed = MapGit.download(map);
+
+    // then
+    assertThat(nothingNew).as("nothing new the first time").isFalse();
+    assertThat(changed).as("the other folder's upload came").isTrue();
+    assertThat(map.resolve("map.yml")).content().contains("version: 2");
+    assertThat(map.resolve("notes.txt")).as("a file of one's own stays").exists();
+    assertThat(map.resolve("map.yml.bak")).as("the backups stay").exists();
+    assertThat(MapGit.state(map))
+        .as("the last upload, and the file not uploaded yet")
+        .hasValueSatisfying(
+            state -> assertThat(state).startsWith("Version 2, ").endsWith("1 file changed since."));
+    assertThat(MapGit.state(folder)).as("a folder never uploaded").isEmpty();
+  }
+
+  @DisplayName("Get the newest changes nothing where both sides changed the same file")
+  @Test
+  void downloadRefusesWhatWouldBeLost() throws IOException {
+    // given the same file changed here, not uploaded, and elsewhere, uploaded
+    final Path repository = givenRepository();
+    final Path map = givenMap();
+    MapGit.upload(map, repository.toString(), "Version 1");
+    MapGit.git(folder, "clone", repository.toString(), "elsewhere");
+    final Path elsewhere = folder.resolve("elsewhere");
+    Files.writeString(elsewhere.resolve("map.yml"), "map_name: Theirs\n");
+    MapGit.upload(elsewhere, repository.toString(), "Theirs");
+    Files.writeString(map.resolve("map.yml"), "map_name: Mine\n");
+
+    // when, then
+    assertThatThrownBy(() -> MapGit.download(map)).isInstanceOf(IOException.class);
+    assertThat(map.resolve("map.yml")).as("mine stays").hasContent("map_name: Mine\n");
+    assertThatThrownBy(() -> MapGit.download(givenPlainFolder()))
+        .as("a folder never uploaded")
+        .hasMessageContaining("upload it first");
+  }
+
+  @DisplayName("Get the newest never writes over a backup or a layer of Draw the other side sent")
+  @Test
+  void downloadKeepsWhatGitLeavesOut() throws IOException {
+    // given a co-author who uploaded a backup and one of Draw's layers with Git itself
+    final Path repository = givenRepository();
+    final Path map = givenMap();
+    MapGit.upload(map, repository.toString(), "Version 1");
+    MapGit.git(folder, "clone", repository.toString(), "elsewhere");
+    final Path elsewhere = folder.resolve("elsewhere");
+    Files.writeString(elsewhere.resolve("map.yml.bak"), "theirs");
+    Files.createDirectories(elsewhere.resolve("map").resolve("draw"));
+    Files.writeString(elsewhere.resolve("map").resolve("draw").resolve("land.png"), "theirs");
+    MapGit.git(elsewhere, "add", "-f", "map.yml.bak", "map/draw/land.png");
+    MapGit.upload(elsewhere, repository.toString(), "With leftovers");
+
+    // when, then
+    assertThatThrownBy(() -> MapGit.download(map))
+        .as("refused: the files here would be replaced")
+        .isInstanceOf(IOException.class);
+    assertThat(map.resolve("map.yml.bak"))
+        .as("the first version stays")
+        .hasContent("map_name: My\n");
+    assertThat(map.resolve("map").resolve("draw").resolve("land.png"))
+        .as("Draw's layer stays")
+        .hasContent("layer");
+  }
+
+  @DisplayName("The state tells the last upload that arrived, not one Git could not send")
+  @Test
+  void stateTellsWhatArrived() throws IOException {
+    // given a map uploaded once, then a commit that never left the computer
+    final Path repository = givenRepository();
+    final Path map = givenMap();
+    MapGit.upload(map, repository.toString(), "Version 1");
+    MapGit.git(
+        map, "-c", "user.name=m", "-c", "user.email=m@localhost", "commit", "--allow-empty", "-m",
+        "Version 2");
+
+    // when
+    final String state = MapGit.state(map).orElseThrow();
+
+    // then
+    assertThat(state)
+        .as("Version 2 is not uploaded")
+        .startsWith("Version 1, ")
+        .endsWith("An upload did not arrive: press Upload again.");
+  }
+
+  private Path givenPlainFolder() throws IOException {
+    return Files.createDirectories(folder.resolve("plain"));
+  }
+
   @DisplayName("An address that is none is refused with Git's words; a plain folder has no address")
   @Test
   void refusesNoAddress() throws IOException {

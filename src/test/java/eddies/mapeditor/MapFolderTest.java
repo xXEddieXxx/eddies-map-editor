@@ -520,8 +520,14 @@ games:
     Files.writeString(coin, "the old coin");
 
     MapFolder.importPicture(jpg, coin);
+    // a gif for a gif, eg a moving pointer, whose pictures a rewrite would lose
+    final Path moving = Files.write(root.resolve("Pointer.GIF"), new byte[] {'G', 'I', 'F', 1});
+    MapFolder.importPicture(moving, map.resolve("misc/cursor.gif"));
 
     assertThat(ImageIO.read(coin.toFile())).as("written as a picture png reads").isNotNull();
+    assertThat(map.resolve("misc/cursor.gif"))
+        .as("a gif for a gif is copied as it is, whatever the case of its ending")
+        .hasBinaryContent(new byte[] {'G', 'I', 'F', 1});
     assertThat(Files.readAllBytes(coin)).as("as png").startsWith(0x89, 'P', 'N', 'G');
     assertThat(MapFolder.backupOf(coin.resolveSibling("3.png"))).as("the first version kept").hasContent("the old coin");
   }

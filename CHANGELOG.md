@@ -13,14 +13,44 @@ downloads; this file carries the words.
   their land, borders and names; **Names from** says what in the file names them. An SVG's
   background, a rectangle over the whole drawing such as its sea, is left out, also in Draw's
   *A base map…*, and a name Inkscape wrote as "#Kent" is "Kent".
+- **PU look** (#125). Map look has a **PU look** card with a tile for each value your
+  territories give: the map's picture, or a plus where the game draws its plain number. Click
+  a tile to choose a picture of your own, or let **Make pictures…** draw them all at once, as
+  a coin, a box or the number alone, in your colours and size. The map shows them at once.
+- **Your own dice, markers and name pictures** (#126). Map look's cards **Markers and mouse
+  pointer**, **Dice in battles** and **Territory names as pictures** show what else a map can
+  bring in place of the game's own, by what it is instead of by folder and file name: victory
+  city, blockade zone, units that cannot withdraw, mouse pointer, error and warning signs,
+  each side of the dice as thrown, as a hit and ignored, a territory's name. Click a tile to
+  choose a picture.
+- **Simple pictures made for you** (#126). No drawing program at hand? A marker's tile offers
+  **Make a simple one…** (a star, a barred ring, a cross, a pointer, error and warning
+  signs), **Make dice…** draws every side as thrown, as a hit and ignored, and **Make for
+  all…** draws every territory's name, each in your colours and size, with a preview. A
+  picture that was there keeps its first version as a backup.
+- **Upload from Publish** (#123). With Git on the computer, Publish's **Upload** step is a
+  card: the **Repository**'s address at GitHub and **Upload**. The editor uploads the map's
+  folder as it is saved, without backup files and Draw's layers. For an update: **Raise**,
+  save, **Upload**. Git does the logging in; the editor sees no password. Creating the
+  repository and the Map Registration issue stay yours.
+- **Say what changed, and get the newest.** **What changed** names the upload in the
+  repository's history; left empty, it is the map's version. **Get the newest** brings what
+  the repository got since, from a co-author or another computer, and reads the map again.
+  It only goes forward: where both sides changed a file, or a backup or one of Draw's layers
+  would be replaced, nothing is changed and Git's words are shown. **Last upload** says what
+  arrived when, and how many files changed since.
+- **An icon of its own** (#121). The editor shows TripleA's icon with a pencil on a blue
+  disc, so the editor and the game, open side by side, are told apart on the task bar. The
+  installed program, its setup and the guide carry it too.
 
-- **Upload from Publish** (#123). With Git on the computer, Publish's **Upload** steps have a
-  field for the address of your GitHub repository and **Upload**: the editor uploads the
-  map's folder as it is saved, without backup files and Draw's layers, and names the upload by
-  the map's version. For an update: **Raise**, save, **Upload**. Git does the logging in; the
-  editor sees no password. Creating the repository and the Map Registration issue stay yours.
-- **An icon of its own** (#121). The editor's window shows TripleA's icon with a pencil on a
-  blue disc, so the editor and the game, open side by side, are told apart on the task bar.
+### Changed
+
+- **Map look uses the whole width.** Its settings are cards in three groups, **What the game
+  draws**, **The map's own pictures** and **Beside the map**, side by side as many as the
+  window has room for. Small map, Exported map picture and the mouse pointer's point are no
+  longer behind folds; the pointer's point is with the pointer's picture.
+- **A gif stays a gif.** A gif chosen for a gif picture of the map, eg a moving mouse
+  pointer, is copied as it is.
 
 ### Fixed
 

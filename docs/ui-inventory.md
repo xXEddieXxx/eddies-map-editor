@@ -159,8 +159,10 @@ Bild = Kartenbild, Disk = sofort auf die Platte, Ansicht = nichts).
 - Units: Size, **Resize map…**, Stack up to, Bildgröße/Zahlposition, *A nation's units* (Tint,
   Brightness, Facing).
 - Relief: *Create relief…*, *Load picture…*, Link zu Texturen in Territories, Show, Blending.
-- Scrolling; Small map (5 Optionen, *Update the small map*); Exported map picture (Titel);
-  Mouse pointer.
+- Scrolling; Small map (5 Optionen, *Update the small map*); Exported map picture (Titel).
+- Karten in drei Gruppen über die ganze Breite: What the game draws, The map's own pictures
+  (PU look, Markers and mouse pointer, Dice in battles, Territory names as pictures; als
+  Kacheln: Klick wählt ein Bild, bei Markern auch ein einfacher Macher), Beside the map.
 
 ### Draw (nur Zeichenmodus)
 - Referenzbild: Load, Show, Move/scale, Take from reference (Tolerance, Gaps, Take as

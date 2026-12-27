@@ -454,6 +454,8 @@ final class MapCanvas extends JComponent {
           textureFills = null;
           effectPlaces.clear();
           effectPictures.clear();
+          // read anew: a picture imported, eg a PU coin, has its file's name as before
+          markerPictures.clear();
           changes++;
           revalidate();
           repaint();

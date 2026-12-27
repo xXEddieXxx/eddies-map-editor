@@ -18,6 +18,7 @@ import java.awt.event.ComponentEvent;
 import java.io.Serial;
 import java.text.DecimalFormat;
 import java.text.ParseException;
+import java.util.Arrays;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import javax.annotation.Nullable;
@@ -56,6 +57,8 @@ final class Form extends JPanel implements Scrollable {
   // after columns(): the sections side by side, and the one that new rows go into
   private @Nullable JPanel columns;
   private @Nullable Form block;
+  // after cards(): each section in a card of its own
+  private boolean carded;
   // a long form, eg a unit's options: its rows and sections closer together
   private boolean dense;
   private boolean body;
@@ -110,6 +113,7 @@ final class Form extends JPanel implements Scrollable {
     fields = 0;
     columns = null;
     block = null;
+    carded = false;
     indent = 0;
   }
 
@@ -163,7 +167,12 @@ final class Form extends JPanel implements Scrollable {
 
   /** A section under its heading in small capitals, as in Draw's panel. */
   Form section(final String text) {
-    return addSection(Theme.newCapsLabel(text));
+    return addSection(heading(text));
+  }
+
+  // a card's heading is its title: as written and semibold, where a section's is small capitals
+  private JLabel heading(final String text) {
+    return carded ? Theme.newSectionLabel(text) : Theme.newCapsLabel(text);
   }
 
   /** A section whose heading, a {@link Theme#newSectionLabel}, changes while it shows. */
@@ -173,11 +182,19 @@ final class Form extends JPanel implements Scrollable {
 
   /** The section's heading with a "?" that explains it. */
   Form section(final String text, final String help) {
-    return addSection(Help.with(Theme.newCapsLabel(text), help));
+    return addSection(Help.with(heading(text), help));
   }
 
   // a line above the heading; after columns() each section is a block of its own
   private Form addSection(final JComponent heading) {
+    if (carded && columns != null) {
+      // the card's outline sets the section apart: no line above its heading
+      block = newBlock();
+      final JPanel card = Theme.newCard(new BorderLayout());
+      card.add(block, BorderLayout.CENTER);
+      columns.add(card);
+      return add(heading, Theme.GAP_XS, gap(Theme.GAP_S));
+    }
     final JPanel separated = new JPanel(new BorderLayout());
     separated.setOpaque(false);
     separated.setBorder(
@@ -297,6 +314,26 @@ final class Form extends JPanel implements Scrollable {
     add(sideBySide, 0, 0);
     columns = sideBySide;
     block = null;
+    carded = false;
+    return this;
+  }
+
+  /**
+   * Like {@link #columns}, each section in a card of its own, as many side by side as are at
+   * least this wide, each put under the shortest column so far: a page of many sections of
+   * different heights uses its whole width. Called again, a new group of cards starts under its
+   * own title.
+   */
+  Form cards(final String group, final int minWidth) {
+    columns = null;
+    block = null;
+    add(Theme.newCapsLabel(group), Theme.GAP_L, 0);
+    final JPanel grid = new JPanel(new Cards(minWidth));
+    grid.setOpaque(false);
+    add(grid, Theme.GAP_S, 0);
+    columns = grid;
+    block = null;
+    carded = true;
     return this;
   }
 
@@ -393,6 +430,7 @@ final class Form extends JPanel implements Scrollable {
   Form end() {
     columns = null;
     block = null;
+    carded = false;
     if (body) {
       Theme.setBodyFont(this);
     }
@@ -477,6 +515,57 @@ final class Form extends JPanel implements Scrollable {
         }
         y += rowHeight;
       }
+    }
+
+    @Override
+    public void addLayoutComponent(final String name, final Component component) {}
+
+    @Override
+    public void removeLayoutComponent(final Component component) {}
+  }
+
+  /** Cards in as many columns as fit, each under the shortest column so far. */
+  private static final class Cards implements LayoutManager {
+    private final int minWidth;
+
+    Cards(final int minWidth) {
+      this.minWidth = minWidth;
+    }
+
+    /** Places the cards if asked to and returns how high the tallest column gets. */
+    private int arrange(final Container parent, final boolean place) {
+      final int gap = Theme.GAP_L;
+      final int perRow =
+          Math.max(1, (parent.getWidth() + gap) / (UIScale.scale(minWidth) + gap));
+      final int width = (parent.getWidth() - (perRow - 1) * gap) / perRow;
+      final int[] heights = new int[perRow];
+      for (final Component card : parent.getComponents()) {
+        int column = 0;
+        for (int i = 1; i < perRow; i++) {
+          column = heights[i] < heights[column] ? i : column;
+        }
+        final int height = card.getPreferredSize().height;
+        if (place) {
+          card.setBounds(column * (width + gap), heights[column], width, height);
+        }
+        heights[column] += height + gap;
+      }
+      return Math.max(0, Arrays.stream(heights).max().orElse(0) - gap);
+    }
+
+    @Override
+    public Dimension preferredLayoutSize(final Container parent) {
+      return new Dimension(UIScale.scale(minWidth), arrange(parent, false));
+    }
+
+    @Override
+    public Dimension minimumLayoutSize(final Container parent) {
+      return preferredLayoutSize(parent);
+    }
+
+    @Override
+    public void layoutContainer(final Container parent) {
+      arrange(parent, true);
     }
 
     @Override

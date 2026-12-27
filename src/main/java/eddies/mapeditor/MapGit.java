@@ -12,8 +12,9 @@ import lombok.experimental.UtilityClass;
 
 /**
  * Uploads a map's folder with the Git the map maker has installed, as TripleA's upload guide does
- * by hand: the folder becomes a repository, what changed is committed and pushed. Logging in is
- * Git's own (its credential manager opens the browser); the editor sees no password.
+ * by hand: the folder becomes a repository, what changed is committed and pushed; and gets what
+ * the repository has since, only forward. Logging in is Git's own (its credential manager opens
+ * the browser); the editor sees no password.
  */
 @UtilityClass
 class MapGit {
@@ -90,6 +91,57 @@ class MapGit {
       git(root, commit.toArray(String[]::new));
     }
     git(root, "push", "-u", "origin", "HEAD");
+  }
+
+  /**
+   * Gets what the repository uploaded to has since: the uploads of someone else, or of another
+   * computer. Only forward: where the folder has changes the repository lacks that touch the same
+   * files, Git refuses and nothing is changed.
+   *
+   * @return whether files of the folder changed
+   * @throws IOException with what Git said, also for a folder never uploaded
+   */
+  static boolean download(final Path root) throws IOException {
+    if (remote(root).isEmpty()) {
+      throw new IOException("The map was not uploaded from this folder yet: upload it first.");
+    }
+    final String before = run(root, "rev-parse", "HEAD").output();
+    git(root, "fetch", "origin");
+    // not a pull: it writes over files Git is told to leave out, the backups and Draw's layers,
+    // where the other side uploaded such a file; and a stash of Git's own could leave a map file
+    // with conflict marks
+    git(root, "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "@{u}");
+    return !before.equals(run(root, "rev-parse", "HEAD").output());
+  }
+
+  /**
+   * The folder's last upload, as the repository had it when Git last spoke to it, and what changed
+   * since, eg "Version 2, 3 days ago. 4 files changed since."; empty for a folder never uploaded.
+   */
+  static Optional<String> state(final Path root) {
+    if (!Files.isDirectory(root.resolve(".git"))) {
+      return Optional.empty();
+    }
+    try {
+      // what arrived, not the last commit: an upload whose push failed is not uploaded
+      final Result last = run(root, "log", "-1", "--format=%s, %cr", "@{u}");
+      if (last.code() != 0 || last.output().isBlank()) {
+        return Optional.empty();
+      }
+      final long changed =
+          git(root, "status", "--porcelain", "--untracked-files=all").lines().count();
+      final boolean waiting =
+          !git(root, "rev-list", "--count", "@{u}..HEAD").strip().equals("0");
+      return Optional.of(
+          last.output().strip()
+              + ". "
+              + (changed == 0
+                  ? "Nothing changed since."
+                  : changed + (changed == 1 ? " file" : " files") + " changed since.")
+              + (waiting ? " An upload did not arrive: press Upload again." : ""));
+    } catch (final IOException e) {
+      return Optional.empty();
+    }
   }
 
   // in the repository's own exclude file, so the map gets no .gitignore it did not have

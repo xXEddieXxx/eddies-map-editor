@@ -859,14 +859,25 @@ public final class MapMakerWindow extends JFrame {
 
   /** Reads the open map again from its files after one was changed in Files, staying there. */
   private void reloadFromFiles() {
+    reloadFromFiles("The file is saved");
+  }
+
+  /**
+   * Reads the open map again from its files, changed in Files or by Git, and shows Files.
+   *
+   * @param done what happened to the files, said when the map does not read from them
+   * @return whether the map read
+   */
+  private boolean reloadFromFiles(final String done) {
     final Optional<Path> xml = project.getXmlFile();
     if (xml.isEmpty()) {
-      return;
+      return false;
     }
     try {
       showProject(MapProject.open(xml.get()));
       // back to the file just saved, which showProject read again
       showFiles();
+      return true;
     } catch (final Exception e) {
       log.info("Could not read the map again from {}", xml.get(), e);
       // the map as it was must not be written over the files the player changed
@@ -874,10 +885,11 @@ public final class MapMakerWindow extends JFrame {
       Dialogs.warn(
           this,
           "Files",
-          "The file is saved, but the map could not be read from its files\n"
+          done + ", but the map could not be read from its files\n"
               + e.getMessage()
               + "\nFix it in Files. Until the map reads again, the other tools show it as it"
               + " was and nothing is saved from them.");
+      return false;
     }
   }
 
@@ -1671,7 +1683,28 @@ public final class MapMakerWindow extends JFrame {
             this::save,
             this::playtest);
     home = homeEditor;
-    final PublishEditor publishEditor = new PublishEditor(opened, this::validateMap, this::export);
+    final PublishEditor publishEditor =
+        new PublishEditor(
+            opened,
+            this::validateMap,
+            this::export,
+            new PublishEditor.Newest() {
+              @Override
+              public boolean mayGet() {
+                // a text typed in Files is no step: the files read again would drop it
+                return files.mayDropText();
+              }
+
+              @Override
+              public void readAgain(final String typed) {
+                if (reloadFromFiles("The repository's newest files are in the map's folder")) {
+                  // the map read again has a Publish tool of its own: the words typed go along
+                  Optional.ofNullable(publish).ifPresent(tool -> tool.whatChanged(typed));
+                  showTool(PublishEditor.TITLE);
+                  Dialogs.toast(MapMakerWindow.this, "✓ The map has the repository's newest files");
+                }
+              }
+            });
     publish = publishEditor;
     shared.onShowProblems(this::showProblems);
     shared.onFollowStep(this::followStep);

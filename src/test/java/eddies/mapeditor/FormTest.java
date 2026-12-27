@@ -38,6 +38,39 @@ final class FormTest {
     }
   }
 
+  @DisplayName("Cards stand side by side as many as fit, each under the shortest column so far")
+  @Test
+  void cardsFillTheWidth() {
+    // given a group of a tall, a short and a third card, then a second group
+    final Form form = new Form(300);
+    form.cards("First", 200);
+    form.section("Tall").note("a").note("b").note("c").note("d");
+    form.section("Short").note("a");
+    form.section("Third").note("a");
+    form.cards("Second", 200);
+    form.section("Alone").note("a");
+    form.end();
+
+    // when wide enough for two columns
+    form.setSize(500, 800);
+    for (int i = 0; i < 3; i++) {
+      form.doLayout();
+      for (final Component grid : form.getComponents()) {
+        grid.doLayout();
+      }
+    }
+    final Component[] first = ((Container) form.getComponent(1)).getComponents();
+    final Component second = form.getComponent(3);
+
+    // then
+    assertThat(first[1].getX()).as("the short card beside the tall one").isGreaterThan(200);
+    assertThat(first[2].getX()).as("the third under the short one").isEqualTo(first[1].getX());
+    assertThat(first[2].getY()).as("below it").isGreaterThan(first[1].getHeight());
+    assertThat(second.getY())
+        .as("the second group starts below the first group's tallest column")
+        .isGreaterThan(form.getComponent(1).getY() + first[0].getHeight());
+  }
+
   @DisplayName("A dense form, eg a unit's many options, is clearly shorter")
   @Test
   void denseFormIsShorter() {

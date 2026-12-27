@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" alt="TripleA icon" width="128" height="128">
+  <img src="docs/icon.png" alt="The editor's icon" width="128" height="128">
 </p>
 
 <h1 align="center">Eddie's Map Editor</h1>

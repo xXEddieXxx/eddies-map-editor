@@ -1384,15 +1384,29 @@ class MapFolder {
 
   /**
    * The picture written as the target's kind, eg PUs/3.png from a jpg, as {@link #replace} writes
-   * a file.
+   * a file. A gif for a gif is copied as it is: written anew, a moving one, eg the mouse pointer,
+   * would keep its first picture only.
    *
    * @throws IOException also for a file that is no picture
    */
   static void importPicture(final Path source, final Path target) throws IOException {
+    if (isGif(source) && isGif(target)) {
+      copyInto(source, target);
+      return;
+    }
     final BufferedImage picture = ImageIO.read(source.toFile());
     if (picture == null) {
       throw new IOException(source.getFileName() + " is no picture");
     }
+    writePicture(picture, target);
+  }
+
+  private static boolean isGif(final Path file) {
+    return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gif");
+  }
+
+  /** The picture written as the target's kind, as {@link #replace} writes one. */
+  static void writePicture(final BufferedImage picture, final Path target) throws IOException {
     final String name = target.getFileName().toString();
     final String kind = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
     Files.createDirectories(target.getParent());

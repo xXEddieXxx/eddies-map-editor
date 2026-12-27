@@ -21,6 +21,7 @@ import java.lang.reflect.Method;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ import java.util.Optional;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.JButton;
+import javax.swing.JLabel;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -311,11 +313,15 @@ final class PublishTest {
     final MapProject project = givenSavedMap();
     MapGit.git(maps, "init", "--bare", "remote.git");
     final String address = maps.resolve("remote.git").toString();
-    MapGit.upload(givenRoot(), address, PublishEditor.uploadMessage("1"));
+    MapGit.upload(givenRoot(), address, PublishEditor.uploadMessage("1", " "));
 
     // when
     final PublishEditor publish = new PublishEditor(project, () -> {}, () -> {});
     publish.showing();
+    // the last upload is asked of Git in the background
+    for (int i = 0; i < 200 && lastUpload(publish).isEmpty(); i++) {
+      Thread.sleep(50);
+    }
 
     // then
     assertThat(givenAll(publish.page(), JTextField.class).map(JTextField::getText))
@@ -327,7 +333,106 @@ final class PublishTest {
     assertThat(MapGit.git(maps.resolve("remote.git"), "log", "--format=%s").strip())
         .as("the upload is named by the map's version")
         .isEqualTo("Version 1");
-    assertThat(PublishEditor.uploadMessage(" ")).as("no version yet").isEqualTo("Map update");
+    assertThat(PublishEditor.uploadMessage(" ", "")).as("no version yet").isEqualTo("Map update");
+    assertThat(PublishEditor.uploadMessage("1", " New rivers "))
+        .as("the map maker's own words go first")
+        .isEqualTo("New rivers");
+    assertThat(
+            givenAll(publish.page(), JTextField.class)
+                .map(c -> c.getAccessibleContext().getAccessibleName()))
+        .as("a field for what changed")
+        .contains("What changed");
+    assertThat(
+            givenAll(publish.page(), JButton.class)
+                .filter(JButton::isVisible)
+                .map(JButton::getText))
+        .as("an uploaded map can get the repository's newest files")
+        .contains("Get the newest");
+    assertThat(lastUpload(publish)).as("the last upload is told").isPresent();
+  }
+
+  private static Optional<String> lastUpload(final PublishEditor publish) throws Exception {
+    final List<String> found = new ArrayList<>();
+    SwingUtilities.invokeAndWait(
+        () ->
+            givenAll(publish.page(), JLabel.class)
+                .map(JLabel::getText)
+                .filter(text -> text != null && text.contains("Last upload: Version 1, "))
+                .forEach(found::add));
+    return found.stream().findFirst();
+  }
+
+  @DisplayName("Get the newest takes nothing while the map has unsaved changes or a text typed")
+  @Test
+  void getsTheNewestOnlyWhenSaved() throws Exception {
+    assumeTrue(MapGit.installed(), "needs git");
+    // given a map uploaded, a newer upload from elsewhere, and a step not saved here
+    final MapProject project = givenSavedMap();
+    MapGit.git(maps, "init", "--bare", "remote.git");
+    final String address = maps.resolve("remote.git").toString();
+    MapGit.upload(givenRoot(), address, "Version 1");
+    MapGit.git(maps, "clone", address, "elsewhere");
+    Files.writeString(maps.resolve("elsewhere").resolve("new.txt"), "theirs");
+    MapGit.upload(maps.resolve("elsewhere"), address, "Theirs");
+    final List<String> reloads = new ArrayList<>();
+    final boolean[] textTyped = {true};
+    final PublishEditor publish =
+        new PublishEditor(
+            project,
+            () -> {},
+            () -> {},
+            new PublishEditor.Newest() {
+              @Override
+              public boolean mayGet() {
+                return !textTyped[0];
+              }
+
+              @Override
+              public void readAgain(final String typed) {
+                reloads.add("read again, typed: " + typed);
+              }
+            });
+    publish.showing();
+    final JButton newest =
+        givenAll(publish.page(), JButton.class)
+            .filter(button -> button.getText().equals("Get the newest"))
+            .findFirst()
+            .orElseThrow();
+    givenAll(publish.page(), JTextField.class)
+        .filter(field -> "What changed".equals(field.getAccessibleContext().getAccessibleName()))
+        .findFirst()
+        .orElseThrow()
+        .setText("New rivers");
+
+    // when a text is typed elsewhere, then a step is not saved, then neither
+    givenClicked(newest);
+    final boolean withText = Files.exists(givenRoot().resolve("new.txt"));
+    textTyped[0] = false;
+    project.addNation("Green");
+    givenClicked(newest);
+    final boolean withStep = Files.exists(givenRoot().resolve("new.txt"));
+    project.undo();
+    givenClicked(newest);
+    final List<String> afterFirst = List.copyOf(reloads);
+    givenClicked(newest);
+
+    // then
+    assertThat(withText).as("nothing came over a text that would be lost").isFalse();
+    assertThat(withStep).as("nor over an unsaved step").isFalse();
+    assertThat(givenRoot().resolve("new.txt")).as("with everything saved it came").exists();
+    assertThat(afterFirst)
+        .as("and the map was read again, once, the words typed for the upload handed on")
+        .containsExactly("read again, typed: New rivers");
+    assertThat(reloads).as("nothing new the second time: not read again").hasSize(1);
+  }
+
+  /** The click, and Git's work in the background done: the button is on again. */
+  private static void givenClicked(final JButton button) throws Exception {
+    SwingUtilities.invokeAndWait(button::doClick);
+    for (int i = 0; i < 400 && !button.isEnabled(); i++) {
+      Thread.sleep(50);
+    }
+    SwingUtilities.invokeAndWait(() -> {});
   }
 
   @DisplayName("Upload takes nothing while the map has unsaved changes, nor without an address")

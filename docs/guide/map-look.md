@@ -5,6 +5,11 @@
 How the game draws your map: the size of the units, whether it scrolls around, what it shows on
 the territories, and a relief picture over it. Everything here goes into map.properties.
 
+The page is made of cards in three groups, side by side as many as the window has room for:
+**What the game draws** (On the map, Units, Relief, Scrolling), **The map's own pictures** (PU
+look, Markers and mouse pointer, Dice in battles, Territory names as pictures) and **Beside the
+map** (Small map, Exported map picture).
+
 ??? task "Make the units smaller or bigger"
 
     ![The Units section: Size, the line about a bigger map with Resize map…, and Stack up to](img/map-look.png#only-light){ .shot }
@@ -81,9 +86,44 @@ the territories, and a relief picture over it. Everything here goes into map.pro
 
     **Facing the other way** mirrors the nation's unit pictures.
 
+??? task "Give the PUs a look of their own"
+
+    The game draws a territory's PUs as a plain number, unless the map has a picture for the
+    value.
+
+    1. Save the map first if it is new: the pictures go into its folder.
+    2. Go to the **PU look** card. It has a tile for each value your territories give: the
+       map's picture, or a dashed square with a plus where the game draws its own number.
+    3. Press **Make pictures…**, choose **Shape** (Coin, Box or Number alone), the colours and
+       the **Size in pixels**, look at the preview and press **Make**: a picture for every
+       value at once.
+    4. Or click a value's tile and pick a picture you drew for that value.
+
+    The map shows the new pictures at once. A picture that was there keeps its first version
+    as a backup. Where a number sits is set in Territories under **Places ▾**.
+
+??? task "Use your own dice, markers or name pictures"
+
+    1. Under **The map's own pictures**, click the tile of what you want to change in
+       **Markers and mouse pointer**, for example **Victory city**, say **Choose a picture…**
+       and pick a picture file. A dashed tile with a plus has the game's own picture.
+    2. **Dice in battles** has a line for **Thrown**, **A hit** and **Ignored** with a tile
+       for each side; click one to choose its picture.
+    3. For a territory's name drawn as a picture press **Choose for a territory…**, pick the
+       territory, then the picture.
+
+    No picture at hand? The editor draws simple ones: **Make a simple one…** on a marker's
+    tile (a star, a
+    barred ring, a cross, an arrow, error and warning signs), **Make dice…** for every side as
+    thrown, as a hit and ignored, **Make for all…** for every territory's name. Each asks for
+    the colours and the size and shows what it will make.
+
+    Where the map has no picture the game shows its own. Terrain effects, flags and units have
+    their pictures in Terrain effects, Nations and Units.
+
 ??? task "Every control"
 
-    **The upper part**
+    **What the game draws: On the map, Units**
 
     - **On the map**: what the game draws on every territory. **Territory names**, **Sea zone
       names**, **PUs (resources)**, **Capital markers**, **Territory effect markers**, **Comment
@@ -103,7 +143,7 @@ the territories, and a relief picture over it. Everything here goes into map.pro
       chosen with **Change…**; **Brightness** from −100, dark, to 100, light; **Facing the other
       way** mirrors the pictures.
 
-    **The lower part**
+    **Relief, Scrolling, and the other two groups**
 
     - **Create relief…** makes a relief from the outlines: coasts, waves and raised land, in a look
       you choose: **Strength**, **Waves along the coasts**, **Texture on the land**, **Free band
@@ -122,14 +162,25 @@ the territories, and a relief picture over it. Everything here goes into map.pro
     - **Blending**: **Mode** and **Strength in %**, how the relief blends over the picture.
     - **Scrolling**: whether the map goes on at the other side, **Around left and right**, **Around
       top and bottom**, **Both** or **Neither**.
+    - **PU look**: the pictures of the PU values, PUs/3.png for 3 PUs. A tile for each value
+      the territories give, a click chooses a picture; **Make pictures…** draws them all: **Shape**,
+      **Its colour**, **The number's colour**, **Size in pixels**.
+    - **Markers and mouse pointer**: pictures a map can bring in place of the game's own, each
+      a tile whose click asks **Choose a picture…** or **Make a simple one…**: victory city, blockade zone, units that cannot withdraw, mouse pointer,
+      error and warning signs (the map's misc folder). The map's own pointer is misc/cursor.gif;
+      **Pointer: point left** and **Pointer: point down** are the point of it that clicks.
+      The maker asks for **Colour** and **Size in pixels**.
+    - **Dice in battles**: each side thrown, as a hit and ignored (dice). **Make dice…** draws
+      them all: the colours **Thrown**, **A hit**, **Ignored** and the **Size in pixels** (the
+      game's own are 32).
+    - **Territory names as pictures**: **Choose for a territory…** (territoryNames); **Make for
+      all…** draws every name in a **Colour** and **Size in pixels**.
     - **Small map**: the map in the corner of the game. **Territory colors in %**, **Unit dots**
       size in pixels, the **Frame** colour and the colour **Inside the frame** with **cover in %**.
     - **Update the small map** makes the small map's picture anew from the map's picture with its
       relief, written at once; the game fills the land in the owners' colours over it.
     - **Exported map picture**: what a player's File → Export map picture writes: **With a title**,
       **Title left**, **Title down**, **Title size** and **Title color**.
-    - **Mouse pointer**: the map's own pointer is misc/cursor.gif; **Point left** and **Point down**
-      are the point of it that clicks.
 
     **Resize map**
 

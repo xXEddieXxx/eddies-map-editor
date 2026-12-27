@@ -8,12 +8,16 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
+import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Window;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,9 +28,11 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -39,6 +45,7 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.triplea.map.data.elements.Game;
 
 final class MapLookTest {
   @TempDir Path folder;
@@ -170,6 +177,180 @@ final class MapLookTest {
     assertThat(savedProperties(project).getProperty("map.mapBlends"))
         .as("a key the editor has no control for stays")
         .isEqualTo("true");
+  }
+
+  @DisplayName(
+      "PU look has a row per value the territories give; the other pictures by what they are")
+  @Test
+  void listsThePicturesOfTheMap() throws Exception {
+    // given two territories worth 3 and one worth 1, and a picture for 3 PUs in the map
+    final MapProject project = givenSavedMapWithRed();
+    final List<String> territories = MapXml.territories(project.game());
+    project.edit(
+        game ->
+            MapXml.withProduction(
+                MapXml.withProduction(
+                    MapXml.withProduction(game, territories.get(0), 3), territories.get(1), 3),
+                territories.get(2),
+                1));
+    PuPictures.write(project.getFolder().orElseThrow(), PuPictures.Style.FIRST, List.of(3));
+
+    // when
+    final MapLookEditor look = new MapLookEditor(project);
+    final List<String> choosers =
+        components(look.page())
+            .filter(JButton.class::isInstance)
+            .map(c -> c.getAccessibleContext().getAccessibleName())
+            .filter(name -> name != null && name.startsWith("Choose the picture of "))
+            .map(name -> name.substring("Choose the picture of ".length()))
+            .toList();
+
+    // then
+    assertThat(choosers)
+        .as("each value once, smallest first, then the markers and the dice by what they are")
+        .startsWith("1 PU", "3 PUs", "Victory city", "Blockade zone")
+        .contains("Mouse pointer", "1, thrown", "6, a hit", "6, ignored");
+    assertThat(tile(look, "3 PUs").getToolTipText())
+        .as("3 PUs shows the map's picture")
+        .startsWith("3 PUs: the map's picture, PUs/3.png");
+    assertThat(tile(look, "1 PU").getToolTipText())
+        .as("1 PU that the game draws its own")
+        .startsWith("1 PU: the game's own");
+    assertThat(
+            components(look.page())
+                .filter(JButton.class::isInstance)
+                .map(c -> c.getAccessibleContext().getAccessibleName()))
+        .as("a maker for the PUs, the dice and the names")
+        .contains("Make pictures…", "Make dice…", "Make for all…");
+    assertThat(
+            Stream.of(tile(look, "Warning sign").getComponentPopupMenu().getSubElements())
+                .map(item -> ((AbstractButton) item).getText()))
+        .as("a marker's tile asks: a picture of one's own, or a simple one made here")
+        .containsExactly("Choose a picture…", "Make a simple one…");
+    assertThat(tile(look, "1 PU").getComponentPopupMenu())
+        .as("a PU value has no maker of its own: its tile chooses at once")
+        .isNull();
+  }
+
+  private static JButton tile(final MapLookEditor look, final String what) {
+    return components(look.page())
+        .filter(JButton.class::isInstance)
+        .map(JButton.class::cast)
+        .filter(
+            b ->
+                ("Choose the picture of " + what)
+                    .equals(b.getAccessibleContext().getAccessibleName()))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("No tile of " + what));
+  }
+
+  @DisplayName("Dice of twelve sides stand six to a block, so all stay inside their card")
+  @Test
+  void manyDiceSidesWrap() throws Exception {
+    // given
+    final MapProject project = givenSavedMapWithRed();
+    project.edit(game -> GameRulesXml.withDiceSides(game, 12));
+
+    // when
+    final MapLookEditor look = new MapLookEditor(project);
+    final JButton first = tile(look, "1, thrown");
+    final JButton seventh = tile(look, "7, thrown");
+    final JButton last = tile(look, "12, ignored");
+    final GridBagLayout table = (GridBagLayout) first.getParent().getLayout();
+
+    // then
+    assertThat(table.getConstraints(seventh).gridx)
+        .as("the seventh side starts a new block, under the first")
+        .isEqualTo(table.getConstraints(first).gridx);
+    assertThat(table.getConstraints(seventh).gridy)
+        .as("below the first block's three lines")
+        .isGreaterThan(table.getConstraints(first).gridy + 2);
+    assertThat(table.getConstraints(last).gridx).as("six to a block").isEqualTo(6);
+  }
+
+  @DisplayName("A made picture is written as the file the game looks for, the one before kept")
+  @Test
+  void writesMadePictures() throws Exception {
+    // given a map with a pointer of its own, and names of which two cannot be files of the folder
+    final Path map = givenSavedMapWithRed().getFolder().orElseThrow();
+    final Path pointer = Files.createDirectories(map.resolve("misc")).resolve("cursor.gif");
+    Files.writeString(pointer, "the old pointer");
+    final List<MapLookEditor.Slot> names =
+        MapLookEditor.nameSlots(
+            map.resolve("territoryNames"),
+            List.of("Western Rome", "Up", "No"),
+            List.of("Western_Rome.png", "../../Up.png", "sub/No.png"));
+
+    // when
+    MapLookEditor.write(names, slot -> MarkerPictures.name(slot.what(), Color.BLACK, 14));
+    MapLookEditor.write(
+        List.of(new MapLookEditor.Slot("Mouse pointer", pointer)),
+        slot -> MarkerPictures.sign(MarkerPictures.Sign.ARROW, Color.WHITE, 32));
+
+    // then
+    assertThat(names.stream().map(MapLookEditor.Slot::what))
+        .as("a name that leads out of the folder or into another has no picture")
+        .containsExactly("Western Rome");
+    assertThat(ImageIO.read(map.resolve("territoryNames/Western_Rome.png").toFile()))
+        .as("the name's picture, where the game looks for it")
+        .isNotNull();
+    assertThat(Files.readAllBytes(pointer)).as("written as a gif").startsWith('G', 'I', 'F');
+    assertThat(MapFolder.backupOf(pointer))
+        .as("the first version kept")
+        .hasContent("the old pointer");
+  }
+
+  @DisplayName("The map shows a PU picture made anew at once, not the one it read before")
+  @Test
+  void mapShowsANewPuPicture() throws Exception {
+    // given every territory worth 3, the map's picture for 3 PUs all red, and the map painted
+    final MapProject project = givenSavedMapWithRed();
+    project.edit(
+        game -> {
+          Game worth = game;
+          for (final String territory : MapXml.territories(game)) {
+            worth = MapXml.withProduction(worth, territory, 3);
+          }
+          return worth;
+        });
+    final Path map = project.getFolder().orElseThrow();
+    PuPictures.write(
+        map, new PuPictures.Style(PuPictures.Kind.BOX, Color.RED, Color.RED, 28), List.of(3));
+    final List<Long> blue = new ArrayList<>();
+
+    // when the picture is made anew, all blue
+    SwingUtilities.invokeAndWait(
+        () -> {
+          final MapCanvas canvas = new MapCanvas(project);
+          canvas.setSize(400, 300);
+          canvas.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+          canvas.showPlaces(MapCanvas.ShownPlaces.NONE.with(MapFiles.Marker.VALUE));
+          blue.add(pixelsOf(canvas, Color.BLUE));
+          try {
+            PuPictures.write(
+                map,
+                new PuPictures.Style(PuPictures.Kind.BOX, Color.BLUE, Color.BLUE, 28),
+                List.of(3));
+          } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+          }
+          project.showAgain();
+          blue.add(pixelsOf(canvas, Color.BLUE));
+        });
+
+    // then
+    assertThat(blue.get(0)).as("the red picture first").isZero();
+    assertThat(blue.get(1)).as("then the blue one, without opening the map again").isPositive();
+  }
+
+  private static long pixelsOf(final MapCanvas canvas, final Color color) {
+    final BufferedImage shown = new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB);
+    final Graphics2D g = shown.createGraphics();
+    canvas.paint(g);
+    g.dispose();
+    return IntStream.range(0, 400 * 300)
+        .filter(i -> shown.getRGB(i % 400, i / 400) == color.getRGB())
+        .count();
   }
 
   /** The saved map opened with this text as its map.properties, the map's size kept. */
@@ -638,8 +819,8 @@ final class MapLookTest {
             new Change("Territory colors in %", 80, "smallMap.territory.saturation", "0.8"),
             new Change("Unit dots", 6, "smallMap.unit.size", "6"),
             new Change("Inside the frame, cover in %", 25, "smallMap.viewer.fillAlpha", "0.25"),
-            new Change("Point left", 5, "map.cursor.hotspot.x", "5"),
-            new Change("Point down", 7, "map.cursor.hotspot.y", "7"),
+            new Change("Pointer: point left", 5, "map.cursor.hotspot.x", "5"),
+            new Change("Pointer: point down", 7, "map.cursor.hotspot.y", "7"),
             new Change("Mode", "OVERLAY", "map.mapBlendMode", "OVERLAY"));
 
     for (final Change change : changes) {
@@ -827,23 +1008,42 @@ final class MapLookTest {
         .toList();
   }
 
-  @DisplayName("The page is at most 1040 px wide, the intro left to the window")
+  @DisplayName("The page uses the whole width, its cards side by side as many as fit, the intro"
+      + " left to the window")
   @Test
-  void pageIsCapped() {
+  void pageUsesTheWholeWidth() {
     final MapLookEditor look = new MapLookEditor(MapProject.newEmpty());
     final Container page = (Container) look.page();
 
-    page.setSize(1600, 900);
-    page.doLayout();
-    ((Container) page.getComponent(0)).doLayout();
+    final List<Integer> wide = cardColumnsAt(page, 1600);
+    final List<Integer> narrow = cardColumnsAt(page, 600);
 
-    assertThat(((Container) page.getComponent(0)).getComponent(0).getWidth())
-        .as("the cards do not stretch over a wide window")
-        .isEqualTo(1040);
+    assertThat(wide).as("three cards side by side in a wide window").hasSize(3);
+    assertThat(wide.getLast()).as("the last of them reaches the right side").isGreaterThan(1000);
+    assertThat(narrow).as("one below another in a narrow one").hasSize(1);
     assertThat(components(page).filter(JLabel.class::isInstance)
             .map(c -> ((JLabel) c).getText()))
         .as("the window already shows the tool's intro")
         .noneMatch(t -> t != null && t.startsWith("How the game draws your map"));
+  }
+
+  /** Where the cards of the page's first group start, from the left, at this width. */
+  private static List<Integer> cardColumnsAt(final Container page, final int width) {
+    page.setSize(width, 900);
+    // more than once: each level takes its width from the one above, and the form's width
+    // decides how many columns its cards get
+    for (int i = 0; i < 4; i++) {
+      Stream.concat(Stream.of(page), components(page)).forEach(Component::doLayout);
+    }
+    final Container cards =
+        components(page)
+            .filter(Container.class::isInstance)
+            .map(Container.class::cast)
+            .filter(c -> c.getLayout() != null)
+            .filter(c -> "Cards".equals(c.getLayout().getClass().getSimpleName()))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("No cards"));
+    return Stream.of(cards.getComponents()).map(Component::getX).distinct().sorted().toList();
   }
 
   @DisplayName("Without outlines the relief buttons are off, say why and lead to Territories")
@@ -908,9 +1108,9 @@ final class MapLookTest {
     }
   }
 
-  @DisplayName("Only Stack up to, Blending and the small map have a \"?\"")
+  @DisplayName("Stack up to, Blending, the small map and the four cards of pictures have a \"?\"")
   @Test
-  void threeHelpButtons() throws Exception {
+  void helpButtonsOnlyWhereNeeded() throws Exception {
     final MapLookEditor look = new MapLookEditor(givenSavedMapWithRed());
 
     final long helps =
@@ -920,7 +1120,7 @@ final class MapLookTest {
             .filter(b -> b.getText().equals("?"))
             .count();
 
-    assertThat(helps).as("the other explanations are tool tips").isEqualTo(3);
+    assertThat(helps).as("the other explanations are tool tips").isEqualTo(7);
   }
 
   @DisplayName("The relief section leads to the texture brushes, and Create relief counts them")

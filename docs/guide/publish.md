@@ -85,7 +85,12 @@ the description and picture the list of maps shows, and the steps to upload it.
     - **Upload**: the steps to publish, each with a link. Sign up at GitHub, create an empty
       repository named like the map's folder, then the repository's address and **Upload**:
       the editor uploads the map's folder as it is saved with the Git on your computer,
-      without backup files and Draw's layers, each upload named by the map's version. The
+      without backup files and Draw's layers. **What changed** is the upload's name in the
+      repository's history (Git's commit message); left empty, it is the map's version.
+      **Get the newest**, there once the folder was uploaded, brings what the repository got
+      since from a co-author or another computer (Git's pull) and reads the map again; where
+      both sides changed the same file, Git refuses and the folder stays as it was. **Last
+      upload** says the last upload's name, when it was, and how many files changed since. The
       address of the last upload stays filled in. Git does the logging in; the editor sees no
       password. What Git says when it cannot upload is shown as it is. Without Git the steps
       are to install it, or to upload with Git GUI as the guide shows. Then ask for the map

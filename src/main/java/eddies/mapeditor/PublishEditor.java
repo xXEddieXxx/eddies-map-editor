@@ -9,8 +9,12 @@ import games.strategy.engine.framework.ui.GameNotesView;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Desktop;
+import java.awt.Dialog;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
@@ -36,12 +40,15 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
+import javax.swing.WindowConstants;
 import javax.swing.border.Border;
 import lombok.extern.slf4j.Slf4j;
 import org.triplea.awt.OpenFileUtility;
@@ -122,9 +129,15 @@ final class PublishEditor implements Editor {
   private final GameNotesView preview = new GameNotesView();
   private final JLabel descriptionLength = Theme.newSecondaryLabel("");
   // kept across the page's layouts: an address typed stays, a running upload keeps its button off
-  private final JTextField address = new JTextField(28);
+  private final JTextField address = new JTextField(36);
   private final JButton upload = new JButton("Upload");
+  private final JButton download = new JButton("Get the newest");
+  // what the upload is called in the repository's history; empty: by the version
+  private final JTextField message = new JTextField(36);
   private boolean git;
+  // the last upload and what changed since, asked when the tool opens
+  private Optional<String> uploaded = Optional.empty();
+  private final Newest newest;
   private final JComponent descriptionPanes;
   // the description as its file has it: typed text that differs is still to be written
   private String writtenDescription = "";
@@ -140,9 +153,53 @@ final class PublishEditor implements Editor {
    * @param export exports the map as a zip
    */
   PublishEditor(final MapProject project, final Runnable check, final Runnable export) {
+    this(
+        project,
+        check,
+        export,
+        new Newest() {
+          @Override
+          public boolean mayGet() {
+            return true;
+          }
+
+          @Override
+          public void readAgain(final String typed) {}
+        });
+  }
+
+  /** Words for What changed, eg those typed before the map was read again. */
+  void whatChanged(final String typed) {
+    message.setText(typed);
+  }
+
+  /** The window's part of Get the newest, which changes the files under the open map. */
+  interface Newest {
+    /** Whether nothing typed elsewhere would be lost, eg a text in Files; asks if need be. */
+    boolean mayGet();
+
+    /**
+     * Reads the map again from its files, and tells it.
+     *
+     * @param typed the words in What changed, for the Publish tool of the map read again
+     */
+    void readAgain(String typed);
+  }
+
+  /**
+   * @param check runs Check, whose result the window passes to {@link #setChecked}
+   * @param export exports the map as a zip
+   * @param newest the window's part of Get the newest
+   */
+  PublishEditor(
+      final MapProject project,
+      final Runnable check,
+      final Runnable export,
+      final Newest newest) {
     this.project = project;
     this.check = check;
     this.export = export;
+    this.newest = newest;
     cards.setBorder(BorderFactory.createEmptyBorder());
     onLeaving(name, this::writeName);
     name.addActionListener(e -> writeName());
@@ -165,11 +222,20 @@ final class PublishEditor implements Editor {
     }
     address.getAccessibleContext().setAccessibleName("Address of the map's repository");
     address.setToolTipText("The address of the repository you created, as the browser shows it");
-    Theme.setSecondaryButtonStyle(upload);
+    Theme.setPrimaryButtonStyle(upload);
     upload.setToolTipText(
         "Uploads the map's folder as it is saved, without backup files and Draw's layers. Git"
             + " asks you to log in to GitHub the first time.");
-    upload.addActionListener(e -> root().ifPresent(root -> upload(root, address.getText().strip())));
+    upload.addActionListener(
+        e -> root().ifPresent(root -> upload(root, address.getText().strip())));
+    message.getAccessibleContext().setAccessibleName("What changed");
+    message.setToolTipText(
+        "What this upload is called in the repository's history (Git's commit message)");
+    Theme.setSecondaryButtonStyle(download);
+    download.setToolTipText(
+        "Gets what the repository has since your last upload, eg from a co-author or another"
+            + " computer (Git's pull)");
+    download.addActionListener(e -> root().ifPresent(this::download));
     final JScrollPane scrolled = SwingComponents.newJScrollPane(form);
     scrolled.setMaximumSize(new Dimension(UIScale.scale(MAX_WIDTH), Integer.MAX_VALUE));
     // a box gives it its maximum width at most, from the left
@@ -230,8 +296,34 @@ final class PublishEditor implements Editor {
     if (git && address.getText().isBlank()) {
       root().flatMap(MapGit::remote).ifPresent(address::setText);
     }
+    if (git) {
+      root().ifPresent(this::askUploaded);
+    }
     // files may have changed in another tool or outside, eg a .bak of a save
     fill();
+  }
+
+  // in the background: Git reads the whole folder for it, thousands of tiles on a big map
+  private void askUploaded(final Path root) {
+    new SwingWorker<Optional<String>, Void>() {
+      @Override
+      protected Optional<String> doInBackground() {
+        return MapGit.state(root);
+      }
+
+      @Override
+      protected void done() {
+        try {
+          final Optional<String> state = get();
+          if (!state.equals(uploaded) && root().filter(root::equals).isPresent()) {
+            uploaded = state;
+            fill();
+          }
+        } catch (final InterruptedException | ExecutionException e) {
+          log.info("Git did not tell the last upload", e);
+        }
+      }
+    }.execute();
   }
 
   /** {@link #PREVIEW}: the preview picture made from the map, as the list's Create does. */
@@ -957,13 +1049,11 @@ final class PublishEditor implements Editor {
     if (git) {
       address.putClientProperty(
           "JTextField.placeholderText", "https://github.com/your-name/" + folder);
-      form.row(
-          leftAligned(
-              new JLabel(next++ + ". Upload the map's folder to it:"),
-              Box.createHorizontalStrut(Theme.GAP_S),
-              address,
-              Box.createHorizontalStrut(Theme.GAP_S),
-              upload));
+      form.row(new JLabel(next++ + ". Upload the map's folder to it:"));
+      message.putClientProperty(
+          "JTextField.placeholderText", uploadMessage(version.getText(), ""));
+      download.setVisible(uploaded.isPresent());
+      form.row(leftAligned(repositoryCard()));
     } else {
       step(
           next++,
@@ -988,6 +1078,34 @@ final class PublishEditor implements Editor {
             + "; players are then told that their map is out of date.",
         "triplea-maps",
         "https://github.com/triplea-maps");
+  }
+
+  /**
+   * The step that uploads as a card of its own: the repository's address, what changed, the two
+   * buttons and the last upload, set apart from the steps that are links.
+   */
+  private JPanel repositoryCard() {
+    final JPanel card = Theme.newCard(new GridBagLayout());
+    final GridBagConstraints at = new GridBagConstraints();
+    at.anchor = GridBagConstraints.LINE_START;
+    at.insets = new Insets(Theme.GAP_XS, 0, Theme.GAP_XS, Theme.GAP_M);
+    at.gridy = 0;
+    card.add(new JLabel("Repository"), at);
+    card.add(address, at);
+    at.gridy = 1;
+    card.add(new JLabel("What changed"), at);
+    card.add(message, at);
+    at.gridy = 2;
+    at.gridx = 1;
+    card.add(
+        leftAligned(
+            upload,
+            Box.createHorizontalStrut(Theme.GAP_S),
+            download,
+            Box.createHorizontalStrut(Theme.GAP_M),
+            Theme.newSecondaryLabel(uploaded.map(state -> "Last upload: " + state).orElse(""))),
+        at);
+    return card;
   }
 
   /**
@@ -1016,8 +1134,9 @@ final class PublishEditor implements Editor {
         "Upload")) {
       return;
     }
-    final String message = uploadMessage(version.getText());
+    final String message = uploadMessage(version.getText(), this.message.getText());
     upload.setEnabled(false);
+    download.setEnabled(false);
     upload.setText("Uploading…");
     new SwingWorker<Optional<String>, Void>() {
       @Override
@@ -1034,12 +1153,18 @@ final class PublishEditor implements Editor {
       @Override
       protected void done() {
         upload.setEnabled(true);
+        download.setEnabled(true);
         upload.setText("Upload");
         Optional<String> failed;
         try {
           failed = get();
         } catch (final InterruptedException | ExecutionException e) {
           failed = Optional.of(Optional.ofNullable(e.getCause()).orElse(e).toString());
+        }
+        if (failed.isEmpty()) {
+          // said once: the next upload gets its own words
+          PublishEditor.this.message.setText("");
+          showing();
         }
         failed.ifPresentOrElse(
             why -> Dialogs.warn(page, "Upload", "Git could not upload the map.\n" + lastLines(why)),
@@ -1048,8 +1173,86 @@ final class PublishEditor implements Editor {
     }.execute();
   }
 
-  /** The upload's name in the repository's history: the version it brings. */
-  static String uploadMessage(final String version) {
+  /**
+   * Gets the repository's newer files in the background and reads the map again from them. Only
+   * with everything saved: the files change under the open map.
+   */
+  private void download(final Path root) {
+    commit();
+    if (project.hasUnsavedChanges()) {
+      Dialogs.toast(page, "! Save the map first: the newest files replace those of the folder");
+      return;
+    }
+    if (!newest.mayGet()) {
+      return;
+    }
+    upload.setEnabled(false);
+    download.setEnabled(false);
+    // over the window until Git is done: a step or a save meanwhile would be lost or mixed with
+    // the files Git writes. No test shows it: a test's page is in no window
+    final Optional<JDialog> waiting =
+        Optional.ofNullable(SwingUtilities.getWindowAncestor(page))
+            .filter(Component::isShowing)
+            .map(
+                window -> {
+                  final JDialog over =
+                      new JDialog(window, "Get the newest", Dialog.ModalityType.DOCUMENT_MODAL);
+                  final JLabel says =
+                      new JLabel(
+                          "<html>Getting the repository's newest files…<br>Git may ask you to log"
+                              + " in, in a window of its own.</html>");
+                  says.setBorder(
+                      BorderFactory.createEmptyBorder(
+                          Theme.GAP_XL, Theme.GAP_XL, Theme.GAP_XL, Theme.GAP_XL));
+                  over.add(says);
+                  over.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+                  over.pack();
+                  over.setLocationRelativeTo(window);
+                  return over;
+                });
+    final SwingWorker<Boolean, Void> worker =
+        new SwingWorker<>() {
+          @Override
+          protected Boolean doInBackground() throws IOException {
+            return MapGit.download(root);
+          }
+
+          @Override
+          protected void done() {
+            waiting.ifPresent(JDialog::dispose);
+            upload.setEnabled(true);
+            download.setEnabled(true);
+            try {
+              if (get()) {
+                // the window reads the map again and says so: this page is gone with the old map
+                newest.readAgain(message.getText());
+              } else {
+                Dialogs.toast(page, "✓ Nothing new in the repository");
+              }
+            } catch (final InterruptedException | ExecutionException e) {
+              log.info("Git did not get the newest files", e);
+              Dialogs.warn(
+                  page,
+                  "Get the newest",
+                  "Git could not get the newest files; the map's folder is as it was.\n"
+                      + lastLines(Optional.ofNullable(e.getCause()).orElse(e).getMessage())
+                      + "\nIf both sides changed the same file, upload yours with Git itself.");
+            }
+          }
+        };
+    worker.execute();
+    // shows until done() closes it
+    waiting.ifPresent(over -> over.setVisible(true));
+  }
+
+  /**
+   * The upload's name in the repository's history: the map maker's words, else the version it
+   * brings.
+   */
+  static String uploadMessage(final String version, final String typed) {
+    if (!typed.isBlank()) {
+      return typed.strip();
+    }
     return version.isBlank() ? "Map update" : "Version " + version.strip();
   }
 
