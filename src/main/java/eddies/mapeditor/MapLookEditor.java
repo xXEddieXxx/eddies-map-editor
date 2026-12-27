@@ -2,7 +2,6 @@ package eddies.mapeditor;
 
 import com.formdev.flatlaf.util.UIScale;
 import games.strategy.triplea.Constants;
-import games.strategy.triplea.image.UnitImageFactory;
 import games.strategy.triplea.ui.mapdata.MapData;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -330,23 +329,19 @@ final class MapLookEditor implements Editor {
           f.number(
               "Picture width",
               tipped(
-                  number(MapData.PROPERTY_UNITS_WIDTH, UnitImageFactory.DEFAULT_UNIT_ICON_SIZE, 400),
+                  number(MapData.PROPERTY_UNITS_WIDTH, MapFiles.UNIT_ICON_SIZE, 400),
                   "The width of the unit pictures in pixels; 48 for the game's own."));
           f.number(
               "Picture height",
               tipped(
-                  number(
-                      MapData.PROPERTY_UNITS_HEIGHT, UnitImageFactory.DEFAULT_UNIT_ICON_SIZE, 400),
+                  number(MapData.PROPERTY_UNITS_HEIGHT, MapFiles.UNIT_ICON_SIZE, 400),
                   "The height of the unit pictures in pixels; 48 for the game's own."));
           f.number(
               "Number left",
               tipped(
                   number(
                       MapData.PROPERTY_UNITS_COUNTER_OFFSET_WIDTH,
-                      intValue(
-                              MapData.PROPERTY_UNITS_WIDTH,
-                              UnitImageFactory.DEFAULT_UNIT_ICON_SIZE)
-                          / 4,
+                      intValue(MapData.PROPERTY_UNITS_WIDTH, MapFiles.UNIT_ICON_SIZE) / 4,
                       400),
                   "Where the number of units is drawn, from the left of the picture."));
           f.number(
@@ -354,8 +349,7 @@ final class MapLookEditor implements Editor {
               tipped(
                   number(
                       MapData.PROPERTY_UNITS_COUNTER_OFFSET_HEIGHT,
-                      intValue(
-                          MapData.PROPERTY_UNITS_HEIGHT, UnitImageFactory.DEFAULT_UNIT_ICON_SIZE),
+                      intValue(MapData.PROPERTY_UNITS_HEIGHT, MapFiles.UNIT_ICON_SIZE),
                       400),
                   "Where the number of units is drawn, from the top of the picture."));
         });

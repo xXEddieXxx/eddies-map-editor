@@ -37,7 +37,8 @@ import org.xml.sax.helpers.DefaultHandler;
  * {@link GeoData}'s features, x as its longitude and −y as its latitude, so an area around them
  * all ({@link GeoData.FileRead#flat}) fitted without a projection puts the drawing on the sheet
  * as it is. What a base map does not read (use, CSS classes, text, pictures, clip paths) is
- * skipped; shapes without a fill, open ones and those that do not read are left out and counted.
+ * skipped; shapes without a fill, open ones, those that do not read and the drawing's background
+ * are left out and counted.
  */
 final class SvgData {
   /** What may name a shape, in the order *Names from* offers them. */
@@ -93,24 +94,31 @@ final class SvgData {
                 .mapToDouble(box -> Math.max(box.getWidth(), box.getHeight()))
                 .max()
                 .orElse(0);
+    final List<List<Ring>> shapes =
+        reading.shapes.stream().map(read -> rings(read.shape(), flatness)).toList();
+    final Rectangle2D bounds =
+        shapes.stream()
+            .flatMap(List::stream)
+            .map(Ring::bounds)
+            .reduce(Rectangle2D::createUnion)
+            .orElseGet(Rectangle2D.Double::new);
     final List<Feature> features = new ArrayList<>();
-    final List<Rectangle2D> drawn = new ArrayList<>();
     int leftOut = reading.leftOut;
-    for (final Read read : reading.shapes) {
-      final List<Ring> rings = rings(read.shape(), flatness);
-      if (rings.isEmpty()) {
+    for (int i = 0; i < shapes.size(); i++) {
+      final List<Ring> rings = shapes.get(i);
+      // a background stays in the bounds, so the drawing keeps the sea around it
+      if (rings.isEmpty() || shapes.size() > 1 && isBackground(rings, bounds)) {
         leftOut++;
       } else {
-        features.add(new Feature(read.names(), polygons(rings)));
-        rings.forEach(ring -> drawn.add(ring.bounds()));
+        features.add(new Feature(reading.shapes.get(i).names(), polygons(rings)));
       }
     }
-    final Rectangle2D bounds =
-        drawn.stream().reduce(Rectangle2D::createUnion).orElseGet(Rectangle2D.Double::new);
-    if (bounds.getWidth() <= 0 || bounds.getHeight() <= 0) {
+    if (features.isEmpty() || bounds.getWidth() <= 0 || bounds.getHeight() <= 0) {
       throw new IOException(
           "It has no closed, filled shape to draw"
-              + (leftOut > 0 ? ": " + leftOut + " without a fill, open or not read." : "."));
+              + (leftOut > 0
+                  ? ": " + leftOut + " without a fill, open, not read or the background."
+                  : "."));
     }
     final List<String> keys =
         Stream.concat(
@@ -229,14 +237,17 @@ final class SvgData {
     }
   }
 
-  /** inkscape:label, the title child's text and id, those the element has, as plain text. */
+  /**
+   * inkscape:label (without a leading "#"), the title child's text and id, those the element has,
+   * as plain text.
+   */
   private static Map<String, String> namesOf(final Element element) {
     final Map<String, String> names = new LinkedHashMap<>();
     for (final String key : NAME_KEYS) {
-      final String name =
-          GeoData.plain(
-              (key.equals("title") ? titleOf(element) : element.getAttribute(key))
-                  .replaceAll("\\s+", " "));
+      final String text = key.equals("title") ? titleOf(element) : element.getAttribute(key);
+      // Inkscape's own label for an object without one is "#" and its id
+      final boolean hash = key.equals("inkscape:label") && text.startsWith("#");
+      final String name = GeoData.plain((hash ? text.substring(1) : text).replaceAll("\\s+", " "));
       if (!name.isEmpty()) {
         names.put(key, name);
       }
@@ -251,6 +262,27 @@ final class SvgData {
       }
     }
     return "";
+  }
+
+  /**
+   * Whether the shape is the drawing's background, eg its sea or page: one rectangle over four
+   * fifths of the drawing's width and height. As a region it would make the whole sheet land.
+   */
+  private static boolean isBackground(final List<Ring> rings, final Rectangle2D drawing) {
+    // four corners at least: a triangle's three are corners of its box too
+    if (rings.size() != 1 || rings.getFirst().points().length < 8) {
+      return false;
+    }
+    final Rectangle2D box = rings.getFirst().bounds();
+    final double[] points = rings.getFirst().points();
+    for (int i = 0; i + 1 < points.length; i += 2) {
+      if (points[i] != box.getMinX() && points[i] != box.getMaxX()
+          || points[i + 1] != box.getMinY() && points[i + 1] != box.getMaxY()) {
+        return false;
+      }
+    }
+    return box.getWidth() >= 0.8 * drawing.getWidth()
+        && box.getHeight() >= 0.8 * drawing.getHeight();
   }
 
   /** A property as the element's style says it, else its attribute of that name; no CSS classes. */

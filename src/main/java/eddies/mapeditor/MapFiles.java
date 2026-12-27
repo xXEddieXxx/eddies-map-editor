@@ -2,7 +2,6 @@ package eddies.mapeditor;
 
 import games.strategy.triplea.Constants;
 import games.strategy.triplea.image.MapImage;
-import games.strategy.triplea.image.UnitImageFactory;
 import games.strategy.triplea.ui.mapdata.MapData;
 import games.strategy.triplea.ui.mapdata.PlayerColors;
 import games.strategy.triplea.ui.screen.TileManager;
@@ -217,6 +216,8 @@ record MapFiles(
   // shortcut: a map with another map font or other flag sizes gets its names and flags slightly
   // off center; read the font from map.properties and the flag size from its flags when that shows
   static final Font NAME_FONT = new Font(MapImage.FONT_FAMILY_DEFAULT, Font.BOLD, 12);
+  // TripleA's DEFAULT_UNIT_ICON_SIZE, kept here: 2026-12 moved it from UnitImageFactory to MapData
+  static final int UNIT_ICON_SIZE = 48;
   private static final int CAPITAL_FLAG_SIZE = 100;
   private static final int VICTORY_CITY_SIZE = 36;
   private static final int MAX_PLACES = 30;
@@ -253,6 +254,10 @@ record MapFiles(
   private static final long FIND_BYTES_PER_PIXEL = 36;
   // a sheet to draw on: its picture, 4 bytes a pixel, and Make territories over all of it
   private static final long SHEET_BYTES_PER_PIXEL = 4 + FIND_BYTES_PER_PIXEL;
+  // territories brought in drawn with their borders (DrawEditor.drawAsTerritories): the search in
+  // a copy of the picture, 4 bytes a pixel, their numbers, the areas' and the lines, 2 each, and 2
+  // to spare; measured under 36 in all on 6500 x 4000
+  private static final long TERRITORIES_BYTES_PER_PIXEL = FIND_BYTES_PER_PIXEL + 12;
   // beside a big picture's own bytes: the canvas's smaller copy and squares, tiles being read
   private static final long BESIDE_PICTURE_BYTES = 256_000_000L;
   // a resized map's sides at least: below it territories fall together
@@ -4086,7 +4091,7 @@ record MapFiles(
 
   /** The size of a unit on the map as the game draws it: units.width and height by units.scale. */
   Dimension unitSize() {
-    final int size = UnitImageFactory.DEFAULT_UNIT_ICON_SIZE;
+    final int size = UNIT_ICON_SIZE;
     final double scale = unitScale();
     return new Dimension(
         (int) (scale * intProperty(MapData.PROPERTY_UNITS_WIDTH).orElse(size)),
@@ -4108,7 +4113,7 @@ record MapFiles(
    * without); the game draws each picture at its own size by units.scale.
    */
   Dimension unitPictureSize() {
-    final int size = UnitImageFactory.DEFAULT_UNIT_ICON_SIZE;
+    final int size = UNIT_ICON_SIZE;
     return new Dimension(
         intProperty(MapData.PROPERTY_UNITS_WIDTH).filter(width -> width > 0).orElse(size),
         intProperty(MapData.PROPERTY_UNITS_HEIGHT).filter(height -> height > 0).orElse(size));
@@ -4135,7 +4140,7 @@ record MapFiles(
             markerPictureSize(game, marker, territory)
                 .orElse(new Dimension(VICTORY_CITY_SIZE, VICTORY_CITY_SIZE));
         yield new Point(
-            middle.x + UnitImageFactory.DEFAULT_UNIT_ICON_SIZE / 2 + 2, middle.y - vc.height / 2);
+            middle.x + UNIT_ICON_SIZE / 2 + 2, middle.y - vc.height / 2);
       }
       case BLOCKADE, CONVOY, KAMIKAZE, EFFECT -> middle;
       case NAME, VALUE, COMMENT -> {
@@ -4372,9 +4377,9 @@ record MapFiles(
    */
   Point unitCounterOffset() {
     final int width =
-        intProperty(MapData.PROPERTY_UNITS_WIDTH).orElse(UnitImageFactory.DEFAULT_UNIT_ICON_SIZE);
+        intProperty(MapData.PROPERTY_UNITS_WIDTH).orElse(UNIT_ICON_SIZE);
     final int height =
-        intProperty(MapData.PROPERTY_UNITS_HEIGHT).orElse(UnitImageFactory.DEFAULT_UNIT_ICON_SIZE);
+        intProperty(MapData.PROPERTY_UNITS_HEIGHT).orElse(UNIT_ICON_SIZE);
     return new Point(
         intProperty(MapData.PROPERTY_UNITS_COUNTER_OFFSET_WIDTH).orElse(width / 4),
         intProperty(MapData.PROPERTY_UNITS_COUNTER_OFFSET_HEIGHT).orElse(height));
@@ -4410,7 +4415,7 @@ record MapFiles(
         new Point(
             middle.x,
             middle.y
-                - UnitImageFactory.DEFAULT_UNIT_ICON_SIZE / 2
+                - UNIT_ICON_SIZE / 2
                 - font.getDescent()
                 - font.getHeight());
     final Point textMiddle = new Point(above.x, above.y - font.getAscent() / 2);
@@ -4847,6 +4852,68 @@ record MapFiles(
   }
 
   /**
+   * Why a new sheet of this size finds no room for a base map's regions with their borders: the
+   * sheet's picture, 4 bytes a pixel, what their land keeps ({@link #landBytes}) and what {@link
+   * #whyNoRoomForTerritories} counts; empty when there is room. Asked before the sheet is made, so
+   * a sheet that is made gets its borders.
+   *
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  static Optional<String> whyNoRoomForBaseMap(final Dimension size, final long freeBytes) {
+    final long needed =
+        4L * size.width * size.height
+            + landBytes(size)
+            + territoriesBytes(size)
+            + BESIDE_PICTURE_BYTES;
+    return needed <= freeBytes
+        ? Optional.empty()
+        : Optional.of(
+            "Too big for the base map's borders: needs about "
+                + gigabytes(needed)
+                + " of memory, Java has "
+                + gigabytes(freeBytes)
+                + " free. Make it smaller or give the editor more memory.");
+  }
+
+  /**
+   * Why territories brought in, eg a base map's regions, cannot be drawn with their borders on a
+   * map of this size, whose picture is held: how much memory finding them takes; empty when there
+   * is room.
+   *
+   * @param kept the bytes to leave free beside it, eg for their land, drawn first
+   * @param freeBytes the bytes Java may still take, {@link #freeMemory}
+   */
+  static Optional<String> whyNoRoomForTerritories(
+      final Dimension size, final long kept, final long freeBytes) {
+    final long needed = territoriesBytes(size) + kept;
+    return needed <= freeBytes
+        ? Optional.empty()
+        : Optional.of(
+            "Finding the borders on "
+                + size.width
+                + " × "
+                + size.height
+                + " pixels needs about "
+                + gigabytes(needed)
+                + " of memory, Java has "
+                + gigabytes(freeBytes)
+                + " free. Nothing was drawn. Make a smaller map, or give the editor more memory.");
+  }
+
+  /** The bytes drawing territories brought in with their borders takes on a map of the size. */
+  static long territoriesBytes(final Dimension size) {
+    return TERRITORIES_BYTES_PER_PIXEL * size.width * size.height;
+  }
+
+  /**
+   * The bytes a base map's land keeps once drawn over the whole map: the picture before, for
+   * undo, 4 bytes a pixel, and the land found anew, counted as 1.
+   */
+  static long landBytes(final Dimension size) {
+    return 5L * size.width * size.height;
+  }
+
+  /**
    * Why territories cannot be looked for in an area this big of the picture: how much memory is
    * missing; empty when there is room.
    *
@@ -4889,9 +4956,14 @@ record MapFiles(
    */
   static Optional<String> whyNoRoomForAreas(final Dimension size, final long freeBytes) {
     final long pixels = (long) size.width * size.height;
-    return (2 * FIND_BYTES_PER_PIXEL + 4 + 2) * pixels + BESIDE_PICTURE_BYTES <= freeBytes
+    return areasBytes(size) + FIND_BYTES_PER_PIXEL * pixels + BESIDE_PICTURE_BYTES <= freeBytes
         ? Optional.empty()
         : Optional.of("Too big to show every territory now: Done finds them.");
+  }
+
+  /** The bytes Draw's search for the areas to show takes while it runs ({@link DrawAreas}). */
+  static long areasBytes(final Dimension size) {
+    return (FIND_BYTES_PER_PIXEL + 4 + 2) * size.width * size.height;
   }
 
   /** Bytes in plain words, eg "1.6 GB". */

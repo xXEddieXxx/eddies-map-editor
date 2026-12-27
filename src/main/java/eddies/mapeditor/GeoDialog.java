@@ -614,7 +614,9 @@ final class GeoDialog {
                     ? count + (source == states ? " regions" : " countries") + " in the area"
                     : count + " shapes" + (leftOut > 0 ? " · " + leftOut + " left out" : ""));
     countLine.setToolTipText(
-        leftOut > 0 ? "Left out: shapes without a fill, open lines and what does not read" : null);
+        leftOut > 0
+            ? "Left out: the background, shapes without a fill, open lines and what does not read"
+            : null);
     allIn.setEnabled(!noticed);
     none.setEnabled(!noticed);
     preview.repaint();

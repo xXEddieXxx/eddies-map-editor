@@ -162,6 +162,43 @@ final class SvgDataTest {
     assertThat(read.nameKey()).as("else every shape would be Layer 1").contains("id");
   }
 
+  @DisplayName("A rectangle over the whole drawing, eg its sea, is left out; its room stays")
+  @Test
+  void leavesOutTheBackground() throws Exception {
+    // when two counties on a sea of 100 x 100
+    final FileRead read =
+        givenSvg(
+            "<rect id=\"sea\" width=\"100\" height=\"100\"/>"
+                + "<rect id=\"a\" x=\"10\" y=\"10\" width=\"20\" height=\"20\"/>"
+                + "<rect id=\"b\" x=\"50\" y=\"50\" width=\"20\" height=\"20\"/>");
+
+    // then
+    assertThat(GeoData.countries(read.features(), "id"))
+        .extracting(GeoData.Country::name)
+        .as("the sea is no region: it would make the whole sheet land")
+        .containsExactlyInAnyOrder("a", "b");
+    assertThat(read.leftOut()).as("counted as left out").isEqualTo(1);
+    assertThat(read.flat().orElseThrow().east())
+        .as("the drawing keeps the sea around the counties")
+        .isGreaterThan(100);
+  }
+
+  @DisplayName("Inkscape's own label, \"#\" and the id, names a shape without the \"#\"")
+  @Test
+  void namesWithoutInkscapesHash() throws Exception {
+    // when
+    final FileRead read =
+        givenSvg(
+            "<rect id=\"k\" inkscape:label=\"#Kent\" width=\"5\" height=\"5\"/>"
+                + "<rect id=\"e\" inkscape:label=\"#Essex\" x=\"9\" width=\"5\" height=\"5\"/>");
+
+    // then
+    assertThat(GeoData.countries(read.features(), "inkscape:label"))
+        .extracting(GeoData.Country::name)
+        .as("a territory's name has no #")
+        .containsExactlyInAnyOrder("Kent", "Essex");
+  }
+
   @DisplayName("Shapes without names in one layer, as drawing programs write them, are each apart")
   @Test
   void keepsTheShapesOfOneLayerApart() throws Exception {
@@ -365,6 +402,15 @@ final class SvgDataTest {
         .isInstanceOf(IOException.class)
         .hasMessageContaining("no closed, filled shape")
         .hasMessageContaining("1 without a fill");
+    assertThatThrownBy(
+            () ->
+                givenSvg(
+                    "<rect width=\"9\" height=\"9\"/>"
+                        + "<rect fill=\"#aaf\" width=\"9\" height=\"9\"/>"))
+        .as("only a page and a sea: no region, said so, not an empty map")
+        .isInstanceOf(IOException.class)
+        .hasMessageContaining("no closed, filled shape")
+        .hasMessageContaining("2 without a fill, open, not read or the background");
     assertThatThrownBy(() -> givenFile("<html><rect width=\"5\" height=\"5\"/></html>"))
         .as("another XML file")
         .isInstanceOf(IOException.class)

@@ -26,6 +26,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1000,6 +1001,186 @@ final class NewMapWizardTest {
             "give the editor more memory");
     assertThat(big.next.isEnabled()).as("16 GB: over 7000 px a side is fine").isTrue();
     assertThat(big.heightError.isVisible()).as("no problem told").isFalse();
+  }
+
+  @DisplayName("A base map's sheet is checked for its borders too: 7850 x 12300 fits 8 GB, not 4.5")
+  @Test
+  void checksBaseMapSheetAgainstMemory() {
+    // given Java with 4.5 GB free, then with 8 GB, as half of a computer's 16 GB
+    final NewMapWizard small = givenDrawWizard();
+    small.freeMemory = () -> 4_500_000_000L;
+    final NewMapWizard big = givenDrawWizard();
+    big.freeMemory = () -> 8_000_000_000L;
+
+    // when a base map on the sheet a map maker lost the counties on (#117)
+    for (final NewMapWizard wizard : List.of(small, big)) {
+      wizard.countries.join();
+      wizard.baseMap.doClick();
+      wizard.keepShape.doClick();
+      wizard.sheetWidth.setText("7850");
+      wizard.sheetHeight.setText("12300");
+    }
+    final boolean smallMayCreate = small.next.isEnabled();
+    final String smallProblem = small.heightError.getText();
+    small.blank.doClick();
+
+    // then
+    assertThat(smallMayCreate).as("4.5 GB: Draw would refuse the borders, so no Create").isFalse();
+    assertThat(smallProblem)
+        .as("says what the borders need and what Java has")
+        .contains(
+            "Too big for the base map's borders: needs about 5.8 GB of memory, Java has 4.5 GB"
+                + " free");
+    assertThat(small.next.isEnabled()).as("a blank sheet of that size has room").isTrue();
+    assertThat(big.next.isEnabled()).as("8 GB: the base map comes with its borders").isTrue();
+    assertThat(big.heightError.isVisible()).as("no problem told").isFalse();
+  }
+
+  @DisplayName("Base map from an SVG file: its shapes are the regions, fitted whole, named anew")
+  @Test
+  void baseMapFromSvgFile() throws Exception {
+    // given an SVG of two counties, each with an id and a title, and a line that is no region
+    final Path file = maps.resolve("counties.svg");
+    Files.writeString(
+        file,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 100\">"
+            + "<path id=\"k\" fill=\"#ccc\" d=\"M10 10 H90 V90 H10 Z\"><title>Kent</title></path>"
+            + "<path id=\"e\" fill=\"#ccc\" d=\"M110 10 H190 V90 H110 Z\"><title>Essex</title>"
+            + "</path><path id=\"line\" fill=\"none\" d=\"M0 0 L5 5\"/></svg>");
+    final NewMapWizard wizard = givenFileWizard(file);
+
+    // when the file is chosen, and its names taken from the titles
+    chooseFile(wizard);
+    SwingUtilities.invokeAndWait(() -> wizard.namesFrom.setSelectedItem("title"));
+    final MapProject.NewMap made = wizard.making().call();
+
+    // then
+    final GeoData.Request request = made.baseMap().orElseThrow();
+    assertThat(wizard.baseMapLine.getText())
+        .as("says what comes and what does not")
+        .contains("2 regions with their land, borders and names", "Left out: 1 shape (");
+    assertThat(wizard.next.isEnabled()).as("Create may run").isTrue();
+    assertThat(shapeOf(wizard)).as("the sheet in the drawing's shape, 2 to 1").isBetween(1.8, 2.2);
+    assertThat(request.countries())
+        .extracting(GeoData.Country::name)
+        .as("the shapes by their titles, for Draw")
+        .containsExactlyInAnyOrder("Kent", "Essex");
+    assertThat(request.source()).as("drawn as a file is").isEqualTo(GeoData.Source.FILE);
+    assertThat(request.seaNames()).as("a drawing has no seas of the world").isEmpty();
+    assertThat(request.fit().extent().east())
+        .as("fitted whole: the drawing's own area, not Europe's")
+        .isGreaterThan(190);
+  }
+
+  @DisplayName("Base map from a file: none chosen, Create waits and the line asks for one")
+  @Test
+  void baseMapFileNotChosen() throws Exception {
+    // given a map maker who closes the file dialog
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(() -> ""));
+    wizard.chooseBaseMap = Optional::empty;
+
+    // when
+    SwingUtilities.invokeAndWait(wizard.ownFile::doClick);
+
+    // then
+    assertThat(wizard.baseMapLine.getText()).as("asks").contains("Choose a GeoJSON or SVG file");
+    assertThat(wizard.next.isEnabled()).as("nothing to create from").isFalse();
+    assertThat(wizard.next.getToolTipText()).as("not waiting for a load").isNull();
+  }
+
+  /** Draw a map's wizard on Base map that reads this file at once when A file… is chosen. */
+  private NewMapWizard givenFileWizard(final Path file) throws Exception {
+    final NewMapWizard wizard = givenBaseMapWizard(givenNet(() -> ""));
+    wizard.chooseBaseMap = () -> Optional.of(file);
+    wizard.readFileIn = Runnable::run;
+    return wizard;
+  }
+
+  /** A file… chosen, and Swing told what was read. */
+  private static void chooseFile(final NewMapWizard wizard) throws Exception {
+    SwingUtilities.invokeAndWait(wizard.ownFile::doClick);
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  @DisplayName("Base map from a GeoJSON file: its regions in the area chosen, with sea names")
+  @Test
+  void baseMapFromGeoJsonFile() throws Exception {
+    // given a file with a county in Europe and one in Brazil
+    final Path file = maps.resolve("counties.geojson");
+    Files.writeString(
+        file,
+        "{\"type\": \"FeatureCollection\", \"features\": ["
+            + "{\"properties\": {\"NAME\": \"Kent\"}, \"geometry\": {\"type\": \"Polygon\","
+            + " \"coordinates\": [[[0, 50], [2, 50], [2, 52], [0, 52], [0, 50]]]}},"
+            + "{\"properties\": {\"NAME\": \"Acre\"}, \"geometry\": {\"type\": \"Polygon\","
+            + " \"coordinates\": [[[-70, -10], [-68, -10], [-68, -8], [-70, -8], [-70, -10]]]}}]}");
+    final NewMapWizard wizard = givenFileWizard(file);
+
+    // when
+    chooseFile(wizard);
+    final GeoData.Request request = wizard.making().call().baseMap().orElseThrow();
+
+    // then
+    assertThat(request.countries())
+        .extracting(GeoData.Country::name)
+        .as("Europe is the area: only what lies in it")
+        .containsExactly("Kent");
+    assertThat(request.source()).as("drawn as a file is").isEqualTo(GeoData.Source.FILE);
+    assertThat(request.seaNames()).as("a part of the world: its seas named").isPresent();
+    assertThat(request.fit().extent()).as("Europe").isEqualTo(GeoData.Preset.EUROPE.extent);
+  }
+
+  @DisplayName("Base map from a file: Choose… cancelled or no region in the area keeps the size")
+  @Test
+  void baseMapFileKeepsTheSizeTyped() throws Exception {
+    // given a county in Europe read, and a size typed
+    final Path file = maps.resolve("county.geojson");
+    Files.writeString(
+        file,
+        "{\"type\": \"FeatureCollection\", \"features\": ["
+            + "{\"properties\": {\"NAME\": \"Kent\"}, \"geometry\": {\"type\": \"Polygon\","
+            + " \"coordinates\": [[[0, 50], [2, 50], [2, 52], [0, 52], [0, 50]]]}}]}");
+    final NewMapWizard wizard = givenFileWizard(file);
+    chooseFile(wizard);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          wizard.keepShape.doClick();
+          wizard.sheetWidth.setText("3000");
+          wizard.sheetHeight.setText("2000");
+        });
+
+    // when Choose… is cancelled, then an area without the county chosen
+    wizard.chooseBaseMap = Optional::empty;
+    SwingUtilities.invokeAndWait(wizard.chooseAnother::doClick);
+    final String afterCancel = wizard.sheetWidth.getText() + "x" + wizard.sheetHeight.getText();
+    SwingUtilities.invokeAndWait(() -> wizard.useArea(GeoData.Preset.OCEANIA));
+
+    // then
+    assertThat(afterCancel).as("Cancel changes nothing").isEqualTo("3000x2000");
+    assertThat(wizard.sheetWidth.getText() + "x" + wizard.sheetHeight.getText())
+        .as("no sheet suggested for no region")
+        .isEqualTo("3000x2000");
+    assertThat(wizard.baseMapLine.getText())
+        .as("says why Create is off")
+        .contains("None of the file's regions lies in this area");
+    assertThat(wizard.next.isEnabled()).as("nothing to create from").isFalse();
+  }
+
+  @DisplayName("Base map from a file that does not read: the line says why, Create waits")
+  @Test
+  void baseMapFileNotRead() throws Exception {
+    // given a file that is no SVG
+    final Path file = maps.resolve("broken.svg");
+    Files.writeString(file, "<html/>");
+    final NewMapWizard wizard = givenFileWizard(file);
+
+    // when
+    chooseFile(wizard);
+
+    // then
+    assertThat(wizard.baseMapLine.getText()).as("says why").contains("Not read: It is no SVG");
+    assertThat(wizard.tryAgain.isVisible()).as("chosen again with Choose…").isFalse();
+    assertThat(wizard.next.isEnabled()).as("nothing to create from").isFalse();
   }
 
   @DisplayName("A sheet no bigger than 7000 x 7000 is made whatever Java says is free, with a warning")

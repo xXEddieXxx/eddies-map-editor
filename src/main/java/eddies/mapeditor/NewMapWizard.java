@@ -39,9 +39,11 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -191,6 +193,30 @@ final class NewMapWizard extends JPanel {
   private Optional<BaseMaps.Source> netSource = Optional.empty();
   CompletableFuture<List<GeoData.Country>> netBorders = new CompletableFuture<>();
   final JButton tryAgain = new JButton("Try again");
+  // borders from a file of one's own, a GeoJSON or an SVG, eg of historic counties (#118)
+  final JToggleButton ownFile = new JToggleButton("A file…");
+  // asks for that file; tests give theirs
+  Supplier<Optional<Path>> chooseBaseMap =
+      () ->
+          MapMakerWindow.chooseFileToOpen(
+              this,
+              "Choose a GeoJSON or SVG file",
+              Path.of(System.getProperty("user.home")),
+              "geojson",
+              "json",
+              "svg");
+  // where that file is read; tests read it at once
+  Executor readFileIn = Thread::startVirtualThread;
+  // the file chosen last, reading, read or not read, and its regions by the names chosen
+  private Optional<Path> baseMapFile = Optional.empty();
+  private CompletableFuture<GeoData.FileRead> fileRead = new CompletableFuture<>();
+  private CompletableFuture<List<GeoData.Country>> fileBorders = new CompletableFuture<>();
+  private final JLabel fileName = Theme.newSecondaryLabel("No file chosen");
+  final JButton chooseAnother = new JButton("Choose…");
+  final JComboBox<String> namesFrom = new JComboBox<>();
+  // while the file's name properties are listed, which is no choice of one
+  private boolean listingNames;
+  private final List<JToggleButton> areaButtons = new ArrayList<>();
   private final JPanel baseMapCard = new JPanel();
   private final BaseMapPreview baseMapPreview = new BaseMapPreview();
   final JLabel baseMapLine = Theme.newSecondaryLabel(" ");
@@ -505,7 +531,7 @@ final class NewMapWizard extends JPanel {
     // borders and area alike: a heading over a row of equal buttons, one of them chosen
     final ButtonGroup sources = new ButtonGroup();
     final JPanel borders = new JPanel(new GridLayout(1, 0, Theme.GAP_XS, 0));
-    for (final JToggleButton each : List.of(today, states, year)) {
+    for (final JToggleButton each : List.of(today, states, year, ownFile)) {
       Theme.setChoiceStyle(each);
       sources.add(each);
       each.addActionListener(e -> useBorders());
@@ -522,11 +548,34 @@ final class NewMapWizard extends JPanel {
     yearRow.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_XS, 0, 0, 0));
     yearRow.setVisible(year.isSelected());
     year.addItemListener(e -> yearRow.setVisible(year.isSelected()));
+    Theme.setTertiaryButtonStyle(chooseAnother);
+    chooseAnother.addActionListener(
+        e -> {
+          // not after Cancel: it would suggest a size over the one typed
+          if (chooseFile()) {
+            inArea = List.of();
+            showStart();
+          }
+        });
+    namesFrom.setToolTipText("What in the file holds each shape's name");
+    namesFrom.setEnabled(false);
+    namesFrom.addActionListener(e -> namesChosen());
+    // in the year's place, as only one of the two shows
+    final JPanel fileRow =
+        spaced(
+            new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)),
+            fileName,
+            chooseAnother,
+            labelFor("Names from", namesFrom),
+            namesFrom);
+    fileRow.setBorder(BorderFactory.createEmptyBorder(Theme.GAP_XS, 0, 0, 0));
+    fileRow.setVisible(false);
+    ownFile.addItemListener(e -> fileRow.setVisible(ownFile.isSelected()));
     tryAgain.setVisible(false);
     Theme.setTertiaryButtonStyle(tryAgain);
     tryAgain.addActionListener(e -> useBorders());
     final ButtonGroup areas = new ButtonGroup();
-    final List<JToggleButton> presets = new ArrayList<>();
+    final List<JToggleButton> presets = areaButtons;
     for (final GeoData.Preset each : GeoData.Preset.values()) {
       final JToggleButton button = new JToggleButton(each.title, each == area);
       Theme.setChoiceStyle(button);
@@ -556,10 +605,14 @@ final class NewMapWizard extends JPanel {
                     + " (historical-basemaps, GPL 3, 1 to 4 MB a year) are loaded from the net"
                     + " when you choose them and kept in the editor's folder Base maps. A year's"
                     + " borders are approximate: check them, and name historical-basemaps in the"
-                    + " notes of a map you make from one.")));
+                    + " notes of a map you make from one. A file of your own is a GeoJSON or an"
+                    + " SVG whose filled shapes are the regions, eg a map of historic counties"
+                    + " from Wikimedia Commons: an SVG fills the sheet whole, and its licence"
+                    + " says how to name it in the map's notes.")));
     baseMapCard.add(Box.createVerticalStrut(Theme.GAP_XS));
     baseMapCard.add(alignedLeft(borders));
     baseMapCard.add(alignedLeft(yearRow));
+    baseMapCard.add(alignedLeft(fileRow));
     baseMapCard.add(Box.createVerticalStrut(Theme.GAP_S));
     baseMapCard.add(alignedLeft(Theme.newSectionLabel("Area")));
     baseMapCard.add(Box.createVerticalStrut(Theme.GAP_XS));
@@ -608,7 +661,11 @@ final class NewMapWizard extends JPanel {
    */
   private void useBorders() {
     yearPause.stop();
-    if (!today.isSelected()) {
+    if (ownFile.isSelected()) {
+      if (baseMapFile.isEmpty() || fileBorders.isCompletedExceptionally()) {
+        chooseFile();
+      }
+    } else if (!today.isSelected()) {
       final BaseMaps.Source wanted = states.isSelected() ? BaseMaps.STATES : yearSource();
       if (!netSource.equals(Optional.of(wanted)) || netBorders.isCompletedExceptionally()) {
         final BaseMaps from = baseMaps;
@@ -629,6 +686,67 @@ final class NewMapWizard extends JPanel {
     showStart();
   }
 
+  /**
+   * A GeoJSON or SVG file asked for and read in the background, refused when Java's memory has no
+   * room for it; its regions named by the property guessed, the others offered in Names from. None
+   * chosen, the file before stays.
+   *
+   * @return whether one was chosen
+   */
+  private boolean chooseFile() {
+    final Optional<Path> chosen = chooseBaseMap.get();
+    if (chosen.isEmpty()) {
+      return false;
+    }
+    final Path file = chosen.get();
+    final long free = freeMemory.getAsLong();
+    final CompletableFuture<GeoData.FileRead> reading =
+        CompletableFuture.supplyAsync(
+            () -> {
+              try {
+                return GeoData.read(file, free);
+              } catch (final IOException e) {
+                throw new CompletionException(e);
+              }
+            },
+            readFileIn);
+    baseMapFile = chosen;
+    fileRead = reading;
+    fileBorders =
+        reading.thenApply(read -> GeoData.countries(read.features(), read.nameKey().orElse("")));
+    fileName.setText(GeoData.plain(file.getFileName().toString()));
+    namesFrom.setEnabled(false);
+    reading.thenAccept(
+        read ->
+            SwingUtilities.invokeLater(
+                () -> {
+                  // not the names of a file another was chosen after
+                  if (fileRead == reading) {
+                    listingNames = true;
+                    namesFrom.removeAllItems();
+                    read.nameKeys().forEach(namesFrom::addItem);
+                    read.nameKey().ifPresent(namesFrom::setSelectedItem);
+                    listingNames = false;
+                    namesFrom.setEnabled(true);
+                  }
+                }));
+    return true;
+  }
+
+  // other names for the file's shapes group them anew: shapes of one name are one region
+  private void namesChosen() {
+    if (listingNames || namesFrom.getSelectedItem() == null) {
+      return;
+    }
+    fileBorders =
+        CompletableFuture.completedFuture(
+            GeoData.countries(fileRead.join().features(), (String) namesFrom.getSelectedItem()));
+    if (ownFile.isSelected()) {
+      inArea = List.of();
+      showStart();
+    }
+  }
+
   // the year whose countries are listed, not one chosen since and still waiting to load
   private Optional<BaseMaps.Year> yearShown() {
     return BaseMaps.YEARS.stream()
@@ -638,7 +756,7 @@ final class NewMapWizard extends JPanel {
 
   // the regions of the borders chosen, read or loading
   private CompletableFuture<List<GeoData.Country>> borders() {
-    return today.isSelected() ? countries : netBorders;
+    return today.isSelected() ? countries : ownFile.isSelected() ? fileBorders : netBorders;
   }
 
   /**
@@ -652,12 +770,15 @@ final class NewMapWizard extends JPanel {
     // asked once: a load that ends between two looks would leave "Loading…" for good
     final boolean done = waited.isDone();
     final boolean notLoaded = done && waited.isCompletedExceptionally();
-    tryAgain.setVisible(!today.isSelected() && notLoaded);
+    // a file is chosen again with its own button
+    tryAgain.setVisible(!today.isSelected() && !ownFile.isSelected() && notLoaded);
+    areaButtons.forEach(button -> button.setEnabled(flat().isEmpty()));
     if (!done || notLoaded) {
       inArea = List.of();
       // short, so Try again fits beside it
       baseMapLine.setText(waitingLine(waited));
-      if (done) {
+      // nothing to wait for either while no file is chosen
+      if (done || ownFile.isSelected() && baseMapFile.isEmpty()) {
         updateButtons();
         return;
       }
@@ -673,8 +794,11 @@ final class NewMapWizard extends JPanel {
       updateButtons();
       return;
     }
-    inArea = GeoData.in(waited.join(), chosen.extent);
-    suggestSheet(inArea.size(), shapeOf(chosen));
+    inArea = GeoData.in(waited.join(), extent());
+    // none of a file's regions in the area: no sheet for nothing over the size typed
+    if (!(ownFile.isSelected() && inArea.isEmpty())) {
+      suggestSheet(inArea.size(), shape());
+    }
     showBaseMap();
   }
 
@@ -762,7 +886,7 @@ final class NewMapWizard extends JPanel {
       side(typed)
           .ifPresent(
               pixels -> {
-                final double other = wide ? pixels / shapeOf(area) : pixels * shapeOf(area);
+                final double other = wide ? pixels / shape() : pixels * shape();
                 following = true;
                 try {
                   (wide ? sheetHeight : sheetWidth)
@@ -782,6 +906,13 @@ final class NewMapWizard extends JPanel {
 
   // what the line says while the borders are read or loaded, or why they were not
   private String waitingLine(final CompletableFuture<List<GeoData.Country>> waited) {
+    if (ownFile.isSelected()) {
+      return baseMapFile.isEmpty()
+          ? "Choose a GeoJSON or SVG file."
+          : waited.isCompletedExceptionally()
+              ? "Not read: " + readError(waited)
+              : "Reading " + fileName.getText() + "…";
+    }
     final Optional<BaseMaps.Source> net = netSource.filter(s -> !today.isSelected());
     if (waited.isCompletedExceptionally()) {
       return net.isPresent()
@@ -814,9 +945,26 @@ final class NewMapWizard extends JPanel {
   }
 
   // the area's width over its height as its projection draws it
-  private static double shapeOf(final GeoData.Preset preset) {
-    return Math.toRadians(preset.extent.east() - preset.extent.west())
-        / (preset.projection.y(preset.extent.north()) - preset.projection.y(preset.extent.south()));
+  private double shape() {
+    final GeoData.Extent extent = extent();
+    return Math.toRadians(extent.east() - extent.west())
+        / (projection().y(extent.north()) - projection().y(extent.south()));
+  }
+
+  // the area around a flat drawing, while an SVG file gives the borders: it is fitted whole
+  private Optional<GeoData.Extent> flat() {
+    return ownFile.isSelected() && fileRead.isDone() && !fileRead.isCompletedExceptionally()
+        ? fileRead.join().flat()
+        : Optional.empty();
+  }
+
+  private GeoData.Extent extent() {
+    return flat().orElse(area.extent);
+  }
+
+  // a flat drawing goes onto the sheet as it is
+  private GeoData.Projection projection() {
+    return flat().isPresent() ? GeoData.Projection.EQUIRECTANGULAR : area.projection;
   }
 
   /**
@@ -827,16 +975,28 @@ final class NewMapWizard extends JPanel {
     if (!borders().isDone() || borders().isCompletedExceptionally()) {
       return;
     }
-    final double sheet = sheetSize().map(d -> d.width / (double) d.height).orElse(shapeOf(area));
-    final double ratio = sheet / shapeOf(area);
+    final double sheet = sheetSize().map(d -> d.width / (double) d.height).orElse(shape());
+    final double ratio = sheet / shape();
+    final int leftOut = flat().map(f -> fileRead.join().leftOut()).orElse(0);
+    if (ownFile.isSelected() && inArea.isEmpty()) {
+      baseMapLine.setText("None of the file's regions lies in this area: choose another.");
+      baseMapPreview.repaint();
+      updateButtons();
+      return;
+    }
     baseMapLine.setText(
         noteHtml(
-            (states.isSelected()
+            (states.isSelected() || ownFile.isSelected()
                     ? SearchList.count(inArea.size(), inArea.size(), "region", "regions")
                     : SearchList.count(inArea.size(), inArea.size(), "country", "countries")
                         + yearShown().map(y -> " of " + y).orElse(""))
                 + " with their land, borders and names. Change them in Draw; Done makes them"
                 + " territories."
+                + (leftOut > 0
+                    ? " Left out: "
+                        + SearchList.count(leftOut, leftOut, "shape", "shapes")
+                        + " (the background, no fill or not closed)."
+                    : "")
                 + (ratio > 1.15
                     ? " The sheet is wider than the area: sea on both sides."
                     : ratio < 1 / 1.15
@@ -881,7 +1041,7 @@ final class NewMapWizard extends JPanel {
           graphics,
           sheet,
           inArea,
-          Optional.of(GeoData.Fit.of(area.extent, area.projection, sheet)),
+          Optional.of(GeoData.Fit.of(extent(), projection(), sheet)),
           name -> false);
     }
 
@@ -899,10 +1059,12 @@ final class NewMapWizard extends JPanel {
   private GeoData.Request baseMapRequest(final Dimension sheet) {
     return new GeoData.Request(
         inArea,
-        GeoData.Fit.of(area.extent, area.projection, sheet),
+        GeoData.Fit.of(extent(), projection(), sheet),
         Set.of(GeoData.Part.LAND, GeoData.Part.TERRITORIES),
-        GeoData.Source.BUILT_IN,
-        Optional.of(baseMaps));
+        // only a file's borders are laid onto each other's lines, as A base map… does
+        ownFile.isSelected() ? GeoData.Source.FILE : GeoData.Source.BUILT_IN,
+        // a flat drawing's sheet is no part of the world: no seas to name
+        flat().isPresent() ? Optional.empty() : Optional.of(baseMaps));
   }
 
   private static JLabel labelFor(final String text, final JComponent field) {
@@ -957,6 +1119,9 @@ final class NewMapWizard extends JPanel {
                 : baseMap.isSelected() && states.isSelected()
                     ? "Real states and provinces to change as you like: Natural Earth's, all in"
                         + " the area, fitted into the sheet."
+                : baseMap.isSelected() && ownFile.isSelected()
+                    ? "The regions of a file of your own to change as you like: a GeoJSON's in"
+                        + " the area, an SVG's shapes all, fitted into the sheet."
                 : baseMap.isSelected() && year.isSelected()
                     ? "A year's countries to change as you like: historical-basemaps', all in"
                         + " the area, fitted into the sheet."
@@ -977,6 +1142,10 @@ final class NewMapWizard extends JPanel {
     if (baseMap.isSelected() && inArea.isEmpty()) {
       useArea(area);
     }
+    // a base map's borders need more room than a blank sheet
+    if (checkMemory(freeMemory.getAsLong())) {
+      collectAndCheck.restart();
+    }
     updateButtons();
   }
 
@@ -996,7 +1165,14 @@ final class NewMapWizard extends JPanel {
 
   // whether the sheet is refused or warned about with this much memory free
   private boolean checkMemory(final long free) {
-    sheetTooBig = sheetSize().flatMap(size -> MapFiles.whyNoRoomForSheet(size, free));
+    // with a base map told here, before Create: else Draw would refuse its borders (#117)
+    sheetTooBig =
+        sheetSize()
+            .flatMap(
+                size ->
+                    baseMap.isSelected()
+                        ? MapFiles.whyNoRoomForBaseMap(size, free)
+                        : MapFiles.whyNoRoomForSheet(size, free));
     // a sheet too big for the memory is said below the last field
     heightError.setProblem(sideProblem("Height", sheetHeight).or(() -> sheetTooBig));
     final Optional<String> doneMayFail =
@@ -1213,7 +1389,10 @@ final class NewMapWizard extends JPanel {
         step == 1 && drawing() && baseMap.isSelected() && !busy
             ? yearPause.isRunning()
                 ? Optional.of("Waiting for the year chosen…")
-                : Optional.of(borders()).filter(b -> !b.isDone()).map(this::waitingLine)
+                : Optional.of(borders())
+                    // no file chosen: it waits for the map maker, as the line says
+                    .filter(b -> !b.isDone() && !(ownFile.isSelected() && baseMapFile.isEmpty()))
+                    .map(this::waitingLine)
             : Optional.empty();
     next.setToolTipText(waiting.map(w -> "Create map waits: " + w).orElse(null));
     if (waiting.isPresent() || waitingShown) {

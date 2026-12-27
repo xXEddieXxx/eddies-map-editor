@@ -251,7 +251,8 @@ final class GeoData {
    * coordinates, x as longitude and −y as latitude, which is fitted as it is (Equirectangular);
    * none for a file in longitude and latitude.
    *
-   * @param leftOut the shapes of an SVG that are no region: not filled, open or not read
+   * @param leftOut the shapes of an SVG that are no region: not filled, open, not read or its
+   *     background
    */
   record FileRead(
       List<Feature> features,

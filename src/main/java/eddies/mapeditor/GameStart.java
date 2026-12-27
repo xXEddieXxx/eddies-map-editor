@@ -14,7 +14,6 @@ import games.strategy.engine.framework.startup.ui.PlayerTypes;
 import games.strategy.engine.player.Player;
 import games.strategy.net.LocalNoOpMessenger;
 import games.strategy.net.Messengers;
-import games.strategy.net.websocket.ClientNetworkBridge;
 import games.strategy.triplea.Constants;
 import games.strategy.triplea.ResourceLoader;
 import games.strategy.triplea.delegate.battle.BattleDelegate;
@@ -24,9 +23,12 @@ import games.strategy.triplea.settings.ClientSetting;
 import games.strategy.triplea.ui.display.HeadlessDisplay;
 import games.strategy.triplea.ui.mapdata.MapData;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -214,14 +216,7 @@ class GameStart {
       final Set<Player> players =
           data.getGameLoader()
               .newPlayers(listing.getLocalPlayerTypeMap(new PlayerTypes(List.of(computer))));
-      game =
-          new ServerGame(
-              data,
-              players,
-              new HashMap<>(),
-              new Messengers(new LocalNoOpMessenger()),
-              ClientNetworkBridge.NO_OP_SENDER,
-              launch);
+      game = serverGame(data, players, launch);
       game.setDelegateAutosavesEnabled(false);
       // a game that ends itself returns instead of waiting for its window to close
       game.setStopGameOnDelegateExecutionStop(true);
@@ -350,6 +345,39 @@ class GameStart {
                       : answer == Optional.class ? Optional.empty() : null;
               }
             });
+  }
+
+  /**
+   * TripleA's game on this computer, made with the constructor the installed TripleA has: up to
+   * 2026-11 it takes a ClientNetworkBridge before the launch action, since 2026-12 that class is
+   * gone. One with neither is a TripleA that starts its games otherwise, as a missing method is.
+   */
+  private static ServerGame serverGame(
+      final GameData data, final Set<Player> players, final LaunchAction launch) {
+    try {
+      final Constructor<?> constructor =
+          Stream.of(ServerGame.class.getConstructors())
+              .filter(c -> c.getParameterTypes()[c.getParameterCount() - 1] == LaunchAction.class)
+              .findFirst()
+              .orElseThrow(() -> new NoSuchMethodException("ServerGame(..., LaunchAction)"));
+      final List<Object> arguments =
+          new ArrayList<>(
+              List.of(data, players, new HashMap<>(), new Messengers(new LocalNoOpMessenger())));
+      if (constructor.getParameterCount() == 6) {
+        arguments.add(constructor.getParameterTypes()[4].getField("NO_OP_SENDER").get(null));
+      }
+      arguments.add(launch);
+      return (ServerGame) constructor.newInstance(arguments.toArray());
+    } catch (final InvocationTargetException e) {
+      // the game's own exception is why it does not start
+      switch (e.getCause()) {
+        case RuntimeException cause -> throw cause;
+        case Error cause -> throw cause;
+        default -> throw new IllegalStateException(e.getCause());
+      }
+    } catch (final ReflectiveOperationException e) {
+      throw new NoSuchMethodError(e.toString());
+    }
   }
 
   private static void deleteAll(final Path folder) {

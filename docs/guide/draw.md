@@ -97,8 +97,10 @@ territory or undoing Done.
       *Shape 1*, *Shape 2*…; it is chosen for you when the names would make one region of all
       the shapes, as in a file from Illustrator or Figma, whose shapes share a layer's name. An
       SVG is flat: **Area** and **Projection** are off, the drawing is fitted into the sheet
-      whole. The line above the list says how many shapes were left out: those without a fill,
-      open lines and what does not read. *use*, CSS classes, text and pictures are not read.
+      whole. The line above the list says how many shapes were left out: the background (a
+      rectangle over the whole drawing, eg its sea), those without a fill, open lines and what
+      does not read. A label Inkscape wrote as "#Kent" names the shape *Kent*. *use*, CSS
+      classes, text and pictures are not read.
     - **Area**: World, Europe, Asia, Africa, North America, South America, Oceania, Middle
       East, USA (the 48 states) or British Isles, or type **West**, **East**, **South** and
       **North** in degrees.
@@ -120,10 +122,10 @@ territory or undoing Done.
     by size, eg *Italy 2*. The message after drawing says it, eg "✓ 52 countries with borders and
     names, 17 islands numbered; 9 too small for the map". The islands stay territories of their
     own; to make one a part of its country, use **Join** (see its task). Drawing again draws the same lines
-    on the old ones and moves each country's name, so no name is doubled. When memory is short,
-    no borders are drawn and a message says so; the land stays. Land and borders are a step
-    each, so Ctrl+Z takes them back one by one. Then go on as with any drawing, eg sea zones in
-    step 3.
+    on the old ones and moves each country's name, so no name is doubled. When memory is short
+    for the borders, nothing is drawn, not the land either, and a dialog says what is missing.
+    Land and borders are a step each, so Ctrl+Z takes them back one by one. Then go on as with
+    any drawing, eg sea zones in step 3.
 
 ??? task "Another TripleA map: copy its territories"
 

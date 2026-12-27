@@ -40,7 +40,11 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
           **Year** (eg 1914 or 323 BC; approximate borders, from historical-basemaps): these are
           loaded from the net when you choose them and kept, as for Draw's *A base map…*. While
           one loads the line says so, and beside **Create map**, which waits (its tool tip says
-          why too); without a connection it says "Not loaded: …" with **Try again**. Click an
+          why too); without a connection it says "Not loaded: …" with **Try again**. Or choose
+          **A file…**, a GeoJSON or an SVG of your own, eg a map of historic counties from
+          Wikimedia Commons: **Names from** says what in the file names its regions (try
+          *title* when the names look wrong), and an SVG is fitted into the sheet whole, so
+          the areas are off (more in Draw's *A base map…*). Click an
           area (World, Europe, Asia, …); the preview shows the whole sheet with the area's
           countries fitted as Create fits them, and **Width** and **Height** are suggested for
           them: about 200 × 200 pixels a country, room for 3 × 3 units, in the area's shape
@@ -118,7 +122,9 @@ sheet, a grid of territories or a picture, in two steps, Name and Start.
       below the field and Next waits. Any sheet up to 7000 × 7000 is fine; a bigger one needs
       about 40 bytes of memory a pixel, eg 5.4 GB for 16000 × 8000, so it can be drawn on and
       made into territories. When Java has less free, the line below Height says how much it
-      needs and has, eg "Too big for the memory: needs about 5.4 GB, Java has 3.1 GB free", and
+      needs and has, eg "Too big for the memory: needs about 5.4 GB, Java has 3.1 GB free" (a
+      **Base map** needs more, about 57 bytes a pixel at any size, for its regions' borders:
+      "Too big for the base map's borders: …"), and
       Next waits. A picture too big for the memory is refused the same way, before it is read. A
       sheet up to 7000 × 7000 that Done may lack the memory for gets a warning, and Next works.
     - For the grid, its pattern and **Cells this wide** or **This many columns**, with the count

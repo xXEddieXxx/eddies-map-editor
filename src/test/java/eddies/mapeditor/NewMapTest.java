@@ -8,7 +8,6 @@ import games.strategy.engine.data.GameData;
 import games.strategy.engine.data.Territory;
 import games.strategy.engine.data.gameparser.GameParser;
 import games.strategy.triplea.ResourceLoader;
-import games.strategy.triplea.image.UnitImageFactory;
 import games.strategy.triplea.ui.mapdata.MapData;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -369,7 +368,7 @@ final class NewMapTest {
     final Point name = mapData.getNamePlacementPoint(valued).orElseThrow();
     assertThat(name.y)
         .as("the name's baseline above the units around the center")
-        .isLessThan(center.y - UnitImageFactory.DEFAULT_UNIT_ICON_SIZE / 2);
+        .isLessThan(center.y - MapFiles.UNIT_ICON_SIZE / 2);
     assertThat(mapData.getPolygons(valued))
         .as("the name inside its territory")
         .anyMatch(outline -> outline.contains(name));

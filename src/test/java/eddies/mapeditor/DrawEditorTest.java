@@ -3163,16 +3163,18 @@ final class DrawEditorTest {
     return image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
   }
 
-  @DisplayName("A base map's borders refused without memory, said in a toast; the land stays")
+  @DisplayName("A base map refused without memory for its borders draws no land either, said why")
   @Test
   void refusesBaseMapBordersWithoutMemory() throws Exception {
-    // given no memory free, even after collecting
+    // given 3 MB free for 300 x 200 pixels: enough for the borders, 48 bytes a pixel, but not
+    // once the land is drawn, which keeps 5
     final MapProject project = givenBlankSheet();
     final BufferedImage before = project.getFiles().picture().orElseThrow();
     project.holdLand(before, MapPicture.landOf(before));
     final DrawEditor editor = givenGeo(project);
-    final List<String> told = givenTold(editor);
-    editor.freeMemory = () -> 0;
+    final List<String> refused = new ArrayList<>();
+    editor.refuse = refused::add;
+    editor.freeMemory = () -> 3_000_000L;
     final GeoData.Request request =
         givenGeoRequest(
             "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
@@ -3183,8 +3185,113 @@ final class DrawEditorTest {
     SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
 
     // then
-    assertThat(told).as("said why").anyMatch(t -> t.startsWith("! No borders drawn: not enough"));
+    assertThat(refused)
+        .as("said why in a dialog that stays")
+        .singleElement()
+        .asString()
+        .contains("Finding the borders on 300 × 200 pixels needs", "Nothing was drawn");
+    assertThat(project.getFiles().picture())
+        .as("no land without its borders, which would look as if they were lost")
+        .contains(before);
     assertThat(project.getFiles().nameHints()).as("no names").isEmpty();
+  }
+
+  @DisplayName("A base map's borders are drawn with the memory the search takes, 48 bytes a pixel")
+  @Test
+  void drawsBaseMapBordersWithTheMemoryTheyTake() throws Exception {
+    // given 3.2 MB free for 300 x 200 pixels: what the land keeps and the search takes, not more
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final List<String> told = givenTold(editor);
+    editor.freeMemory = () -> 3_200_000L;
+    final GeoData.Request request =
+        givenGeoRequest(
+            "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+            "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+            GeoData.Source.BUILT_IN);
+
+    // when
+    SwingUtilities.invokeAndWait(() -> editor.drawGeo(request));
+
+    // then
+    assertThat(told).as("both drawn").last().isEqualTo("✓ 2 countries with borders and names");
+    assertThat(project.getFiles().nameHints())
+        .extracting(MapFiles.NameHint::name)
+        .as("named")
+        .containsExactlyInAnyOrder("A", "B");
+  }
+
+  @DisplayName("A base map leaves a search for the areas that runs meanwhile its memory")
+  @Test
+  void refusesBaseMapWhileAreasAreSearched() throws Exception {
+    // given memory for the land and the borders, and a search for the areas that does not end
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final List<String> refused = new ArrayList<>();
+    editor.refuse = refused::add;
+    editor.freeMemory = () -> 3_200_000L;
+    final GeoData.Request request =
+        givenGeoRequest(
+            "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+            "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+            GeoData.Source.BUILT_IN);
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.findAreas = (work, done) -> {};
+          editor.chooseStep(DrawEditor.Step.TERRITORIES);
+          editor.drawGeo(request);
+        });
+
+    // then
+    assertThat(refused).as("the search keeps 42 bytes a pixel more").hasSize(1);
+    assertThat(project.getFiles().picture()).as("nothing drawn").contains(before);
+  }
+
+  @DisplayName("A base map drawn while a step shows the areas comes whole: no search in between")
+  @Test
+  void drawsBaseMapWhileAreasAreShown() throws Exception {
+    // given memory for the land and the borders, not for a search for the areas beside them
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenGeo(project);
+    final List<String> told = givenTold(editor);
+    final List<Runnable> searches = new ArrayList<>();
+    final GeoData.Request request =
+        givenGeoRequest(
+            "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]",
+            "[[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]]",
+            GeoData.Source.BUILT_IN);
+
+    // when the step that shows the areas has found them, and the base map is drawn
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.findAreas =
+              (work, done) -> {
+                try {
+                  done.accept(Optional.of(work.call()));
+                } catch (final Exception e) {
+                  throw new IllegalStateException(e);
+                }
+              };
+          editor.chooseStep(DrawEditor.Step.TERRITORIES);
+          editor.findAreas = (work, done) -> searches.add(() -> {});
+          editor.freeMemory = () -> 3_200_000L;
+          editor.drawGeo(request);
+        });
+
+    // then
+    assertThat(told)
+        .as("the land's step started no search that takes the borders' memory")
+        .last()
+        .isEqualTo("✓ 2 countries with borders and names");
+    assertThat(searches).as("the areas are looked for once both are drawn").hasSize(1);
   }
 
   @DisplayName("A base map's toast counts the countries too small for the map")
@@ -5803,6 +5910,101 @@ final class DrawEditorTest {
     assertThat(java.nio.file.Files.readAllBytes(pixels))
         .as("the pixels left")
         .isEqualTo(pixelsBefore);
+  }
+
+  @DisplayName("From another map: without memory for the borders too, nothing is laid in")
+  @Test
+  void copyNeedsRoomForItsBorders() throws Exception {
+    // given 2 MB free on 300 x 200: enough for the picture's part, not for the borders after it,
+    // 48 bytes a pixel
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final List<String> refused = new ArrayList<>();
+    final OtherMap.Request request =
+        givenCopyRequest(List.of("A", "Gulf"), Set.of(OtherMap.Part.values()));
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.refuse = refused::add;
+          editor.freeMemory = () -> 2_000_000L;
+          editor.copyFrom(request);
+        });
+
+    // then
+    assertThat(refused).as("said why").hasSize(1);
+    assertThat(project.getFiles().picture())
+        .as("no picture without its borders")
+        .contains(before);
+  }
+
+  @DisplayName("From another map: a search for the areas that runs meanwhile keeps its memory")
+  @Test
+  void refusesCopyWhileAreasAreSearched() throws Exception {
+    // given memory for the copy and its borders, and a search for the areas that does not end
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final List<String> refused = new ArrayList<>();
+    final OtherMap.Request request =
+        givenCopyRequest(List.of("A", "Gulf"), Set.of(OtherMap.Part.values()));
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.refuse = refused::add;
+          editor.findAreas = (work, done) -> {};
+          editor.chooseStep(DrawEditor.Step.TERRITORIES);
+          editor.freeMemory = () -> 3_200_000L;
+          editor.copyFrom(request);
+        });
+
+    // then
+    assertThat(refused).as("the search keeps 42 bytes a pixel more").hasSize(1);
+    assertThat(project.getFiles().picture())
+        .as("no picture without its borders")
+        .contains(before);
+  }
+
+  @DisplayName("From another map while a step shows the areas: no search before the borders")
+  @Test
+  void copiesWhileAreasAreShown() throws Exception {
+    // given memory for the copy and its borders, not for a search for the areas beside them
+    final MapProject project = givenBlankSheet();
+    final BufferedImage before = project.getFiles().picture().orElseThrow();
+    project.holdLand(before, MapPicture.landOf(before));
+    final DrawEditor editor = givenCopying(project);
+    final List<String> told = givenTold(editor);
+    final List<Runnable> searches = new ArrayList<>();
+    final OtherMap.Request request =
+        givenCopyRequest(List.of("A", "Gulf"), Set.of(OtherMap.Part.values()));
+
+    // when
+    SwingUtilities.invokeAndWait(
+        () -> {
+          editor.findAreas =
+              (work, done) -> {
+                try {
+                  done.accept(Optional.of(work.call()));
+                } catch (final Exception e) {
+                  throw new IllegalStateException(e);
+                }
+              };
+          editor.chooseStep(DrawEditor.Step.TERRITORIES);
+          editor.findAreas = (work, done) -> searches.add(() -> {});
+          editor.freeMemory = () -> 3_200_000L;
+          editor.copyFrom(request);
+        });
+
+    // then
+    assertThat(told)
+        .as("the picture's step started no search that takes the borders' memory")
+        .last()
+        .isEqualTo("✓ 2 territories with borders and names");
+    assertThat(searches).as("the areas are looked for once both are there").hasSize(1);
   }
 
   @DisplayName("A resize keeps a base map's lines and names: Done still makes each by its name")

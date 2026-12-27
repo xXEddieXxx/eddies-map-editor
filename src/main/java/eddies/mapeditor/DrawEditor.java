@@ -2013,6 +2013,8 @@ final class DrawEditor implements Editor {
         || closed
         || !hasMap
         || findingAreas
+        || drawingGeo
+        || copying
         || noAreas.isPresent()
         || !doneStep.isEnabled()
         || files.picture().isEmpty()
@@ -3078,8 +3080,9 @@ final class DrawEditor implements Editor {
    * The countries asked for drawn: fitted to the sheet in the background (a file's rings laid
    * onto the lines near them, {@link GeoData#snappedDrawing}), then, if the map did not change
    * meanwhile, their land as one step ({@link MapProject#paintArea}), then their borders and names,
-   * with the seas' names, as another ({@link #drawAsTerritories}). Land refused or not agreed to
-   * draws nothing more.
+   * with the seas' names, as another ({@link #drawAsTerritories}). Without the memory for the
+   * borders nothing is drawn, not even the land, and a dialog says why; land refused or not agreed
+   * to draws nothing more.
    */
   void drawGeo(final GeoData.Request request) {
     if (drawingGeo) {
@@ -3109,14 +3112,21 @@ final class DrawEditor implements Editor {
                 return new GeoData.Drawing(drawn.land(), drawn.countries(), seas(request));
               },
               made -> {
-                drawingGeo = false;
                 map.endProgress();
-                if (made.isEmpty()) {
-                  Dialogs.toast(page, "! Not drawn: the countries could not be fitted.");
-                } else if (project.getFiles() != files) {
-                  Dialogs.toast(page, "! Not drawn: the map changed meanwhile. Draw them again.");
-                } else {
-                  drawFitted(made.get(), request.parts(), request.countries().size());
+                // till it ends no search for the areas starts: one after the land's step would
+                // take the memory the borders were promised (followAreas)
+                try {
+                  if (made.isEmpty()) {
+                    Dialogs.toast(page, "! Not drawn: the countries could not be fitted.");
+                  } else if (project.getFiles() != files) {
+                    Dialogs.toast(
+                        page, "! Not drawn: the map changed meanwhile. Draw them again.");
+                  } else {
+                    drawFitted(made.get(), request.parts(), request.countries().size());
+                  }
+                } finally {
+                  drawingGeo = false;
+                  followAreas();
                 }
               });
         });
@@ -3147,6 +3157,19 @@ final class DrawEditor implements Editor {
       final GeoData.Drawing drawing, final Set<GeoData.Part> parts, final int asked) {
     if (drawing.land().isEmpty()) {
       Dialogs.toast(page, "! Not drawn: the countries ticked are too small for the map.");
+      return;
+    }
+    // asked before the land is drawn, with what the land keeps: land without its borders looks as
+    // if they were lost (#117)
+    final Optional<String> noRoom =
+        parts.contains(GeoData.Part.TERRITORIES)
+            ? whyNoRoomForTerritories(
+                parts.contains(GeoData.Part.LAND)
+                    ? MapFiles.landBytes(project.getFiles().size())
+                    : 0)
+            : Optional.empty();
+    if (noRoom.isPresent()) {
+      refuse.accept(noRoom.get());
       return;
     }
     if (parts.contains(GeoData.Part.LAND) && !filled(drawing.landShape(), Surface.LAND)) {
@@ -3338,17 +3361,20 @@ final class DrawEditor implements Editor {
             return;
           }
           final Dimension sheet = files.size();
-          // the layer's copy and growing come after the paste, so it leaves them room
-          final long free =
-              freeMemory.getAsLong()
-                  - (territories
-                      ? (2L + TerritoryLayer.GROW_BYTES + CELLS_BYTES) * sheet.width * sheet.height
-                      : 0);
+          // the territories' borders come after the paste, so it leaves them room, and a search
+          // for the areas that runs meanwhile what it takes
+          final long borders =
+              MapFiles.territoriesBytes(sheet) + (findingAreas ? MapFiles.areasBytes(sheet) : 0);
+          final long kept = territories ? borders : 0;
           final Optional<String> noRoom =
-              request
-                  .from()
-                  .whyNoRoom(place, free)
-                  .or(() -> files.whyNoRoomForFill(covered, free));
+              MapFiles.refusedAfterCollecting(
+                      free ->
+                          request
+                              .from()
+                              .whyNoRoom(place, free - kept)
+                              .or(() -> files.whyNoRoomForFill(covered, free - kept)),
+                      freeMemory)
+                  .map(why -> territories && findingAreas ? why + WHILE_SEARCHING : why);
           if (noRoom.isPresent()) {
             refuse.accept(noRoom.get());
             return;
@@ -3358,14 +3384,19 @@ final class DrawEditor implements Editor {
           copyInBackground.accept(
               () -> request.from().picture(request.territories(), place),
               made -> {
-                copying = false;
                 map.endProgress();
-                if (made.isEmpty()) {
-                  tell.accept("! Not copied: that map's picture could not be read.");
-                } else if (project.getFiles() != files) {
-                  tell.accept("! Not copied: the map changed meanwhile. Copy them again.");
-                } else {
-                  copied(request, made);
+                // as for a base map: no search for the areas between the picture and the borders
+                try {
+                  if (made.isEmpty()) {
+                    tell.accept("! Not copied: that map's picture could not be read.");
+                  } else if (project.getFiles() != files) {
+                    tell.accept("! Not copied: the map changed meanwhile. Copy them again.");
+                  } else {
+                    copied(request, made);
+                  }
+                } finally {
+                  copying = false;
+                  followAreas();
                 }
               });
         });
@@ -3399,11 +3430,24 @@ final class DrawEditor implements Editor {
             + ". Undo takes each part back; Done makes them territories.");
   }
 
-  // finding the borders of territories brought in, a pixel: their numbers' pieces and lines, and
-  // the copy of the picture the areas are looked for in
-  private static final int CELLS_BYTES = 18;
+  private static final String WHILE_SEARCHING =
+      " The territories are being looked for just now: once they are found, less is needed.";
   // rounds of joining territories without an area of their own and looking again
   private static final int ROUNDS = 4;
+
+  /**
+   * Why {@link #drawAsTerritories} has no room now, if so; a search for the areas to show that
+   * runs in the background meanwhile keeps what it takes.
+   *
+   * @param before the bytes what is drawn before it will keep, eg a base map's land
+   */
+  private Optional<String> whyNoRoomForTerritories(final long before) {
+    final Dimension size = project.getFiles().size();
+    final long kept = before + (findingAreas ? MapFiles.areasBytes(size) : 0);
+    return MapFiles.refusedAfterCollecting(
+            free -> MapFiles.whyNoRoomForTerritories(size, kept, free), freeMemory)
+        .map(why -> findingAreas ? why + WHILE_SEARCHING : why);
+  }
 
   /** What {@link #drawAsTerritories} drew: territories with an area, further pieces numbered. */
   record Drawn(int territories, int numbered) {
@@ -3453,15 +3497,7 @@ final class DrawEditor implements Editor {
     if (land.isEmpty() || picture.isEmpty() || names.isEmpty()) {
       return new Drawn(0, 0);
     }
-    final Dimension size = files.size();
-    final long help = (2L + TerritoryLayer.GROW_BYTES + CELLS_BYTES) * size.width * size.height;
-    if (MapFiles.refusedAfterCollecting(
-            free ->
-                files
-                    .whyNoRoomForCells(free - help)
-                    .or(() -> MapFiles.whyNoRoomForAreas(size, free - help)),
-            freeMemory)
-        .isPresent()) {
+    if (whyNoRoomForTerritories(0).isPresent()) {
       tell.accept(
           "! No borders drawn: not enough memory to find them on a map this big. Save and open"
               + " the map again, or give the editor more memory.");
