@@ -163,6 +163,8 @@ Bild = Kartenbild, Disk = sofort auf die Platte, Ansicht = nichts).
 - Karten in drei Gruppen über die ganze Breite: What the game draws, The map's own pictures
   (PU look, Markers and mouse pointer, Dice in battles, Territory names as pictures; als
   Kacheln: Klick wählt ein Bild, bei Markern auch ein einfacher Macher), Beside the map.
+  Namensbilder, die das Spiel nicht zeichnet (Territory names oder Sea zone names aus):
+  Warnzeile mit *Draw names* / *Draw them*; eine Zeile für Bilder auf versteckten Namen.
 
 ### Draw (nur Zeichenmodus)
 - Referenzbild: Load, Show, Move/scale, Take from reference (Tolerance, Gaps, Take as

@@ -3,7 +3,19 @@
 What changed for map makers, release by release. The GitHub release of each version carries the
 downloads; this file carries the words.
 
-## 0.3.9
+## 0.3.10
+
+### Fixed
+
+- **Name pictures the game does not show are told.** The game draws a territory's name
+  picture only where it draws names. On a map with **Territory names** off, the pictures made
+  with **Make for all…** or chosen for a territory never showed in the game, and Map look
+  said nothing. It now says so under **Territory names as pictures**, with **Draw names**
+  beside it; likewise for the sea zones' pictures while **Sea zone names** is off, and for
+  those on a territory whose name is hidden. A picture whose file has the name's spaces, as
+  older maps have them, is counted in "n of m have one".
+
+## 0.3.9 · 2026-12-27
 
 ### Added
 

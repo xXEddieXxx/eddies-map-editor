@@ -112,6 +112,12 @@ map** (Small map, Exported map picture).
     3. For a territory's name drawn as a picture press **Choose for a territory…**, pick the
        territory, then the picture.
 
+    The game draws a name's picture only where it draws the name. On a map with **Territory
+    names** off, or with **Sea zone names** off for the sea zones' pictures, a line under the
+    buttons says that they are not shown; **Draw names** or **Draw them** beside it turns the
+    names on. A territory whose name is hidden (Territories, On the map) shows no picture
+    either; a line of its own counts them and its tool tip names them.
+
     No picture at hand? The editor draws simple ones: **Make a simple one…** on a marker's
     tile (a star, a
     barred ring, a cross, an arrow, error and warning signs), **Make dice…** for every side as
@@ -174,7 +180,9 @@ map** (Small map, Exported map picture).
       them all: the colours **Thrown**, **A hit**, **Ignored** and the **Size in pixels** (the
       game's own are 32).
     - **Territory names as pictures**: **Choose for a territory…** (territoryNames); **Make for
-      all…** draws every name in a **Colour** and **Size in pixels**.
+      all…** draws every name in a **Colour** and **Size in pixels**. Where the game draws no
+      names, so none of the pictures: **Draw names** (Territory names), **Draw them** (Sea zone
+      names); a line for the pictures on hidden names.
     - **Small map**: the map in the corner of the game. **Territory colors in %**, **Unit dots**
       size in pixels, the **Frame** colour and the colour **Inside the frame** with **cover in %**.
     - **Update the small map** makes the small map's picture anew from the map's picture with its

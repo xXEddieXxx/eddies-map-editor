@@ -300,6 +300,121 @@ final class MapLookTest {
         .hasContent("the old pointer");
   }
 
+  @DisplayName(
+      "Name pictures the game does not draw are told: no names, then no sea zone names, each with"
+          + " the button that turns them on")
+  @Test
+  void tellsNamePicturesTheGameDoesNotDraw() throws Exception {
+    // given a map whose game draws no names, open in Map look
+    final MapProject project = givenSavedMapWithRed();
+    assertThat(MapXml.seaZones(project.game())).as("the map has sea zones").isNotEmpty();
+    project.setMapProperty(MapData.PROPERTY_MAP_SHOWTERRITORYNAMES, "false");
+    final MapLookEditor look = new MapLookEditor(project);
+    assertThat(notShown(look)).as("no name pictures, nothing to tell").isEmpty();
+
+    // when a picture is made for every name, land and sea
+    MapLookEditor.write(
+        MapLookEditor.nameSlots(
+            project.getFolder().orElseThrow().resolve("territoryNames"),
+            MapXml.territories(project.game()),
+            MapFolder.picturesFor("territoryNames", project.game())),
+        slot -> MarkerPictures.name(slot.what(), Color.BLACK, 14));
+    project.showAgain();
+
+    // then
+    assertThat(notShown(look))
+        .as("the game draws a name's picture only where it draws names")
+        .containsExactly("Not shown: the game draws no names.");
+
+    // when
+    button(look.page(), JButton.class, "Draw names").doClick();
+
+    // then
+    assertThat(checkBox(look.page(), "Territory names").isSelected())
+        .as("the button turns Territory names on")
+        .isTrue();
+    assertThat(notShown(look))
+        .as("the land's show now; the game draws no sea zone names unless told")
+        .containsExactly("Not shown at sea: the game draws no names there.");
+
+    // when
+    button(look.page(), JButton.class, "Draw them").doClick();
+
+    // then
+    assertThat(project.getFiles().properties())
+        .as("both written as the game reads them")
+        .containsEntry(MapData.PROPERTY_MAP_SHOWTERRITORYNAMES, "true")
+        .containsEntry(MapData.PROPERTY_MAP_SHOWSEAZONENAMES, "true");
+    assertThat(notShown(look)).as("all of them show").isEmpty();
+
+    // when the names are turned off under On the map
+    checkBox(look.page(), "Territory names").doClick();
+
+    // then
+    assertThat(notShown(look))
+        .as("told at once, in the form as it stands")
+        .containsExactly("Not shown: the game draws no names.");
+  }
+
+  @DisplayName(
+      "Only name pictures the game leaves out are told: one on land needs no sea zone names, a"
+          + " file with the name's spaces counts, and one on a hidden name is told")
+  @Test
+  void tellsOnlyNamePicturesLeftOut() throws Exception {
+    // given a map whose game draws names, with a picture for one land territory, its file
+    // named with the name's space as older maps do
+    final MapProject project = givenSavedMapWithRed();
+    final Set<String> sea = MapXml.seaZones(project.game());
+    final List<String> territories = MapXml.territories(project.game());
+    final String land =
+        territories.stream()
+            .filter(territory -> !sea.contains(territory) && territory.contains(" "))
+            .findFirst()
+            .orElseThrow();
+    final Path names =
+        Files.createDirectories(project.getFolder().orElseThrow().resolve("territoryNames"));
+    ImageIO.write(
+        MarkerPictures.name(land, Color.BLACK, 14), "png", names.resolve(land + ".png").toFile());
+
+    // when
+    final MapLookEditor look = new MapLookEditor(project);
+
+    // then
+    assertThat(labelsIn(look.page()))
+        .as("the game takes the file with the space too")
+        .contains("1 of " + territories.size() + " have one");
+    assertThat(notShown(look))
+        .as("names are drawn, and no sea zone has a picture that would need its names")
+        .isEmpty();
+
+    // when the territory's name is hidden
+    project.setMapProperty(MapFiles.HIDDEN_NAMES, land);
+
+    // then
+    assertThat(notShown(look))
+        .as("the game draws no name there, so no picture")
+        .containsExactly("Not shown on 1 of them: no name is drawn there.");
+
+    // when
+    checkBox(look.page(), "Territory names").doClick();
+
+    // then
+    assertThat(notShown(look))
+        .as("no names at all says it for every picture")
+        .containsExactly("Not shown: the game draws no names.");
+  }
+
+  /** The notes on name pictures the game does not draw, as far as they show; without the mark. */
+  private static List<String> notShown(final MapLookEditor look) {
+    return components(look.page())
+        .filter(JLabel.class::isInstance)
+        .filter(label -> label.isVisible() && label.getParent().isVisible())
+        .map(label -> ((JLabel) label).getText())
+        .filter(text -> text != null && text.contains("Not shown"))
+        .map(text -> text.substring(text.indexOf("Not shown")))
+        .toList();
+  }
+
   @DisplayName("The map shows a PU picture made anew at once, not the one it read before")
   @Test
   void mapShowsANewPuPicture() throws Exception {

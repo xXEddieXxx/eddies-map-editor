@@ -126,6 +126,8 @@ final class MapLookEditor implements Editor {
   private boolean editingHere;
   // the nation whose units' look is shown
   private String tintedNation = "";
+  // shows or hides the notes on name pictures the game does not draw; a form built again sets it
+  private Runnable namesNote = () -> {};
 
   MapLookEditor(final MapProject project) {
     this(project, () -> {});
@@ -420,12 +422,25 @@ final class MapLookEditor implements Editor {
     f.row(diceTable(dice));
     f.section(
         "Territory names as pictures",
-        "A picture drawn in place of a territory's name, eg in a lettering of its own.");
+        "A picture drawn in place of a territory's name, eg in a lettering of its own. The game"
+            + " draws it only where it draws the name: with Territory names on, at sea also Sea"
+            + " zone names, and not on a territory whose name is hidden (all under On the map).");
     final List<String> territories = MapXml.territories(project.game());
     // the file the game looks for, territory by territory
     final List<String> files = MapFolder.picturesFor("territoryNames", project.game());
     final Path names = folder.get().resolve("territoryNames");
-    final long there = files.stream().filter(namesIn(names)::contains).count();
+    final Set<String> made = namesIn(names);
+    // the game takes a file with the name's spaces too
+    final List<String> pictured =
+        IntStream.range(0, files.size())
+            .filter(i -> made.contains(files.get(i)) || made.contains(territories.get(i) + ".png"))
+            .mapToObj(territories::get)
+            .toList();
+    final boolean atSea = pictured.stream().anyMatch(MapXml.seaZones(project.game())::contains);
+    final List<String> hidden =
+        pictured.stream()
+            .filter(project.getFiles().listed(MapFiles.HIDDEN_NAMES)::contains)
+            .toList();
     final List<Slot> nameSlots = nameSlots(names, territories, files);
     final JButton choose = new JButton("Choose for a territory…");
     Theme.setSecondaryButtonStyle(choose);
@@ -460,9 +475,60 @@ final class MapLookEditor implements Editor {
     }
     f.row(
         fitting(
-            Theme.newSecondaryLabel(there + " of " + territories.size() + " have one"),
+            Theme.newSecondaryLabel(pictured.size() + " of " + territories.size() + " have one"),
             choose,
             makeNames));
+    final JPanel noNames =
+        notDrawn(
+            "Not shown: the game draws no names.",
+            "Draw names",
+            "Territory names",
+            MapData.PROPERTY_MAP_SHOWTERRITORYNAMES);
+    final JPanel noSeaNames =
+        notDrawn(
+            "Not shown at sea: the game draws no names there.",
+            "Draw them",
+            "Sea zone names",
+            MapData.PROPERTY_MAP_SHOWSEAZONENAMES);
+    final JLabel onHidden =
+        Theme.newStatusLabel(
+            Theme.Status.WARNING,
+            "Not shown on " + hidden.size() + " of them: no name is drawn there.");
+    onHidden.setToolTipText(hiddenTip(hidden));
+    namesNote =
+        () -> {
+          final boolean drawn = bool(MapData.PROPERTY_MAP_SHOWTERRITORYNAMES, true);
+          noNames.setVisible(!pictured.isEmpty() && !drawn);
+          noSeaNames.setVisible(
+              atSea && drawn && !bool(MapData.PROPERTY_MAP_SHOWSEAZONENAMES, false));
+          onHidden.setVisible(!hidden.isEmpty() && drawn);
+        };
+    namesNote.run();
+    f.row(noNames);
+    f.row(noSeaNames);
+    f.row(onHidden);
+  }
+
+  /**
+   * The game draws a name's picture only where it draws the name: says so, with the button that
+   * turns the names on.
+   *
+   * @param check the check box under On the map that the button ticks
+   */
+  private JPanel notDrawn(
+      final String text, final String turnOn, final String check, final String property) {
+    final JButton button = new JButton(turnOn);
+    Theme.setTertiaryButtonStyle(button);
+    button.setToolTipText("Turns on " + check + ", under On the map");
+    // not through set: the check box shows it too, so the form is built again
+    button.addActionListener(e -> project.setMapProperty(property, "true"));
+    return fitting(Theme.newStatusLabel(Theme.Status.WARNING, text), button);
+  }
+
+  private static String hiddenTip(final List<String> hidden) {
+    return "<html>The game draws no name on: "
+        + SearchList.escape(String.join(", ", hidden))
+        + "<br>Set per territory in Territories, On the map.</html>";
   }
 
   private void makeDice(final List<Slot> dice) {
@@ -823,10 +889,7 @@ final class MapLookEditor implements Editor {
     if (!unnamed.isEmpty()) {
       final JLabel hidden =
           Theme.newSecondaryLabel("No name on " + NationsEditor.shortList(unnamed));
-      hidden.setToolTipText(
-          "<html>The game draws no name on: "
-              + SearchList.escape(String.join(", ", unnamed))
-              + "<br>Set per territory in Territories, On the map.</html>");
+      hidden.setToolTipText(hiddenTip(unnamed));
       final JButton showAll = new JButton("Show all");
       Theme.setTertiaryButtonStyle(showAll);
       showAll.setToolTipText("The game draws every territory's name again");
@@ -1376,7 +1439,12 @@ final class MapLookEditor implements Editor {
 
   private JCheckBox check(final String label, final String property, final boolean fallback) {
     final JCheckBox check = new JCheckBox(label, bool(property, fallback));
-    check.addActionListener(e -> set(property, String.valueOf(check.isSelected())));
+    check.addActionListener(
+        e -> {
+          set(property, String.valueOf(check.isSelected()));
+          // the form is kept, so the notes that hang on these boxes are set here
+          namesNote.run();
+        });
     return check;
   }
 
